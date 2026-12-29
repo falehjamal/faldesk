@@ -1,0 +1,288 @@
+//! Otak aplikasi jendela: menjalankan host dan mencari PC lain di latar
+//! belakang. Antarmuka hanya membaca [`Core::view`] dan memanggil perintah.
+use crate::control::{Control, Guest, Source};
+use crate::session;
+use crate::store::{self, Look, Prefs, Recent};
+use crate::viewer::{Refused, Target};
+use anyhow::{Context, Result, bail};
+use rf_net::{Missing, Node, Options, Peer, ServerCode, pair};
+use rf_proto::id;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
+use tokio::time::sleep;
+
+/// Apakah komputer ini bisa dikendalikan. Mac baru bisa mengendalikan.
+pub const CAN_HOST: bool = cfg!(windows);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Net {
+    /// Tanpa kode server: hanya jaringan lokal.
+    LanOnly,
+    Connecting,
+    Online,
+    /// Ada kode server tapi tidak terjangkau; LAN tetap jalan.
+    Offline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Join { Idle, Busy, Failed(String) }
+
+/// Tujuan sambungan: dipilih dari daftar LAN, atau diketik.
+#[derive(Debug, Clone)]
+pub enum To { Peer(Peer), Typed(String) }
+
+impl To {
+    pub fn label(&self) -> String {
+        match self { Self::Peer(p) => p.name.clone(), Self::Typed(t) => id::parse(t).map_or_else(|| t.trim().to_string(), id::show) }
+    }
+}
+
+#[derive(Clone)]
+pub struct View {
+    pub prefs: Prefs,
+    pub server: Option<ServerCode>,
+    pub id: Option<u32>,
+    pub net: Net,
+    pub lan: Vec<Peer>,
+    pub join: Join,
+    /// Pesan sekali tampil, misalnya sesi diakhiri PC tujuan.
+    pub note: Option<String>,
+    /// Host tidak bisa jalan sama sekali.
+    pub broken: Option<String>,
+    /// Jendela sesi yang sedang terbuka.
+    pub sessions: usize,
+}
+
+struct Inner {
+    view: Mutex<View>,
+    control: Arc<Control>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    viewer: Mutex<Option<Arc<Node>>>,
+    joining: Mutex<Option<AbortHandle>>,
+    endpoints: Mutex<Vec<rf_net::Endpoint>>,
+    /// Aplikasi sedang ditutup: jangan menyalakan host lagi.
+    stopping: AtomicBool,
+}
+
+impl Inner {
+    fn edit<T>(&self, f: impl FnOnce(&mut View) -> T) -> T {
+        let r = f(&mut self.view.lock().unwrap());
+        (self.wake)();
+        r
+    }
+}
+
+pub struct Core { rt: tokio::runtime::Runtime, inner: Arc<Inner>, restart: mpsc::UnboundedSender<()> }
+
+impl Core {
+    /// `wake` dipanggil dari thread mana pun setiap kali ada yang berubah.
+    pub fn start(source: Source, wake: impl Fn() + Send + Sync + 'static) -> Result<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let (prefs, server) = (Prefs::load(), store::server_code().unwrap_or(None));
+        let w = wake.clone();
+        let control = Control::new(pair::random_pin()?, !prefs.view_only, move || w());
+        let view = View { prefs, server, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, note: None, broken: None, sessions: 0 };
+        let inner = Arc::new(Inner { view: Mutex::new(view), control, wake, viewer: Mutex::new(None), joining: Mutex::new(None), endpoints: Mutex::default(), stopping: AtomicBool::new(false) });
+        let (restart, restarts) = mpsc::unbounded_channel();
+        rt.spawn(engine(inner.clone(), source, restarts));
+        Ok(Self { rt, inner, restart })
+    }
+
+    pub fn view(&self) -> View { self.inner.view.lock().unwrap().clone() }
+    pub fn pin(&self) -> String { self.inner.control.pin() }
+    pub fn new_pin(&self) { if let Ok(p) = pair::random_pin() { self.inner.control.set_pin(p); } }
+    pub fn accepting(&self) -> bool { self.inner.control.open() }
+    pub fn set_accepting(&self, on: bool) { self.inner.control.set_open(on); }
+    pub fn input_allowed(&self) -> bool { self.inner.control.input() }
+    pub fn guest(&self) -> Option<Guest> { self.inner.control.guest() }
+    pub fn kick(&self) { self.inner.control.kick(); }
+
+    pub fn set_input_allowed(&self, on: bool) {
+        self.inner.control.set_input(on);
+        self.save(|p| p.view_only = !on);
+    }
+
+    pub fn set_look(&self, look: Look) { self.save(|p| p.look = look); }
+    pub fn dismiss_note(&self) { self.inner.edit(|v| v.note = None); }
+
+    fn save(&self, f: impl FnOnce(&mut Prefs)) { self.inner.edit(|v| { f(&mut v.prefs); keep(v); }) }
+
+    /// Memeriksa lalu menyimpan nama dan kode server. Kode kosong mematikan
+    /// mode internet.
+    pub fn apply(&self, name: &str, code: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() { bail!("Nama PC tidak boleh kosong."); }
+        let server = match code.trim() { "" => None, c => Some(c.parse::<ServerCode>().ok().context("Kode server tidak lengkap. Salin seluruhnya dari server.")?) };
+        let changed = self.inner.edit(|v| {
+            let changed = v.server != server || v.prefs.name != name;
+            v.prefs.name = name.into();
+            v.server = server.clone();
+            keep(v);
+            changed
+        });
+        if changed {
+            store::save_server_code(server.as_ref())?;
+            let _ = self.restart.send(());
+        }
+        Ok(())
+    }
+
+    pub fn connect(&self, to: To, pin: String) {
+        self.cancel();
+        self.inner.edit(|v| (v.join, v.note) = (Join::Busy, None));
+        let i = self.inner.clone();
+        let task = self.rt.spawn(async move {
+            if let Err(e) = join(&i, to, pin).await {
+                tracing::info!("sambungan berakhir: {e:#}");
+                i.edit(|v| if v.join == Join::Busy { v.join = Join::Failed(explain(&e)) } else if let Some(r) = e.downcast_ref::<Refused>() { v.note = Some(r.0.clone()) });
+            }
+        });
+        *self.inner.joining.lock().unwrap() = Some(task.abort_handle());
+    }
+
+    /// Mengakhiri semua sesi dengan pamit, supaya pihak seberang langsung tahu
+    /// dan tidak menunggu koneksi dinyatakan mati.
+    pub fn stop(&self) {
+        self.inner.stopping.store(true, Relaxed);
+        self.inner.control.set_open(false);
+        self.rt.block_on(farewell(&self.inner));
+    }
+
+    /// Membatalkan sambungan yang belum jadi; sesi yang sudah terbuka tidak ikut.
+    pub fn cancel(&self) {
+        if let Some(t) = self.inner.joining.lock().unwrap().take() { t.abort(); }
+        self.inner.edit(|v| v.join = Join::Idle);
+    }
+}
+
+fn keep(v: &View) { if let Err(e) = v.prefs.save() { tracing::warn!("menyimpan pengaturan: {e:#}"); } }
+
+fn explain(e: &anyhow::Error) -> String {
+    if let Some(r) = e.downcast_ref::<Refused>() {
+        return if r.0 == "PIN salah" { "PIN salah. Lihat lagi PIN di PC tujuan.".into() } else { capital(&r.0) };
+    }
+    match e.downcast_ref::<Missing>() {
+        Some(Missing::Unknown) => "ID ini tidak terdaftar. Periksa lagi angkanya.".into(),
+        Some(Missing::Offline) => "PC tujuan sedang offline.".into(),
+        Some(Missing::Busy) => "Terlalu banyak pencarian. Coba lagi sebentar.".into(),
+        Some(Missing::NoServer) => "Tidak ada di jaringan ini. Untuk internet, isi kode server di Pengaturan.".into(),
+        Some(Missing::NotHere) => "Tidak ada PC dengan nama itu di jaringan ini.".into(),
+        None => "PC tujuan tidak bisa dihubungi. Pastikan FalDesk terbuka di sana.".into(),
+    }
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    let mut t = c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default();
+    if !t.ends_with('.') { t.push('.'); }
+    t
+}
+
+async fn join(i: &Arc<Inner>, to: To, pin: String) -> Result<()> {
+    let node = i.viewer.lock().unwrap().clone().context("jaringan belum siap")?;
+    let label = to.label();
+    let peer = match to {
+        To::Peer(p) => p,
+        To::Typed(t) => match id::parse(&t) {
+            Some(n) => node.find(n).await?,
+            None => i.view.lock().unwrap().lan.iter().find(|p| p.name.eq_ignore_ascii_case(t.trim())).cloned().ok_or(Missing::NotHere)?,
+        },
+    };
+    // Nama dari LAN lebih enak dibaca daripada ID yang diketik.
+    let title = if peer.id.is_some_and(|n| id::show(n) == peer.name) { label } else { peer.name.clone() };
+    let recent = Recent { label: title.clone(), target: peer.id.map_or_else(|| peer.name.clone(), id::show) };
+    let me = i.view.lock().unwrap().prefs.name.clone();
+    let (o, open) = (i.clone(), Arc::new(OnceLock::new()));
+    let _counted = Counted(i.clone(), open.clone());
+    session::run(&node, Target { addr: peer.addr, pin, me }, title, move || {
+        o.joining.lock().unwrap().take();
+        let _ = open.set(());
+        o.edit(|v| { v.sessions += 1; v.join = Join::Idle; v.prefs.remember(recent); keep(v); });
+    }).await
+}
+
+/// Mengurangi hitungan sesi saat selesai, apa pun sebabnya.
+struct Counted(Arc<Inner>, Arc<OnceLock<()>>);
+impl Drop for Counted { fn drop(&mut self) { if self.1.get().is_some() { self.0.edit(|v| v.sessions -= 1); } } }
+
+async fn farewell(i: &Inner) {
+    let all = std::mem::take(&mut *i.endpoints.lock().unwrap());
+    let bye = async { for e in all { e.close().await; } };
+    let _ = tokio::time::timeout(Duration::from_millis(1500), bye).await;
+}
+
+/// Menjalankan host dan pencarian LAN, dan memulainya lagi saat pengaturan
+/// berubah atau ada kegagalan.
+async fn engine(i: Arc<Inner>, source: Source, mut restarts: mpsc::UnboundedReceiver<()>) {
+    loop {
+        let failed = tokio::select! {
+            r = serve(&i, source.clone()) => r.err(),
+            r = restarts.recv() => { if r.is_none() { return; } None }
+        };
+        if i.stopping.load(Relaxed) { return; }
+        i.viewer.lock().unwrap().take();
+        farewell(&i).await;
+        if let Some(e) = failed {
+            i.edit(|v| (v.broken, v.lan) = (Some(format!("{e:#}")), vec![]));
+            tokio::select! { _ = sleep(Duration::from_secs(5)) => {}, _ = restarts.recv() => {} }
+        }
+    }
+}
+
+async fn serve(i: &Arc<Inner>, source: Source) -> Result<()> {
+    let (name, server) = { let v = i.view.lock().unwrap(); (v.prefs.name.clone(), v.server.clone()) };
+    let node = |role: &'static str, host_name: Option<String>| { let server = server.clone(); async move { Node::start(Options { secret: store::identity(role)?, host_name, mdns: true, bind: None, server }).await } };
+    let viewer = Arc::new(node("viewer", None).await?);
+    i.endpoints.lock().unwrap().push(viewer.endpoint.clone());
+    *i.viewer.lock().unwrap() = Some(viewer.clone());
+    // Di Windows, host yang memastikan server benar-benar terjangkau.
+    let net = match (&server, CAN_HOST) { (None, _) => Net::LanOnly, (_, true) => Net::Connecting, _ => Net::Online };
+    i.edit(|v| (v.broken, v.lan, v.net) = (None, vec![], net));
+    #[cfg(windows)]
+    {
+        let host = node("host", Some(name.clone())).await?;
+        i.endpoints.lock().unwrap().push(host.endpoint.clone());
+        let mut file = store::IdFile::open(server.as_ref())?;
+        host.announce(&name, file.id)?;
+        i.edit(|v| v.id = file.id);
+        let me = host.endpoint.id();
+        tokio::select! {
+            r = crate::host::serve(&host, source, i.control.clone()) => r,
+            _ = stay_online(&host, &name, &mut file, |r| i.edit(|v| match r {
+                Ok(id) => (v.id, v.net) = (Some(id), Net::Online),
+                Err(_) => v.net = Net::Offline,
+            })), if server.is_some() => Ok(()),
+            _ = viewer.watch_lan(|mut l| { l.retain(|p| p.addr.id != me); i.edit(|v| v.lan = l); }) => Ok(()),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (source, name);
+        viewer.watch_lan(|l| i.edit(|v| v.lan = l)).await;
+        Ok(())
+    }
+}
+
+/// Menjaga host tetap terdaftar di server. Tidak pernah selesai; tanpa internet
+/// host tetap melayani LAN.
+#[cfg(windows)]
+pub async fn stay_online(node: &Node, name: &str, file: &mut store::IdFile, on: impl Fn(Result<u32, String>)) {
+    let mut wait = 1;
+    loop {
+        let began = std::time::Instant::now();
+        let r = node.register(|new| {
+            if file.id != Some(new) {
+                if let Err(e) = file.save(new).and_then(|_| node.announce(name, Some(new))) { tracing::warn!("menyimpan ID: {e:#}"); }
+            }
+            on(Ok(new));
+        }).await;
+        if let Err(e) = r { on(Err(format!("{e:#}"))); }
+        if began.elapsed() > Duration::from_secs(20) { wait = 1; }
+        sleep(Duration::from_secs(wait)).await;
+        wait = (wait * 2).min(30);
+    }
+}

@@ -1,0 +1,337 @@
+//! Jendela sesi di macOS. `AVSampleBufferDisplayLayer` mendekode H.264 di GPU
+//! dan menampilkannya sekaligus; kendali jendela memakai yang bawaan macOS.
+//!
+//! AppKit hanya boleh disentuh dari thread utama, jadi jendela disimpan di sana
+//! dan pihak lain memegang nomornya saja.
+use crate::bar::to_host;
+pub use crate::bar::{Bar, Tone, VideoSize};
+use crate::h264;
+use crate::keys::{COMMAND, CONTROL, Keyboard, Wheel};
+use anyhow::{Context, Result, ensure};
+use dispatch2::DispatchQueue;
+use objc2::rc::Retained;
+use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::*;
+use objc2_av_foundation::{AVLayerVideoGravityResizeAspect, AVQueuedSampleBufferRenderingStatus, AVSampleBufferDisplayLayer};
+use objc2_core_foundation::{CFMutableDictionary, CFRetained, kCFBooleanTrue};
+use objc2_core_media::*;
+use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString};
+use rf_proto::msg::{Button, Input};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+
+/// Satu proses per aplikasi sudah dijaga macOS.
+pub fn first_instance(_: &str) -> bool { true }
+
+pub fn alert(title: &str, text: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return tracing::error!("{title}: {text}") };
+    let a = NSAlert::new(mtm);
+    a.setMessageText(&NSString::from_str(title));
+    a.setInformativeText(&NSString::from_str(text));
+    a.runModal();
+}
+
+struct Live { window: Retained<NSWindow>, bar: Bar, _delegate: Retained<Delegate> }
+
+thread_local! {
+    /// Hanya pernah diakses dari thread utama.
+    static OPEN: RefCell<HashMap<u64, Live>> = RefCell::default();
+}
+
+#[derive(Clone)]
+pub struct Window { id: u64, video: Arc<Video> }
+
+impl Window {
+    /// Membuka jendela. Dipanggil dari thread selain thread utama.
+    pub fn open(title: &str, size: (u32, u32), bar: Bar, video: VideoSize, send: impl Fn(Input) + Send + 'static) -> Result<Self> {
+        ensure!(MainThreadMarker::new().is_none(), "jendela sesi harus dibuka dari thread lain");
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Relaxed);
+        let mut made = None;
+        DispatchQueue::main().exec_sync(|| {
+            let mtm = MainThreadMarker::new().expect("antrean utama berjalan di thread utama");
+            made = Some(build(mtm, id, title, size, bar, video, Box::new(send)));
+        });
+        Ok(Self { id, video: Arc::new(made.context("thread utama tidak menjawab")?) })
+    }
+
+    pub fn refresh(&self) {
+        let id = self.id;
+        DispatchQueue::main().exec_async(move || OPEN.with_borrow(|o| if let Some(l) = o.get(&id) { l.window.setSubtitle(&subtitle(&l.bar)); }));
+    }
+
+    pub fn close(&self) {
+        let id = self.id;
+        // Diambil dulu, karena `close` memanggil delegate yang mengubah daftar.
+        DispatchQueue::main().exec_async(move || if let Some(w) = OPEN.with_borrow(|o| o.get(&id).map(|l| l.window.clone())) { w.close(); });
+    }
+
+    /// Menampilkan satu frame. Galat berarti decoder butuh keyframe baru.
+    pub fn show(&self, annexb: &[u8], ts_us: u64) -> Result<()> { self.video.show(annexb, ts_us) }
+}
+
+fn subtitle(bar: &Bar) -> Retained<NSString> {
+    let i = bar.0.lock().unwrap();
+    NSString::from_str(&if i.view_only { format!("{}   Hanya melihat", i.status) } else { i.status.clone() })
+}
+
+fn build(mtm: MainThreadMarker, id: u64, title: &str, (w, h): (u32, u32), bar: Bar, size: VideoSize, send: Box<dyn Fn(Input)>) -> Video {
+    // Seukuran video dalam piksel asli bila muat, paling besar 88% layar.
+    let screen = NSScreen::mainScreen(mtm);
+    let (area, dots) = screen.map_or((NSSize::new(1280.0, 800.0), 2.0), |s| (s.visibleFrame().size, s.backingScaleFactor()));
+    let (vw, vh) = (w as f64 / dots, h as f64 / dots);
+    let k = 1f64.min(area.width * 0.88 / vw).min(area.height * 0.88 / vh);
+    let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new((vw * k).max(480.0), (vh * k).max(300.0)));
+
+    let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable;
+    // SAFETY: jendela tidak dilepas AppKit saat ditutup; `OPEN` yang memilikinya.
+    let window = unsafe {
+        let win = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), rect, style, NSBackingStoreType::Buffered, false);
+        win.setReleasedWhenClosed(false);
+        win
+    };
+    window.setTitle(&NSString::from_str(title));
+    window.setSubtitle(&subtitle(&bar));
+    window.setBackgroundColor(Some(&NSColor::blackColor()));
+    window.setContentMinSize(NSSize::new(480.0, 300.0));
+    window.setTabbingMode(NSWindowTabbingMode::Disallowed);
+    window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
+    window.setAcceptsMouseMovedEvents(true);
+
+    // SAFETY: konstanta sistem yang selalu ada sejak macOS 10.8.
+    let layer = unsafe {
+        let l = AVSampleBufferDisplayLayer::new();
+        if let Some(g) = AVLayerVideoGravityResizeAspect { l.setVideoGravity(g); }
+        l
+    };
+    let view = View::new(mtm, rect, size, send);
+    // Lapisan dipasang sebelum `wantsLayer`, supaya view memakainya apa adanya.
+    view.setLayer(Some(&layer));
+    view.setWantsLayer(true);
+    window.setContentView(Some(&view));
+
+    let delegate = Delegate::new(mtm, id, view.clone());
+    window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    window.center();
+    window.makeKeyAndOrderFront(None);
+    window.makeFirstResponder(Some(&view));
+    OPEN.with_borrow_mut(|o| o.insert(id, Live { window, bar, _delegate: delegate }));
+    Video { layer: Layer(layer), format: Mutex::default() }
+}
+
+// ---------------------------------------------------------------- video
+
+struct Layer(Retained<AVSampleBufferDisplayLayer>);
+// SAFETY: hanya metode antrean sampel (`enqueue`, `flush`, `status`) yang dipakai
+// di luar thread utama, dan Apple mengizinkannya dari antrean mana pun.
+unsafe impl Send for Layer {}
+unsafe impl Sync for Layer {}
+
+#[derive(Default)]
+struct Format { now: h264::Parameters, made: Option<CFRetained<CMFormatDescription>> }
+// SAFETY: CMFormatDescription tidak bisa diubah setelah dibuat.
+unsafe impl Send for Format {}
+
+struct Video { layer: Layer, format: Mutex<Format> }
+
+fn ok(status: i32, what: &str) -> Result<()> { ensure!(status == 0, "{what}: {status}"); Ok(()) }
+
+// Penggantinya, `sampleBufferRenderer`, baru ada di macOS 14.
+#[allow(deprecated)]
+impl Video {
+    fn show(&self, annexb: &[u8], ts_us: u64) -> Result<()> {
+        let f = h264::split(annexb);
+        let mut format = self.format.lock().unwrap();
+        if format.now.update(&f) && format.now.complete() { format.made = Some(describe(&format.now)?); }
+        let made = format.made.as_ref().context("menunggu keyframe")?;
+        if f.body.is_empty() { return Ok(()); }
+        let sample = sample(&f.body, made, ts_us)?;
+        let l = &self.layer.0;
+        // SAFETY: lihat `Layer`.
+        unsafe {
+            if l.status() == AVQueuedSampleBufferRenderingStatus::Failed || l.requiresFlushToResumeDecoding() {
+                l.flush();
+                anyhow::bail!("decoder perlu dimulai ulang");
+            }
+            l.enqueueSampleBuffer(&sample);
+        }
+        Ok(())
+    }
+}
+
+fn describe(p: &h264::Parameters) -> Result<CFRetained<CMFormatDescription>> {
+    let mut sets = [NonNull::from(&p.sps[..]).cast::<u8>(), NonNull::from(&p.pps[..]).cast::<u8>()];
+    let mut sizes = [p.sps.len(), p.pps.len()];
+    let mut out: *const CMFormatDescription = ptr::null();
+    // SAFETY: kedua larik berisi dua unsur dan hidup selama pemanggilan. Hasilnya
+    // sudah dimiliki pemanggil (aturan Create).
+    unsafe {
+        ok(CMVideoFormatDescriptionCreateFromH264ParameterSets(None, 2, NonNull::from(&mut sets).cast(), NonNull::from(&mut sizes).cast(), 4, NonNull::from(&mut out)), "format video")?;
+        Ok(CFRetained::from_raw(NonNull::new(out.cast_mut()).context("format video kosong")?))
+    }
+}
+
+fn sample(body: &[u8], format: &CMFormatDescription, ts_us: u64) -> Result<CFRetained<CMSampleBuffer>> {
+    let (mut block, mut out): (*mut CMBlockBuffer, *mut CMSampleBuffer) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: CoreMedia mengalokasikan `body.len()` byte (AssureMemoryNow), lalu
+    // isinya disalin; `body` tidak dipakai lagi setelah fungsi ini.
+    unsafe {
+        ok(CMBlockBuffer::create_with_memory_block(None, ptr::null_mut(), body.len(), None, ptr::null(), 0, body.len(), kCMBlockBufferAssureMemoryNowFlag, NonNull::from(&mut block)), "buffer video")?;
+        let block = CFRetained::from_raw(NonNull::new(block).context("buffer video kosong")?);
+        ok(CMBlockBuffer::replace_data_bytes(NonNull::from(body).cast(), &block, 0, body.len()), "menyalin video")?;
+        let time = CMSampleTimingInfo { duration: kCMTimeInvalid, presentationTimeStamp: CMTime::new(ts_us as i64, 1_000_000), decodeTimeStamp: kCMTimeInvalid };
+        let size = body.len();
+        ok(CMSampleBuffer::create_ready(None, Some(&block), Some(format), 1, 1, &time, 1, &size, NonNull::from(&mut out)), "sampel video")?;
+        let s = CFRetained::from_raw(NonNull::new(out).context("sampel video kosong")?);
+        // Tampilkan segera, tanpa menunggu waktunya: ini layar langsung, bukan film.
+        if let Some(list) = s.sample_attachments_array(true) {
+            let dict = list.value_at_index(0).cast::<CFMutableDictionary>();
+            CFMutableDictionary::set_value(dict.as_ref(), ptr::from_ref(kCMSampleAttachmentKey_DisplayImmediately).cast(), kCFBooleanTrue.map_or(ptr::null(), |t| ptr::from_ref(t).cast()));
+        }
+        Ok(s)
+    }
+}
+
+// ---------------------------------------------------------------- input
+
+struct ViewState { send: RefCell<Option<Box<dyn Fn(Input)>>>, size: VideoSize, keys: RefCell<Keyboard>, wheel: RefCell<Wheel> }
+
+define_class!(
+    // SAFETY: NSView boleh diturunkan, dan kelas ini tidak punya `Drop`.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FalDeskVideoView"]
+    #[ivars = ViewState]
+    struct View;
+
+    impl View {
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool { true }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _: Option<&NSEvent>) -> bool { true }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, e: &NSEvent) { self.point(e); }
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, e: &NSEvent) { self.point(e); }
+        #[unsafe(method(rightMouseDragged:))]
+        fn right_mouse_dragged(&self, e: &NSEvent) { self.point(e); }
+        #[unsafe(method(otherMouseDragged:))]
+        fn other_mouse_dragged(&self, e: &NSEvent) { self.point(e); }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, e: &NSEvent) { self.click(e, true); }
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, e: &NSEvent) { self.click(e, false); }
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, e: &NSEvent) { self.click(e, true); }
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, e: &NSEvent) { self.click(e, false); }
+        #[unsafe(method(otherMouseDown:))]
+        fn other_mouse_down(&self, e: &NSEvent) { self.click(e, true); }
+        #[unsafe(method(otherMouseUp:))]
+        fn other_mouse_up(&self, e: &NSEvent) { self.click(e, false); }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, e: &NSEvent) {
+            self.point(e);
+            let turned = self.ivars().wheel.borrow_mut().turn(e.scrollingDeltaX(), e.scrollingDeltaY(), e.hasPreciseScrollingDeltas());
+            if let Some(i) = turned { self.send(i); }
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, e: &NSEvent) { self.key(e, true); }
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, e: &NSEvent) { self.key(e, false); }
+
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self, e: &NSEvent) {
+            let all = self.ivars().keys.borrow_mut().modifiers(e.keyCode(), e.modifierFlags().0 as usize);
+            for i in all { self.send(i); }
+        }
+
+        /// Kombinasi Command datang lewat sini sebelum menu aplikasi, jadi Cmd+C
+        /// sampai ke Windows. Ctrl+Cmd dibiarkan, misalnya untuk layar penuh.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, e: &NSEvent) -> bool {
+            let flags = e.modifierFlags().0 as usize;
+            let ours = flags & COMMAND != 0 && flags & CONTROL == 0;
+            if ours { self.key(e, true); }
+            ours
+        }
+    }
+);
+
+impl View {
+    fn new(mtm: MainThreadMarker, frame: NSRect, size: VideoSize, send: Box<dyn Fn(Input)>) -> Retained<Self> {
+        let state = ViewState { send: RefCell::new(Some(send)), size, keys: RefCell::default(), wheel: RefCell::default() };
+        let this = Self::alloc(mtm).set_ivars(state);
+        // SAFETY: tanda tangan `initWithFrame:` milik NSView.
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+
+    fn send(&self, i: Input) { if let Some(f) = &*self.ivars().send.borrow() { f(i); } }
+
+    fn key(&self, e: &NSEvent, down: bool) {
+        let i = self.ivars().keys.borrow_mut().press(e.keyCode(), down, e.modifierFlags().0 as usize);
+        if let Some(i) = i { self.send(i); }
+    }
+
+    fn point(&self, e: &NSEvent) {
+        let (p, b) = (self.convertPoint_fromView(e.locationInWindow(), None), self.bounds().size);
+        // Titik nol AppKit di kiri bawah.
+        if let Some((x, y)) = to_host(self.ivars().size.get(), (b.width as u32, b.height as u32), p.x as i32, (b.height - p.y) as i32) { self.send(Input::MouseMove { x, y }); }
+    }
+
+    fn click(&self, e: &NSEvent, down: bool) {
+        self.point(e);
+        let n = e.buttonNumber();
+        let button = match n { 0 => Button::Left, 1 => Button::Right, 2 => Button::Middle, 3 => Button::X1, 4 => Button::X2, _ => return };
+        self.send(Input::MouseButton { button, down });
+    }
+
+    fn release_all(&self) {
+        self.ivars().keys.borrow_mut().clear();
+        self.send(Input::ReleaseAll);
+    }
+}
+
+struct DelegateState { id: u64, view: Retained<View> }
+
+define_class!(
+    // SAFETY: NSObject tidak punya syarat penurunan, dan kelas ini tidak punya `Drop`.
+    #[unsafe(super(objc2::runtime::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FalDeskSessionDelegate"]
+    #[ivars = DelegateState]
+    struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl NSWindowDelegate for Delegate {
+        #[unsafe(method(windowDidResignKey:))]
+        fn window_did_resign_key(&self, _: &NSNotification) { self.ivars().view.release_all(); }
+
+        #[unsafe(method(windowWillClose:))]
+        fn window_will_close(&self, _: &NSNotification) {
+            // Melepas pengirim input mengakhiri sesi.
+            self.ivars().view.ivars().send.take();
+            let id = self.ivars().id;
+            // Ditunda: delegate ini sendiri ikut dilepas bersama jendelanya.
+            DispatchQueue::main().exec_async(move || { let gone = OPEN.with_borrow_mut(|o| o.remove(&id)); drop(gone); });
+        }
+    }
+);
+
+impl Delegate {
+    fn new(mtm: MainThreadMarker, id: u64, view: Retained<View>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(DelegateState { id, view });
+        // SAFETY: `init` milik NSObject.
+        unsafe { msg_send![super(this), init] }
+    }
+}

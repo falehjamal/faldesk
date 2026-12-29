@@ -1,0 +1,159 @@
+//! Sisi pengendali: menyambung (dan menyambung ulang), menyusun frame, menampilkan.
+use crate::control::{CLOSE_KICKED, CLOSE_REPLACED};
+use anyhow::{Context, Result, anyhow, bail};
+use rf_net::{Connection, EndpointAddr, Node, Route, pair, path, read_msg, write_msg};
+use rf_proto::msg::{Input, ToHost, ToViewer};
+use rf_proto::video::{Feedback, Frame, Reassembler};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
+
+pub enum Show { Size(u32, u32), Frame(Frame) }
+
+#[derive(Debug, Clone)]
+pub enum Status { Connecting, Connected { size: (u32, u32) }, Access { input: bool }, Live { rtt: Duration, route: Route }, Lost(String) }
+
+/// Penolakan yang tidak akan berubah dengan mencoba lagi, misalnya PIN salah.
+#[derive(Debug)]
+pub struct Refused(pub String);
+impl std::fmt::Display for Refused { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(&self.0) } }
+impl std::error::Error for Refused {}
+
+#[derive(Clone, Default)]
+pub struct Shared {
+    /// Decoder gagal dan butuh keyframe.
+    pub need_key: Arc<AtomicBool>,
+    pub key_requests: Arc<AtomicU32>,
+}
+
+/// Yang dituju, dan nama PC ini untuk ditampilkan di sana.
+#[derive(Clone)]
+pub struct Target { pub addr: EndpointAddr, pub pin: String, pub me: String }
+
+/// Berjalan sampai jendela ditutup (`input` habis) atau ditolak host.
+pub async fn run(node: &Node, to: &Target, show: Sender<Show>, shared: Shared,
+                 mut input: UnboundedReceiver<Input>, status: impl Fn(Status)) -> Result<()> {
+    let _timer = rf_media::FineTimer::start();
+    loop {
+        status(Status::Connecting);
+        let e = match session(node, to, &show, &shared, &mut input, &status).await {
+            Ok(()) => return Ok(()),
+            Err(e) if e.is::<Refused>() => return Err(e),
+            Err(e) => e,
+        };
+        status(Status::Lost(format!("{e:#}")));
+        // Input selama terputus dibuang, jangan sampai dimainkan ulang belakangan.
+        while input.try_recv().is_ok() {}
+        if input.is_closed() { return Ok(()); }
+        sleep(Duration::from_millis(500)).await;
+    }
+}
+
+async fn session(node: &Node, to: &Target, show: &Sender<Show>, shared: &Shared,
+                 input: &mut UnboundedReceiver<Input>, status: &impl Fn(Status)) -> Result<()> {
+    let conn = timeout(Duration::from_secs(6), node.connect(to.addr.clone())).await.context("host tidak menjawab")??;
+    let r = stream(node, &conn, to, show, shared, input, status).await;
+    // Dibaca sebelum menutup: penutupan dari sini menimpa alasan dari host.
+    let why = conn.close_reason();
+    conn.close(0u32.into(), b"selesai");
+    if let Some(rf_net::ConnectionError::ApplicationClosed(c)) = why {
+        if c.error_code == CLOSE_REPLACED.into() { return Err(Refused("Sesi diambil alih PC lain.".into()).into()); }
+        if c.error_code == CLOSE_KICKED.into() { return Err(Refused("Sesi diakhiri oleh PC tujuan.".into()).into()); }
+    }
+    r
+}
+
+async fn stream(node: &Node, conn: &Connection, to: &Target, show: &Sender<Show>, shared: &Shared,
+                input: &mut UnboundedReceiver<Input>, status: &impl Fn(Status)) -> Result<()> {
+    let (mut tx, mut rx) = conn.open_bi().await?;
+    let (width, height) = timeout(Duration::from_secs(20), async {
+        let (s, spake) = pair::start(&to.pin, *node.endpoint.id().as_bytes(), *conn.remote_id().as_bytes(), false);
+        write_msg(&mut tx, &ToHost::PairStart { spake }).await?;
+        let proof = match read_msg(&mut rx).await? {
+            ToViewer::PairReply { spake, mac } => {
+                let p = s.finish(&spake)?;
+                // Host palsu tidak tahu PIN, jadi berhenti sebelum mengirim apa pun.
+                if !p.verify(&mac, true) { return Err(Refused("PIN salah".into()).into()); }
+                p
+            }
+            ToViewer::Rejected { reason } => return Err(Refused(reason).into()),
+            m => bail!("balasan pairing tak terduga: {m:?}"),
+        };
+        write_msg(&mut tx, &ToHost::PairConfirm { mac: proof.mac(false), name: to.me.clone() }).await?;
+        match read_msg(&mut rx).await? {
+            ToViewer::Accepted { width, height } => Ok((width, height)),
+            ToViewer::Rejected { reason } => Err(anyhow!(Refused(reason))),
+            m => bail!("balasan pairing tak terduga: {m:?}"),
+        }
+    }).await.context("pairing terlalu lama")??;
+    let gone = || anyhow!("penampil berhenti");
+    show.send(Show::Size(width, height)).map_err(|_| gone())?;
+    status(Status::Connected { size: (width, height) });
+
+    let mut keys = conn.open_uni().await?;
+    keys.set_priority(10)?;
+    // Membaca pesan tidak boleh dibatalkan di tengah, jadi punya task sendiri.
+    let (ctl_tx, mut ctl) = unbounded_channel();
+    let reader = tokio::spawn(async move { while let Ok(m) = read_msg::<ToViewer>(&mut rx).await { if ctl_tx.send(m).is_err() { break; } } });
+    let _reader = AbortOnDrop(reader);
+
+    let mut asm = Reassembler::new(Instant::now());
+    let (mut tick, mut report) = (interval(Duration::from_millis(5)), interval(Duration::from_millis(200)));
+    for t in [&mut tick, &mut report] { t.set_missed_tick_behavior(MissedTickBehavior::Delay); }
+    let (mut last_need, mut reported, mut bytes) = (Instant::now(), Instant::now(), 0usize);
+    loop {
+        tokio::select! {
+            d = conn.read_datagram() => {
+                let d = d?;
+                bytes += d.len();
+                asm.insert(d, Instant::now());
+                while let Some(f) = asm.pop() { show.send(Show::Frame(f)).map_err(|_| gone())?; }
+            }
+            _ = tick.tick() => {
+                let rtt = path(conn).map_or(Duration::from_millis(50), |p| p.rtt);
+                let mut fb = asm.poll(Instant::now(), rtt);
+                if last_need.elapsed() > Duration::from_millis(500) && shared.need_key.swap(false, Relaxed) {
+                    last_need = Instant::now();
+                    fb.push(Feedback::RequestKeyframe);
+                }
+                for f in fb {
+                    let m = match f {
+                        Feedback::Nack { frame, missing } => ToHost::Nack { frame, missing },
+                        Feedback::RequestKeyframe => { shared.key_requests.fetch_add(1, Relaxed); ToHost::RequestKeyframe }
+                    };
+                    write_msg(&mut tx, &m).await?;
+                }
+            }
+            _ = report.tick() => {
+                let (received, lost) = asm.take_stats();
+                let bps = (std::mem::take(&mut bytes) as f64 * 8.0 / reported.elapsed().as_secs_f64().max(0.05)) as u32;
+                reported = Instant::now();
+                write_msg(&mut tx, &ToHost::Report { received, lost, bps }).await?;
+                if let Some(p) = path(conn) { status(Status::Live { rtt: p.rtt, route: p.route }); }
+            }
+            m = ctl.recv() => match m {
+                Some(ToViewer::Head { frame }) => asm.note_head(frame, Instant::now()),
+                Some(ToViewer::Resized { width, height }) => show.send(Show::Size(width, height)).map_err(|_| gone())?,
+                Some(ToViewer::Access { input }) => status(Status::Access { input }),
+                Some(m) => tracing::debug!("pesan diabaikan: {m:?}"),
+                None => return Err(conn.close_reason().map_or_else(|| anyhow!("host berhenti mengirim"), Into::into)),
+            },
+            i = input.recv() => {
+                let Some(first) = i else { return Ok(()) };
+                let mut batch = vec![first];
+                while let Ok(n) = input.try_recv() {
+                    // Gerakan beruntun cukup posisi terakhirnya.
+                    if matches!((batch.last(), &n), (Some(Input::MouseMove { .. }), Input::MouseMove { .. })) { batch.pop(); }
+                    batch.push(n);
+                }
+                for n in batch { write_msg(&mut keys, &n).await?; }
+            }
+        }
+    }
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+impl Drop for AbortOnDrop { fn drop(&mut self) { self.0.abort(); } }

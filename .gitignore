@@ -1,0 +1,5 @@
+/target
+*.log
+# Kunci server dan daftar ID; tidak boleh pernah ikut terunggah.
+faldesk-data/
+*.key

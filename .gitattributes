@@ -1,0 +1,5 @@
+# Skrip Mac rusak bila akhir barisnya diubah Windows.
+* text=auto eol=lf
+*.ico binary
+*.icns binary
+*.rgba binary

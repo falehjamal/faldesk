@@ -1,0 +1,62 @@
+//! Memotret tampilan dengan data contoh: `RF_SHOTS=folder FalDesk`.
+//! Hanya ada di build pengembangan.
+use super::{App, Ask, Edit, Face, Visitor, theme};
+use crate::core::{Join, Net, To, View};
+use crate::store::{Look, Prefs, Recent};
+use eframe::egui::{self, ScreenshotCallback, Ui, ViewportCommand};
+use rf_net::{EndpointAddr, Peer, SecretKey};
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub struct Shots { dir: PathBuf, at: usize, wait: u32 }
+
+const NAMES: [&str; 10] = ["tutup-terang", "awal-terang", "awal-gelap", "tamu-terang", "pin-terang", "pin-salah-gelap", "menyambung-terang", "pengaturan-terang", "pengaturan-gelap", "kosong-terang"];
+
+impl Shots {
+    pub fn from_env() -> Option<Self> { std::env::var_os("RF_SHOTS").map(|d| Self { dir: d.into(), at: 0, wait: 0 }) }
+
+    pub fn step(&mut self, app: &mut App, ui: &mut Ui) {
+        let Some(name) = NAMES.get(self.at) else { ui.ctx().send_viewport_cmd(ViewportCommand::Close); return };
+        let mut f = sample();
+        if self.wait == 0 {
+            (app.ask, app.edit, app.leaving) = (None, None, name.starts_with("tutup"));
+            theme::set_look(ui.ctx(), if name.ends_with("gelap") { Look::Dark } else { Look::Light });
+            app.typed = if name.starts_with("awal-gelap") { "316 989 830".into() } else { String::new() };
+            if name.starts_with("pin") || name.starts_with("menyambung") {
+                app.ask(To::Peer(f.view.lan[0].clone()));
+                if let Some(a) = &mut app.ask { a.focus = !name.contains("menyambung"); }
+            }
+            if name.starts_with("pengaturan") { app.edit = Some(Edit { name: "KANTOR-DEPAN".into(), code: String::new(), error: name.ends_with("gelap").then(|| "Kode server tidak lengkap. Salin seluruhnya dari server.".into()) }); }
+        }
+        if name.starts_with("menyambung") { f.view.join = Join::Busy; if let Some(a) = &mut app.ask { (a.sent, a.pin) = (true, "482917".into()); } }
+        if name.starts_with("pin-salah") { if let Some(Ask { wrong, .. }) = &mut app.ask { *wrong = Some("PIN salah. Lihat lagi PIN di PC tujuan.".into()); } }
+        if name.starts_with("tamu") || name.starts_with("tutup") { f.guest = Some(Visitor { name: "LAPTOP-RINA".into(), since: Duration::from_secs(754), link: "P2P, 24 ms".into() }); f.view.note = Some("Sesi diakhiri oleh PC tujuan.".into()); }
+        if name.starts_with("kosong") { (f.view.id, f.view.net, f.view.lan, f.view.prefs.recent, f.open) = (None, Net::LanOnly, vec![], vec![], false); }
+        app.draw(ui, &f);
+        self.wait += 1;
+        // Beberapa frame dulu, supaya animasi dan ukuran sudah mantap.
+        if self.wait == 30 {
+            let file = self.dir.join(format!("{name}.bmp"));
+            ui.ctx().send_viewport_cmd(ViewportCommand::Screenshot(ScreenshotCallback::new(move |img| save(&file, &img))));
+        }
+        if self.wait == 34 { (self.at, self.wait) = (self.at + 1, 0); }
+        ui.ctx().request_repaint();
+    }
+}
+
+fn sample() -> Face {
+    let peer = |name: &str, id| Peer { name: name.into(), id, addr: EndpointAddr::new(SecretKey::from_bytes(&[name.len() as u8; 32]).public()) };
+    let recent = |label: &str, target: &str| Recent { label: label.into(), target: target.into() };
+    let prefs = Prefs { name: "KANTOR-DEPAN".into(), recent: vec![recent("SERVER-GUDANG", "702 118 453"), recent("PC-RUMAH", "559 030 217")], ..Default::default() };
+    let view = View { prefs, server: None, id: Some(316_989_830), net: Net::Online, lan: vec![peer("KASIR-01", Some(418_227_906)), peer("LAPTOP-DESAIN", None)], join: Join::Idle, note: None, broken: None, sessions: 0 };
+    Face { can_host: std::env::var_os("RF_MAC").is_none(), view, pin: "482917".into(), open: true, input: true, guest: None }
+}
+
+fn save(file: &std::path::Path, img: &egui::ColorImage) {
+    let [w, h] = img.resolution();
+    let mut b = Vec::with_capacity(54 + w * h * 4);
+    b.extend(b"BM");
+    for v in [(54 + w * h * 4) as u32, 0, 54, 40, w as u32, (h as i32).wrapping_neg() as u32, 1 | 32 << 16, 0, 0, 0, 0, 0, 0] { b.extend(v.to_le_bytes()); }
+    for p in img.pixels() { b.extend([p.b(), p.g(), p.r(), 255]); }
+    if let Err(e) = std::fs::write(file, b) { eprintln!("{}: {e}", file.display()); }
+}

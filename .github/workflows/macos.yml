@@ -1,0 +1,21 @@
+# Membuat FalDesk untuk Mac. Hanya jalan bila ditekan: tab Actions, macOS, Run workflow.
+name: macOS
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update
+      - name: Tes logika
+        run: cargo test -p rf-proto -p rf-media --lib
+      - name: Buat aplikasi
+        run: bash packaging/macos/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: FalDesk-macOS
+          path: target/macos/FalDesk.dmg
+          if-no-files-found: error

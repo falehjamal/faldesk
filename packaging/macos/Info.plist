@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>FalDesk</string>
+	<key>CFBundleDisplayName</key><string>FalDesk</string>
+	<key>CFBundleIdentifier</key><string>app.faldesk.FalDesk</string>
+	<key>CFBundleExecutable</key><string>FalDesk</string>
+	<key>CFBundleIconFile</key><string>FalDesk</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>__VERSION__</string>
+	<key>CFBundleVersion</key><string>__VERSION__</string>
+	<key>CFBundleDevelopmentRegion</key><string>id</string>
+	<key>LSMinimumSystemVersion</key><string>12.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSLocalNetworkUsageDescription</key><string>FalDesk mencari dan menyambung ke komputer lain di jaringan Anda.</string>
+	<key>NSBonjourServices</key><array><string>_faldesk._udp</string></array>
+</dict>
+</plist>

@@ -1,0 +1,313 @@
+//! Sisi yang dikendalikan: menerima viewer, mengirim layar, menjalankan input.
+use crate::control::{Control, Guest, Source, now_us};
+use anyhow::{Context, Result, bail, ensure};
+use rf_media::capture::{Capture, Grab};
+use rf_media::gpu::Gpu;
+use rf_media::input::Injector;
+use rf_media::pipeline::Pipeline;
+use rf_media::synth::Synth;
+use rf_media::{RECT, Texture};
+use rf_net::{Connection, Node, pair, path, read_msg, write_msg};
+use rf_proto::msg::{Input, ToHost, ToViewer};
+use rf_proto::pacer::Pacer;
+use rf_proto::rate::{RateController, Sample};
+use rf_proto::video::Packetizer;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::timeout;
+
+/// Antrean lebih panjang dari ini berarti frame berikutnya dilewati saja.
+const MAX_QUEUE: Duration = Duration::from_millis(50);
+/// Viewer melapor tiap 200 ms. Bila diam selama ini, jaringannya putus:
+/// berhenti mengirim, lalu lanjut dengan keyframe begitu ia terdengar lagi.
+const SILENCE_US: u64 = 700_000;
+
+pub async fn serve(node: &Node, source: Source, control: Arc<Control>) -> Result<()> {
+    let guard = Arc::new(Mutex::new(pair::Guard::default()));
+    while let Some(incoming) = node.endpoint.accept().await {
+        let (source, control, guard, bps) = (source.clone(), control.clone(), guard.clone(), node.target_bps.clone());
+        let me = *node.endpoint.id().as_bytes();
+        tokio::spawn(async move {
+            let conn = match incoming.await { Ok(c) => c, Err(e) => return tracing::debug!("koneksi gagal: {e}") };
+            let who = conn.remote_id().fmt_short().to_string();
+            let r = session(conn.clone(), me, source, &control, &guard, bps).await;
+            control.leave(&conn);
+            match r {
+                Ok(()) => tracing::info!("viewer {who} selesai"),
+                Err(e) => tracing::info!("viewer {who} terputus: {e:#}"),
+            }
+        });
+    }
+    Ok(())
+}
+
+struct Out { packets: Packetizer, pacer: Pacer }
+
+struct Live {
+    conn: Connection,
+    to_viewer: mpsc::UnboundedSender<ToViewer>,
+    out: Mutex<Out>,
+    wake: Condvar,
+    want_key: AtomicBool,
+    bps: Arc<AtomicU32>,
+    sent: AtomicU64,
+    stop: AtomicBool,
+    screen: Mutex<RECT>,
+    heard_us: AtomicU64,
+}
+
+impl Live {
+    fn silent(&self) -> bool { now_us().saturating_sub(self.heard_us.load(Relaxed)) > SILENCE_US }
+    fn stopped(&self) -> bool { self.stop.load(Relaxed) }
+}
+
+/// Menghentikan thread video dan pengirim, apa pun sebab sesi berakhir.
+struct StopOnDrop(Arc<Live>);
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.stop.store(true, Relaxed);
+        self.0.wake.notify_all();
+    }
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+impl Drop for AbortOnDrop { fn drop(&mut self) { self.0.abort(); } }
+
+async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<Control>, guard: &Mutex<pair::Guard>, bps: Arc<AtomicU32>) -> Result<()> {
+    let (mut tx, mut rx) = timeout(Duration::from_secs(10), conn.accept_bi()).await.context("viewer diam")??;
+    let name = match timeout(Duration::from_secs(15), authenticate(&conn, &mut tx, &mut rx, me, control, guard)).await.context("pairing terlalu lama")? {
+        Ok(name) => name,
+        Err(why) => {
+            let _ = write_msg(&mut tx, &ToViewer::Rejected { reason: format!("{why:#}") }).await;
+            let _ = tx.finish();
+            // Beri waktu alasan penolakan sampai sebelum koneksi ditutup.
+            let _ = timeout(Duration::from_secs(2), conn.closed()).await;
+            return Err(why);
+        }
+    };
+    let _timer = rf_media::FineTimer::start();
+    control.enter(Guest { name, since: Instant::now(), conn: conn.clone() });
+
+    let rtt = path(&conn).map_or(Duration::from_millis(50), |p| p.rtt);
+    let start_bps = if rtt < Duration::from_millis(10) { 8_000_000 } else { 1_000_000 };
+    bps.store(start_bps, Relaxed);
+    let (to_viewer, mut messages) = mpsc::unbounded_channel();
+    let live = Arc::new(Live {
+        conn: conn.clone(), to_viewer, wake: Condvar::new(), want_key: AtomicBool::new(true), bps,
+        out: Mutex::new(Out { packets: Packetizer::new(120), pacer: Pacer::new(Instant::now()) }),
+        sent: AtomicU64::new(0), stop: AtomicBool::new(false), screen: Mutex::new(RECT::default()), heard_us: AtomicU64::new(now_us()),
+    });
+    let _stop = StopOnDrop(live.clone());
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let l = live.clone();
+    thread::Builder::new().name("video".into()).spawn(move || {
+        if let Err(e) = video(&l, &source, ready_tx) {
+            tracing::error!("video berhenti: {e:#}");
+            l.conn.close(2u32.into(), b"video host gagal");
+        }
+    })?;
+    let (width, height) = ready_rx.await.context("layar host tidak bisa dibuka")?;
+    write_msg(&mut tx, &ToViewer::Accepted { width, height }).await?;
+    tracing::info!("terhubung, {width}x{height}, {}, {:.1} ms", path(&conn).map_or("?".into(), |p| p.route.to_string()), rtt.as_secs_f64() * 1000.0);
+    let l = live.clone();
+    thread::Builder::new().name("kirim".into()).spawn(move || sender(&l))?;
+
+    let _writer = AbortOnDrop(tokio::spawn(async move {
+        while let Some(m) = messages.recv().await { if write_msg(&mut tx, &m).await.is_err() { break; } }
+    }));
+    let (l, c) = (live.clone(), control.clone());
+    let _input = AbortOnDrop(tokio::spawn(async move { let _ = inputs(&l, &c).await; }));
+    let mut told_access = None;
+
+    let mut rate = RateController::new(start_bps);
+    let (mut last, mut last_sent) = (Instant::now(), 0);
+    let mut on = path(&conn).map(|p| p.remote);
+    loop {
+        let m = read_msg::<ToHost>(&mut rx).await?;
+        if live.silent() { live.want_key.store(true, Relaxed); }
+        live.heard_us.store(now_us(), Relaxed);
+        let access = Some(control.input());
+        if told_access != access { told_access = access; let _ = live.to_viewer.send(ToViewer::Access { input: control.input() }); }
+        match m {
+            ToHost::Nack { frame, missing } => {
+                let mut o = live.out.lock().unwrap();
+                let packets = o.packets.resend(frame, &missing);
+                o.pacer.push_resend(packets);
+                live.wake.notify_all();
+            }
+            // Keyframe yang masih antre sudah menjawab permintaan ini.
+            ToHost::RequestKeyframe => if !live.out.lock().unwrap().pacer.key_queued() { live.want_key.store(true, Relaxed) },
+            ToHost::Report { received, lost, bps: received_bps } => {
+                let now = path(&conn);
+                if let Some(p) = now.as_ref().filter(|p| on.as_ref() != Some(&p.remote)) {
+                    tracing::info!("jalur sekarang {}, {:.1} ms", p.route, p.rtt.as_secs_f64() * 1000.0);
+                    on = Some(p.remote.clone());
+                    rate.path_changed();
+                }
+                let (sent, dt) = (live.sent.load(Relaxed), last.elapsed().as_secs_f64().max(0.05));
+                let sample = Sample {
+                    loss: lost as f32 / (received + lost).max(1) as f32,
+                    rtt: now.map_or(rtt, |p| p.rtt),
+                    sent_bps: ((sent - last_sent) as f64 * 8.0 / dt) as u32,
+                    received_bps,
+                };
+                (last, last_sent) = (Instant::now(), sent);
+                let new = rate.update(sample, last);
+                live.bps.store(new, Relaxed);
+                tracing::debug!("laju {} kbps, terkirim {} kbps, tiba {} kbps, rtt {:?}, loss {:.1}%", new / 1000, sample.sent_bps / 1000, received_bps / 1000, sample.rtt, sample.loss * 100.0);
+            }
+            ToHost::PairStart { .. } | ToHost::PairConfirm { .. } => bail!("pesan pairing di tengah sesi"),
+        }
+    }
+}
+
+async fn authenticate(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut rf_net::RecvStream, me: [u8; 32], control: &Control, guard: &Mutex<pair::Guard>) -> Result<String> {
+    let ToHost::PairStart { spake } = read_msg(rx).await? else { bail!("urutan pairing salah") };
+    ensure!(control.open(), "PC ini sedang tidak menerima koneksi");
+    if let Err(left) = guard.lock().unwrap().begin(Instant::now()) { bail!("terlalu banyak PIN salah, coba lagi dalam {} detik", left.as_secs() + 1); }
+    let (s, reply) = pair::start(&control.pin(), *conn.remote_id().as_bytes(), me, true);
+    let proof = s.finish(&spake)?;
+    write_msg(tx, &ToViewer::PairReply { spake: reply, mac: proof.mac(true) }).await?;
+    let ToHost::PairConfirm { mac, name } = read_msg(rx).await? else { bail!("urutan pairing salah") };
+    ensure!(proof.verify(&mac, false), "PIN salah");
+    guard.lock().unwrap().success();
+    // Nama datang dari PC lain: batasi panjangnya dan buang karakter kontrol.
+    let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+    Ok(if name.trim().is_empty() { "PC tanpa nama".into() } else { name })
+}
+
+async fn inputs(live: &Live, control: &Control) -> Result<()> {
+    let mut rx = live.conn.accept_uni().await?;
+    // Membaca pesan tidak boleh dibatalkan di tengah, jadi punya task sendiri.
+    let (tx, mut queue) = mpsc::unbounded_channel::<Input>();
+    let _reader = AbortOnDrop(tokio::spawn(async move {
+        while let Ok(i) = read_msg(&mut rx).await { if tx.send(i).is_err() { break; } }
+    }));
+    // Saat task ini berakhir, Injector di-drop dan melepas semua tombol.
+    let mut inj = Injector::new(*live.screen.lock().unwrap());
+    loop {
+        match timeout(Duration::from_millis(100), queue.recv()).await {
+            // Izin dicabut di tengah sesi: lepaskan juga yang sedang ditahan.
+            Ok(Some(_)) if !control.input() => inj.apply(Input::ReleaseAll),
+            Ok(Some(i)) => {
+                inj.set_screen(*live.screen.lock().unwrap());
+                inj.apply(i);
+            }
+            Ok(None) => return Ok(()),
+            // Viewer lenyap mendadak: jangan tunggu koneksi dinyatakan mati,
+            // Ctrl atau tombol mouse yang tersangkut bisa merusak.
+            Err(_) => if live.silent() || !control.input() { inj.apply(Input::ReleaseAll) },
+        }
+    }
+}
+
+fn sender(live: &Live) {
+    let mut told = None;
+    while !live.stopped() {
+        let mut o = live.out.lock().unwrap();
+        if live.silent() { o.pacer.clear(); told = o.packets.head(); }
+        let batch = o.pacer.take(Instant::now(), live.bps.load(Relaxed));
+        let (empty, head) = (o.pacer.is_empty(), o.packets.head());
+        if batch.is_empty() && empty && told == head {
+            drop(live.wake.wait_timeout(o, Duration::from_millis(100)));
+            continue;
+        }
+        drop(o);
+        for p in batch {
+            live.sent.fetch_add(p.len() as u64, Relaxed);
+            if let Err(e) = live.conn.send_datagram(p) { tracing::debug!("datagram gagal: {e}"); }
+        }
+        if empty && told != head {
+            told = head;
+            if let Some(frame) = head { let _ = live.to_viewer.send(ToViewer::Head { frame }); }
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+enum Open { Screen(Capture), Synth(Synth) }
+
+impl Open {
+    fn new(s: &Source) -> Result<(Gpu, Self)> {
+        Ok(match s {
+            Source::Screen(i) => { let (g, c) = Capture::open(*i)?; (g, Self::Screen(c)) }
+            Source::Synthetic(d) => { let (g, s) = Synth::open(*d)?; (g, Self::Synth(s)) }
+        })
+    }
+    fn size(&self) -> (u32, u32) { match self { Self::Screen(c) => c.size(), Self::Synth(_) => rf_media::synth::SIZE } }
+    fn texture(&self) -> &Texture { match self { Self::Screen(c) => c.texture(), Self::Synth(s) => s.texture() } }
+    fn area(&self) -> Result<RECT> { match self { Self::Screen(c) => c.desktop_rect(), Self::Synth(_) => Ok(RECT::default()) } }
+    fn grab(&mut self, g: &Gpu, t: Duration) -> Result<Grab> { match self { Self::Screen(c) => c.grab(g, t), Self::Synth(s) => Ok(s.grab(g, t)) } }
+}
+
+fn video(live: &Live, source: &Source, ready: oneshot::Sender<(u32, u32)>) -> Result<()> {
+    rf_media::init_thread()?;
+    let (mut ready, mut fails) = (Some(ready), 0);
+    loop {
+        let began = Instant::now();
+        let Err(e) = stream(live, source, &mut ready) else { return Ok(()) };
+        // Driver yang di-reset pulih sendiri; hanya kegagalan beruntun yang fatal.
+        fails = if began.elapsed() > Duration::from_secs(10) { 1 } else { fails + 1 };
+        if fails >= 10 || live.stopped() { return Err(e); }
+        tracing::warn!("video dimulai ulang: {e:#}");
+        thread::sleep(Duration::from_millis(300));
+    }
+}
+
+fn stream(live: &Live, source: &Source, ready: &mut Option<oneshot::Sender<(u32, u32)>>) -> Result<()> {
+    let (gpu, mut src) = Open::new(source)?;
+    let mut pipe = Pipeline::new(&gpu, src.size(), live.bps.load(Relaxed))?;
+    tracing::info!("encoder {}", pipe.describe());
+    let mut announce = |size: (u32, u32), area: RECT| {
+        *live.screen.lock().unwrap() = area;
+        live.want_key.store(true, Relaxed);
+        match ready.take() {
+            Some(r) => { let _ = r.send(size); }
+            None => { let _ = live.to_viewer.send(ToViewer::Resized { width: size.0, height: size.1 }); }
+        }
+    };
+    announce(pipe.size(), src.area()?);
+
+    // `blank`: belum ada layar yang tertangkap, jadi jangan kirim layar hitam.
+    let (mut dirty, mut next, mut opening, mut blank) = (false, Instant::now(), true, true);
+    while !live.stopped() {
+        if live.silent() { thread::sleep(Duration::from_millis(10)); continue; }
+        let bps = live.bps.load(Relaxed);
+        let fps = pipe.fps(bps);
+        if let Some(d) = next.checked_duration_since(Instant::now()) { thread::sleep(d); }
+        let idle = blank || (!dirty && pipe.sharp());
+        match src.grab(&gpu, if idle { Duration::from_millis(20) } else { Duration::ZERO })? {
+            Grab::Same => {}
+            Grab::New => dirty = true,
+            Grab::Resized => {
+                pipe = Pipeline::new(&gpu, src.size(), bps)?;
+                announce(pipe.size(), src.area()?);
+                dirty = true;
+            }
+        }
+        blank &= !dirty;
+        if blank { continue; }
+        let key = live.want_key.load(Relaxed);
+        if !dirty && pipe.sharp() && !key { continue; }
+        // Jaringan belum sempat mengirim yang lama: lewati, jangan menumpuk delay.
+        if !key && live.out.lock().unwrap().pacer.drain_time(bps) > MAX_QUEUE { thread::sleep(Duration::from_millis(2)); continue; }
+
+        let (began, ts) = (Instant::now(), now_us());
+        live.want_key.store(false, Relaxed);
+        // Kapasitas belum diketahui: gambar pertama dibuat kecil supaya cepat muncul.
+        let room = if std::mem::take(&mut opening) { bps / 2 } else { bps };
+        let out = pipe.encode(src.texture(), ts, key, room, fps, std::mem::take(&mut dirty))?;
+        let max = live.conn.max_datagram_size().context("jaringan tidak mendukung datagram")?;
+        for e in &out {
+            let mut o = live.out.lock().unwrap();
+            let packets = o.packets.packetize(&e.data, e.key, ts, max).context("frame terlalu besar")?.to_vec();
+            o.pacer.push_frame(&packets, e.key);
+            live.wake.notify_all();
+        }
+        next = began + Duration::from_secs(1) / fps;
+    }
+    Ok(())
+}

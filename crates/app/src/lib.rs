@@ -1,0 +1,17 @@
+//! Isi aplikasi FalDesk, dipakai bersama oleh jendela utama dan baris perintah.
+//! Yang hanya untuk Windows adalah sisi yang dikendalikan dan pengujiannya.
+#[cfg(windows)]
+pub mod bench;
+pub mod control;
+pub mod core;
+#[cfg(windows)]
+pub mod host;
+#[cfg(windows)]
+mod paint;
+pub mod session;
+pub mod store;
+pub mod ui;
+pub mod viewer;
+
+#[cfg(all(test, windows))]
+mod tests;
