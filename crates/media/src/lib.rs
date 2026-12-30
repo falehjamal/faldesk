@@ -30,6 +30,8 @@ mod setup;
 pub mod synth;
 #[cfg(windows)]
 pub mod window;
+#[cfg(target_os = "android")]
+pub mod android;
 #[cfg(target_os = "macos")]
 #[path = "mac.rs"]
 pub mod window;

@@ -41,6 +41,7 @@ impl Injector {
                 key(scancode, extended, down);
             }
             Input::ReleaseAll => self.release_all(),
+            Input::Text(c) => text(c),
         }
     }
 
@@ -94,6 +95,17 @@ fn key(scan: u16, extended: bool, down: bool) {
     if extended { flags |= KEYEVENTF_EXTENDEDKEY; }
     if !down { flags |= KEYEVENTF_KEYUP; }
     send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } } });
+}
+
+/// Satu huruf, tanpa bergantung pada tata letak keyboard.
+fn text(c: char) {
+    if c.is_control() { return; }
+    // Emoji terdiri dari dua bagian, dan Windows menyatukannya lagi.
+    for unit in c.encode_utf16(&mut [0; 2]) {
+        for up in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+            send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: *unit, dwFlags: KEYEVENTF_UNICODE | up, time: 0, dwExtraInfo: 0 } } });
+        }
+    }
 }
 
 fn send(i: INPUT) {

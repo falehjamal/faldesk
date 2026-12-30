@@ -3,3 +3,9 @@
 # Kunci server dan daftar ID; tidak boleh pernah ikut terunggah.
 faldesk-data/
 *.key
+# Android
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties
+*.jks
+*.keystore

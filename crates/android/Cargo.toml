@@ -1,0 +1,22 @@
+[package]
+name = "faldesk-android"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "faldesk_android"
+crate-type = ["cdylib"]
+
+# Di sistem lain crate ini kosong, supaya `cargo test --workspace` tetap jalan.
+[target.'cfg(target_os = "android")'.dependencies]
+faldesk = { path = "../app" }
+rf-media.workspace = true
+rf-net.workspace = true
+rf-proto.workspace = true
+anyhow.workspace = true
+jni = "0.21"
+ndk = { version = "0.9", default-features = false, features = ["nativewindow"] }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dari crates/app/assets/icon.svg, dikecilkan supaya aman dipotong peluncur mana pun. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.3" android:scaleY="0.3" android:translateX="15.6" android:translateY="15">
+        <path android:fillColor="#fff" android:pathData="M106 56H200A24 24 0 0 1 224 80V146A24 24 0 0 1 200 170H138C114 170 97 159 89 141C100 146 112 148 123 146C94 142 72 126 61 102C77 112 95 116 112 114C76 108 46 89 32 60C31 57 32 56 35 56Z" />
+        <path android:fillColor="#fff" android:pathData="M150 167H176L180 190H196A7 7 0 0 1 196 204H130A7 7 0 0 1 130 190H146Z" />
+        <path android:fillColor="#0B8A5E" android:strokeColor="#0B8A5E" android:strokeWidth="7" android:strokeLineJoin="round" android:pathData="M147 82L193 112L171 117L160 137Z" />
+    </group>
+</vector>

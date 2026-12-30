@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="page">#16181d</color>
+    <color name="text">#f1f2f4</color>
+    <color name="dim">#a3a9b5</color>
+    <color name="line">#343944</color>
+    <color name="solid">#f1f2f4</color>
+    <color name="on_solid">#15181e</color>
+    <bool name="light">false</bool>
+
+    <style name="Base" parent="android:Theme.DeviceDefault.NoActionBar" />
+</resources>

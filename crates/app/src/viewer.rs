@@ -14,7 +14,7 @@ use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 pub enum Show { Size(u32, u32), Frame(Frame) }
 
 #[derive(Debug, Clone)]
-pub enum Status { Connecting, Connected { size: (u32, u32) }, Access { input: bool }, Live { rtt: Duration, route: Route }, Lost(String) }
+pub enum Status { Connecting, Connected { size: (u32, u32) }, Access { input: bool, text: bool }, Live { rtt: Duration, route: Route }, Lost(String) }
 
 /// Penolakan yang tidak akan berubah dengan mencoba lagi, misalnya PIN salah.
 #[derive(Debug)]
@@ -137,7 +137,7 @@ async fn stream(node: &Node, conn: &Connection, to: &Target, show: &Sender<Show>
             m = ctl.recv() => match m {
                 Some(ToViewer::Head { frame }) => asm.note_head(frame, Instant::now()),
                 Some(ToViewer::Resized { width, height }) => show.send(Show::Size(width, height)).map_err(|_| gone())?,
-                Some(ToViewer::Access { input }) => status(Status::Access { input }),
+                Some(ToViewer::Access { input, text }) => status(Status::Access { input, text }),
                 Some(m) => tracing::debug!("pesan diabaikan: {m:?}"),
                 None => return Err(conn.close_reason().map_or_else(|| anyhow!("host berhenti mengirim"), Into::into)),
             },

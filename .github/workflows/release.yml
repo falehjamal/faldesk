@@ -1,11 +1,14 @@
-# FalDesk untuk pengguna: FalDesk.exe dan FalDesk.dmg.
-# Terbit saat tag versi dikirim, misalnya v0.1.0. Lewat Run workflow hasilnya
-# hanya untuk dicoba, dan bisa diunduh di halaman hasil build.
+# FalDesk untuk pengguna: FalDesk.exe, FalDesk.dmg, dan FalDesk.apk.
+# Terbit saat tag versi dikirim, misalnya v0.1.0. Lewat Run workflow, atau saat
+# berkas ini berubah, hasilnya hanya untuk dicoba dan bisa diunduh di halaman
+# hasil build.
 name: Rilis
 on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: [.github/workflows/release.yml]
 permissions:
   contents: write
 env:
@@ -16,7 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: |
+      - env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::Tag $GITHUB_REF_NAME tidak cocok dengan versi $version di Cargo.toml"; exit 1
@@ -24,6 +30,10 @@ jobs:
           if ! [[ $(xargs <<<"$FALDESK_SERVER") =~ ^[^:#]+:[0-9]+#[0-9a-f]{64}\.[0-9a-f]{24}$ ]]; then
             if [ "$GITHUB_REF_TYPE" = tag ]; then echo "::error::Secret FALDESK_SERVER kosong atau salah salin. Isinya ada di VPS: sudo cat /var/lib/faldesk/kode.txt"; exit 1; fi
             echo "::warning::Secret FALDESK_SERVER kosong atau salah salin; hasilnya hanya bisa dipakai di jaringan lokal."
+          fi
+          if [ -z "$KEYSTORE" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            if [ "$GITHUB_REF_TYPE" = tag ]; then echo "::error::Secret ANDROID_KEYSTORE atau ANDROID_KEYSTORE_PASSWORD kosong; lihat docs/server.md"; exit 1; fi
+            echo "::warning::Tanpa kunci rilis, FalDesk.apk ditandatangani kunci uji dan tidak untuk dibagikan."
           fi
   windows:
     needs: periksa
@@ -58,9 +68,41 @@ jobs:
           name: FalDesk-macOS
           path: target/macos/FalDesk.dmg
           if-no-files-found: error
+  android:
+    needs: periksa
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Siapkan alat
+        run: |
+          rustup update stable --no-self-update
+          rustup target add aarch64-linux-android
+          ndk=$(sed -n 's/.*ndkVersion = "\(.*\)"/\1/p' android/app/build.gradle.kts)
+          sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          [ -d "$ANDROID_HOME/ndk/$ndk" ] || (yes || true) | "$sdkmanager" "ndk;$ndk" >/dev/null
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >>"$GITHUB_ENV"
+      - name: Kunci rilis
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          [ -n "$KEYSTORE" ] || exit 0
+          base64 -d <<<"$KEYSTORE" >"$RUNNER_TEMP/faldesk.jks"
+          echo "FALDESK_KEYSTORE=$RUNNER_TEMP/faldesk.jks" >>"$GITHUB_ENV"
+      - name: Buat APK
+        env:
+          FALDESK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          bash android/build.sh release
+          cd android && ./gradlew --console=plain -q testDebugUnitTest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: FalDesk-Android
+          path: target/android/FalDesk.apk
+          if-no-files-found: error
   terbit:
     if: github.ref_type == 'tag'
-    needs: [windows, mac]
+    needs: [windows, mac, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -69,4 +111,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" FalDesk.exe FalDesk.dmg --verify-tag --title "FalDesk ${GITHUB_REF_NAME#v}" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" FalDesk.exe FalDesk.dmg FalDesk.apk --verify-tag --title "FalDesk ${GITHUB_REF_NAME#v}" --generate-notes

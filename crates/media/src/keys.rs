@@ -1,5 +1,5 @@
-//! Keyboard dan roda mouse Mac menjadi input Windows. Logika murni, jadi bisa
-//! diuji di sistem mana pun.
+//! Keyboard dan roda mouse Mac, serta huruf dari keyboard layar, menjadi input
+//! Windows. Logika murni, jadi bisa diuji di sistem mana pun.
 use rf_proto::msg::Input;
 
 /// Command kiri menjadi Ctrl supaya Cmd+C, Cmd+V, dan kawan-kawan langsung
@@ -84,6 +84,38 @@ impl Wheel {
     }
 }
 
+const SHIFT_RIGHT: u16 = 0x36;
+
+/// Tombol yang menghasilkan huruf ini di keyboard AS, dan apakah perlu Shift.
+fn us_key(c: char) -> Option<(u16, bool)> {
+    const ROWS: [(u16, &str, &str); 4] = [(0x02, "1234567890-=", "!@#$%^&*()_+"), (0x10, "qwertyuiop[]", "QWERTYUIOP{}"), (0x1E, "asdfghjkl;'`", "ASDFGHJKL:\"~"), (0x2B, "\\zxcvbnm,./", "|ZXCVBNM<>?")];
+    if c == ' ' { return Some((0x39, false)); }
+    ROWS.iter().find_map(|(first, plain, shifted)| [(plain, false), (shifted, true)].into_iter().find_map(|(row, shift)| row.chars().position(|r| r == c).map(|i| (first + i as u16, shift))))
+}
+
+/// Satu huruf dari keyboard layar. `held`: Ctrl, Alt, atau sejenisnya sedang
+/// ditahan, jadi yang dibutuhkan tombolnya, bukan hurufnya. `text`: host
+/// mengenal `Input::Text`. Kosong bila host lama tidak punya cara mengetiknya.
+pub fn typed(c: char, held: bool, text: bool) -> Vec<Input> {
+    let press = |scancode| [true, false].map(|down| Input::Key { scancode, extended: false, down });
+    match c {
+        '\n' => return press(0x1C).into(),
+        '\t' => return press(0x0F).into(),
+        '\u{8}' => return press(0x0E).into(),
+        _ if text && !held => return vec![Input::Text(c)],
+        _ => {}
+    }
+    // Keyboard HP suka mulai dengan huruf besar; Ctrl+C tidak boleh jadi Ctrl+Shift+C.
+    let c = if held { c.to_ascii_lowercase() } else { c };
+    match us_key(c) {
+        Some((s, false)) => press(s).into(),
+        // Shift kanan, supaya Shift kiri yang sedang ditahan tidak ikut lepas.
+        Some((s, true)) => { let [down, up] = press(SHIFT_RIGHT); let [a, b] = press(s); vec![down, a, b, up] }
+        None if text => vec![Input::Text(c)],
+        None => vec![],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +152,23 @@ mod tests {
         assert_eq!(k.press(8, true, 0), Some(DOWN(0x2E, false)));
         assert_eq!(k.modifiers(56, 0x2), [DOWN(0x2A, false)]);
         assert_eq!(k.modifiers(CAPS, 0), [DOWN(0x3A, false), UP(0x3A, false)]);
+    }
+
+    #[test]
+    fn typed_letters_use_text_when_possible_and_keys_when_needed() {
+        assert_eq!(typed('é', false, true), [Input::Text('é')]);
+        assert_eq!(typed('é', false, false), [], "host lama tidak punya caranya");
+        assert_eq!(typed('C', true, true), [DOWN(0x2E, false), UP(0x2E, false)], "Ctrl+C dari keyboard yang mulai dengan huruf besar");
+        assert_eq!(typed('?', false, false), [DOWN(0x36, false), DOWN(0x35, false), UP(0x35, false), UP(0x36, false)]);
+        assert_eq!(typed('\n', false, true), [DOWN(0x1C, false), UP(0x1C, false)]);
+    }
+
+    #[test]
+    fn every_ascii_character_has_its_own_us_key() {
+        let mut seen = HashSet::new();
+        for c in ' '..='~' { assert!(seen.insert(us_key(c).unwrap_or_else(|| panic!("{c:?} tidak punya tombol"))), "{c:?}"); }
+        // Dibandingkan dengan tabel Mac, yang diuji terpisah: M, titik koma, kutip, garis miring, `, \.
+        assert_eq!(['m', ';', '\'', '/', '`', '\\', '=', ']'].map(|c| us_key(c).unwrap().0), [46, 41, 39, 44, 50, 42, 24, 30].map(|m| scancode(m).unwrap().0));
     }
 
     #[test]

@@ -1,0 +1,230 @@
+package id.faleh.faldesk
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.pm.ActivityInfo
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+
+/** Memilih PC dan memasukkan PIN; selebihnya di [SessionView]. */
+class MainActivity : Activity() {
+    private lateinit var home: View
+    private lateinit var peers: LinearLayout
+    private lateinit var to: EditText
+    private lateinit var pin: EditText
+    private lateinit var go: TextView
+    private lateinit var note: TextView
+    private lateinit var multicast: WifiManager.MulticastLock
+
+    private var session: SessionView? = null
+    private var size = 16 to 9
+    private var back: OnBackInvokedCallback? = null
+    private var backAt = 0L
+    private val leave = Runnable { Core.disconnect() }
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        multicast = applicationContext.getSystemService(WifiManager::class.java).createMulticastLock("faldesk")
+        build()
+        Core.listener = ::on
+        Core.start(applicationContext, filesDir.path, Settings.Global.getString(contentResolver, "device_name") ?: Build.MODEL)
+    }
+
+    override fun onStart() { super.onStart(); multicast.acquire(); window.decorView.removeCallbacks(leave) }
+
+    override fun onStop() {
+        multicast.release()
+        // Sebentar melihat pesan tidak memutus sesi, tapi jangan sampai menghabiskan kuota.
+        if (session != null) window.decorView.postDelayed(leave, 60_000)
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        Core.listener = null
+        Core.disconnect()
+        super.onDestroy()
+    }
+
+    private fun on(event: Event, text: String) {
+        when (event) {
+            Event.Peers -> list(text)
+            Event.Connecting -> { note.text = "Menyambungkan..."; go.isEnabled = false }
+            Event.Size -> { size = text.split('x').let { (w, h) -> w.toInt() to h.toInt() }; session?.resize(size) }
+            Event.Connected -> { if (session == null) open(); session?.say("Terhubung") }
+            Event.Live -> session?.say(text)
+            Event.Access -> session?.access(text == "kendali")
+            Event.Lost -> session?.say("Terputus, menyambung ulang...")
+            Event.Ended -> { close(); go.isEnabled = true; note.text = text }
+            Event.Broken -> note.text = "Jaringan bermasalah: $text"
+        }
+    }
+
+    // ---------------------------------------------------------------- halaman utama
+
+    private fun build() {
+        fun text(value: String, size: Float, color: Int) = TextView(this).apply { text = value; textSize = size; setTextColor(getColor(color)) }
+        fun field(hint: String, type: Int) = EditText(this).apply {
+            this.hint = hint
+            inputType = type
+            isSingleLine = true
+            textSize = 17f
+            setTextColor(getColor(R.color.text))
+            setHintTextColor(getColor(R.color.dim))
+            background = box(R.color.page, R.color.line)
+            setPadding(dp(14), 0, dp(14), 0)
+            // Saat HP miring, keyboard tidak boleh mengambil alih seluruh layar.
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        }
+        peers = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        to = field("ID atau nama PC", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        pin = field("PIN", InputType.TYPE_CLASS_NUMBER).apply {
+            imeOptions = imeOptions or EditorInfo.IME_ACTION_GO
+            setOnEditorActionListener { _, _, _ -> connect(); true }
+        }
+        go = action("Sambungkan", R.color.solid, R.color.on_solid).apply { setOnClickListener { connect() } }
+        note = text("", 15f, R.color.dim)
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(24), dp(20), dp(24))
+            fun put(v: View, top: Int, height: Int = WRAP_CONTENT) = addView(v, LinearLayout.LayoutParams(MATCH_PARENT, height).apply { topMargin = dp(top) })
+            put(text("FalDesk", 28f, R.color.text), 0)
+            put(text("Kendalikan PC Windows dari HP ini.", 15f, R.color.dim), 2)
+            put(to, 24, dp(52))
+            put(pin, 10, dp(52))
+            put(go, 10, dp(52))
+            put(note, 12)
+            put(text("PC di WiFi ini", 15f, R.color.dim), 24)
+            put(peers, 4)
+            put(text("Pengaturan", 15f, R.color.dim).apply { setPadding(0, dp(14), 0, dp(14)); setOnClickListener { settings() } }, 20)
+        }
+        home = ScrollView(this).apply { fitsSystemWindows = true; addView(page) }
+        setContentView(home)
+        list("")
+    }
+
+    /** Satu PC per baris: kunci, tab, nama. */
+    private fun list(text: String) {
+        peers.removeAllViews()
+        val found = text.lines().filter { '\t' in it }
+        if (found.isEmpty()) peers.addView(TextView(this).apply {
+            this.text = "Belum ada yang terlihat. Buka FalDesk di PC tujuan, lalu tunggu beberapa detik."
+            textSize = 15f
+            setTextColor(getColor(R.color.dim))
+        })
+        for (line in found) {
+            val name = line.substringAfter('\t')
+            peers.addView(action(name, R.color.page, R.color.text, R.color.line).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setOnClickListener { to.setText(name); pin.setText(""); pin.requestFocus(); getSystemService(InputMethodManager::class.java).showSoftInput(pin, 0) }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, dp(52)).apply { topMargin = dp(8) })
+        }
+    }
+
+    private fun action(label: String, fill: Int, color: Int, line: Int = fill) = TextView(this).apply {
+        text = label
+        textSize = 16f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        gravity = Gravity.CENTER
+        isFocusable = true
+        setPadding(dp(14), 0, dp(14), 0)
+        setTextColor(getColor(color))
+        background = RippleDrawable(ColorStateList.valueOf(0x33888888), box(fill, line), null)
+    }
+
+    private fun box(fill: Int, line: Int) = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(getColor(fill)); setStroke(dp(1), getColor(line)) }
+
+    private fun settings() {
+        val code = EditText(this).apply { hint = "Kode server"; setText(Core.serverCode()); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_FLAG_MULTI_LINE }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Pengaturan")
+            .setMessage("Hanya perlu diisi bila memakai server FalDesk sendiri. Kosongkan untuk memakai server bawaan.\n\nFalDesk ${packageManager.getPackageInfo(packageName, 0).versionName}")
+            .setView(FrameLayout(this).apply { setPadding(dp(20), 0, dp(20), 0); addView(code) })
+            .setPositiveButton("Simpan", null)
+            .setNegativeButton("Batal", null)
+            .show()
+        // Kode yang salah tidak menutup dialognya.
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (Core.setServerCode(code.text.toString())) dialog.dismiss() else code.error = "Kode server tidak lengkap. Salin seluruhnya dari server."
+        }
+    }
+
+    private fun connect() {
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(pin.windowToken, 0)
+        Core.connect(to.text.toString(), pin.text.toString())
+    }
+
+    // ---------------------------------------------------------------- sesi
+
+    private fun open() {
+        val view = SessionView(this, size)
+        session = view
+        home.visibility = View.GONE
+        addContentView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        // Keyboard menutupi gambar, tidak mengecilkannya; SessionView menggeser sendiri.
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideBars()
+        if (Build.VERSION.SDK_INT >= 33) back = OnBackInvokedCallback(::goBack).also { onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it) }
+    }
+
+    private fun hideBars() { if (Build.VERSION.SDK_INT >= 30) window.insetsController?.hide(WindowInsets.Type.systemBars()) }
+
+    /** Android memunculkan lagi bilahnya sepulang dari latar belakang. */
+    override fun onWindowFocusChanged(focused: Boolean) {
+        super.onWindowFocusChanged(focused)
+        if (focused) { if (session != null) hideBars() } else session?.leave()
+    }
+
+    private fun close() {
+        val view = session ?: return
+        (view.parent as ViewGroup).removeView(view)
+        session = null
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(true)
+        home.visibility = View.VISIBLE
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.show(WindowInsets.Type.systemBars())
+        if (Build.VERSION.SDK_INT >= 33) back?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+        back = null
+    }
+
+    /** Usapan dari tepi mudah tidak sengaja, jadi sesi baru berakhir di yang kedua. */
+    private fun goBack() {
+        if (session?.closePanel() == true) return
+        val now = SystemClock.uptimeMillis()
+        if (now - backAt < 2500) return Core.disconnect()
+        backAt = now
+        Toast.makeText(this, "Tekan Kembali sekali lagi untuk mengakhiri sesi.", Toast.LENGTH_SHORT).show()
+    }
+
+    @Deprecated("Untuk Android 12 ke bawah")
+    override fun onBackPressed() { if (session != null) goBack() else @Suppress("DEPRECATION") super.onBackPressed() }
+
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+}

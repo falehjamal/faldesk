@@ -4,6 +4,7 @@ use crate::control::{Control, Guest, Source};
 use crate::session;
 use crate::store::{self, Look, Prefs, Recent};
 use crate::viewer::{Refused, Target};
+use crate::words::explain;
 use anyhow::{Context, Result, bail};
 use rf_net::{Missing, Node, Options, Peer, ServerCode, pair};
 use rf_proto::id;
@@ -38,21 +39,6 @@ impl To {
     pub fn label(&self) -> String {
         match self { Self::Peer(p) => p.name.clone(), Self::Typed(t) => id::parse(t).map_or_else(|| t.trim().to_string(), id::show) }
     }
-}
-
-/// Teks untuk dikirim ke orang yang akan mengendalikan PC ini.
-pub fn to_share(id: Option<u32>, name: &str, pin: &str) -> String {
-    match id { Some(n) => format!("ID: {}\nPIN: {pin}", id::show(n)), None => format!("Nama PC: {name}\nPIN: {pin}") }
-}
-
-/// Kebalikan [`to_share`]: kirimannya boleh ditempel utuh, tidak perlu dipilah.
-/// Menghasilkan tujuan, dan PIN bila ikut tertempel.
-pub fn pasted(text: &str) -> (String, Option<String>) {
-    let text = text.trim();
-    let Some(rest) = ["ID:", "Nama PC:"].iter().find_map(|p| text.strip_prefix(p)) else { return (text.into(), None) };
-    let (to, pin) = rest.split_once("PIN:").unwrap_or((rest, ""));
-    let pin: String = pin.chars().filter(|c| !c.is_whitespace()).collect();
-    (to.trim().into(), Some(pin).filter(|p| p.len() == 6 && p.bytes().all(|b| b.is_ascii_digit())))
 }
 
 #[derive(Clone)]
@@ -175,28 +161,6 @@ impl Core {
 }
 
 fn keep(v: &View) { if let Err(e) = v.prefs.save() { tracing::warn!("menyimpan pengaturan: {e:#}"); } }
-
-fn explain(e: &anyhow::Error) -> String {
-    if let Some(r) = e.downcast_ref::<Refused>() {
-        return if r.0 == "PIN salah" { "PIN salah. Lihat lagi PIN di PC tujuan.".into() } else { capital(&r.0) };
-    }
-    match e.downcast_ref::<Missing>() {
-        Some(Missing::Unknown) => "ID ini tidak terdaftar. Periksa lagi angkanya.".into(),
-        Some(Missing::Offline) => "PC tujuan sedang offline.".into(),
-        Some(Missing::Busy) => "Terlalu banyak pencarian. Coba lagi sebentar.".into(),
-        Some(Missing::NoServer) => "Tidak ada di jaringan ini. Untuk internet, isi kode server di Pengaturan.".into(),
-        Some(Missing::NoNet) => "Server internet tidak terjangkau. Periksa koneksi internet PC ini, lalu coba lagi.".into(),
-        Some(Missing::NotHere) => "Tidak ada PC dengan nama itu di jaringan ini.".into(),
-        None => "PC tujuan tidak bisa dihubungi. Pastikan FalDesk terbuka di sana.".into(),
-    }
-}
-
-fn capital(s: &str) -> String {
-    let mut c = s.chars();
-    let mut t = c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default();
-    if !t.ends_with('.') { t.push('.'); }
-    t
-}
 
 async fn join(i: &Arc<Inner>, to: To, pin: String) -> Result<()> {
     let node = i.viewer.lock().unwrap().clone().context("jaringan belum siap")?;

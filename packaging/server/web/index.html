@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FalDesk: kendalikan PC dari jauh</title>
-<meta name="description" content="FalDesk mengendalikan PC Windows dari Windows atau Mac. Tetap tajam di koneksi lambat, dan jalan tanpa internet di jaringan yang sama.">
+<meta name="description" content="FalDesk mengendalikan PC Windows dari Windows, Mac, atau HP Android. Tetap tajam di koneksi lambat, dan jalan tanpa internet di jaringan yang sama.">
 <link rel="icon" href="icon.svg">
 <style>
 :root { color-scheme: light dark; --bg: #fff; --text: #15181e; --dim: #5b6270; --line: #dfe2e7; --solid: #15181e; --on: #fff; }
@@ -26,6 +26,12 @@ p { max-width: 36em; margin: 0; color: var(--dim); }
 a:focus-visible, summary:focus-visible { outline: 2px solid #12834a; outline-offset: 3px; }
 small { color: var(--dim); font-size: 14px; }
 .shot { display: block; width: 100%; height: auto; margin: 48px 0; border: 1px solid var(--line); border-radius: 12px; }
+h2 { margin: 0 0 8px; font-size: 26px; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; }
+dl { max-width: 44em; margin: 20px 0 48px; }
+dl div { display: grid; grid-template-columns: 10em 1fr; gap: 4px 20px; padding: 12px 0; border-top: 1px solid var(--line); }
+dt { font-weight: 600; }
+dd { margin: 0; color: var(--dim); }
+@media (max-width: 520px) { dl div { grid-template-columns: 1fr; } }
 details { max-width: 44em; border-top: 1px solid var(--line); padding: 16px 0; }
 summary { cursor: pointer; font-weight: 600; }
 details p { margin-top: 8px; }
@@ -42,12 +48,22 @@ details p { margin-top: 8px; }
 	<div class="get">
 		<a href="https://github.com/falehjamal/faldesk/releases/latest/download/FalDesk.exe">Unduh untuk Windows</a>
 		<a href="https://github.com/falehjamal/faldesk/releases/latest/download/FalDesk.dmg">Unduh untuk Mac</a>
+		<a href="https://github.com/falehjamal/faldesk/releases/latest/download/FalDesk.apk">Unduh untuk Android</a>
 	</div>
-	<small>Windows 10 atau 11, 64-bit. macOS 12 ke atas; Mac bisa mengendalikan PC Windows, tapi belum bisa dikendalikan.</small>
+	<small>Windows 10 atau 11, 64-bit. macOS 12 ke atas. Android 8 ke atas, 64-bit. Mac dan HP bisa mengendalikan PC Windows, tapi belum bisa dikendalikan.</small>
 	<picture>
 		<source srcset="app-dark.png" media="(prefers-color-scheme: dark)">
 		<img class="shot" src="app-light.png" width="1320" height="870" alt="Jendela FalDesk: ID dan PIN PC ini di kiri, daftar PC lain di kanan">
 	</picture>
+	<h2>Dari HP Android</h2>
+	<p>Layar PC tampil di HP, dan jari Anda menjadi mouse.</p>
+	<dl>
+		<div><dt>Ketuk</dt><dd>Klik. Ketuk dua kali untuk klik ganda.</dd></div>
+		<div><dt>Tahan</dt><dd>Klik kanan. Tahan lalu geser untuk menyeret.</dd></div>
+		<div><dt>Dua jari</dt><dd>Menggulir halaman.</dd></div>
+		<div><dt>Cubit</dt><dd>Memperbesar sampai 6 kali, lalu geser dengan satu jari.</dd></div>
+		<div><dt>Tombol keyboard</dt><dd>Mengetik, lengkap dengan Ctrl, Alt, Esc, Win, panah, dan F1 sampai F12.</dd></div>
+	</dl>
 	<details>
 		<summary>Windows menampilkan "Windows protected your PC"</summary>
 		<p>Itu muncul untuk aplikasi baru yang belum dikenal Microsoft. Klik More info, lalu Run anyway.</p>
@@ -55,6 +71,10 @@ details p { margin-top: 8px; }
 	<details>
 		<summary>Mac menolak membuka FalDesk</summary>
 		<p>Seret FalDesk ke folder Applications dan coba buka sekali. Lalu buka System Settings, Privacy &amp; Security, gulir ke bawah, dan klik Open Anyway.</p>
+	</details>
+	<details>
+		<summary>Android menolak memasang FalDesk</summary>
+		<p>FalDesk belum ada di Play Store. Buka berkas FalDesk.apk, lalu izinkan browser memasang aplikasi saat ditanya. Di Android terbaru, aplikasi dari pengembang yang belum terdaftar di Google mungkin perlu diizinkan dulu lewat Opsi pengembang.</p>
 	</details>
 </main>
 </body>

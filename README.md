@@ -6,7 +6,7 @@
 
 **Remote desktop yang ringan, cepat, dan open source.**
 
-Kendalikan PC Windows dari Windows atau Mac. Ditulis dengan Rust.
+Kendalikan PC Windows dari Windows, Mac, atau HP Android. Ditulis dengan Rust.
 
 [Unduh](https://github.com/falehjamal/faldesk/releases/latest) · [Situs](https://faldesk.faleh.id) · [Laporkan masalah](https://github.com/falehjamal/faldesk/issues)
 
@@ -33,11 +33,14 @@ Unduh dari [halaman rilis](https://github.com/falehjamal/faldesk/releases/latest
 |---|---|---|
 | Windows | `FalDesk.exe` | Buka, lalu pilih **Pasang** atau **Pakai tanpa memasang** |
 | Mac (macOS 12 ke atas) | `FalDesk.dmg` | Buka, lalu seret FalDesk ke Applications |
+| Android 8 ke atas, 64-bit | `FalDesk.apk` | Buka, lalu izinkan browser memasang aplikasi |
 
 Aplikasinya belum ditandatangani, jadi sistem akan memberi peringatan saat pertama dibuka:
 
 - **Windows:** pilih **More info**, lalu **Run anyway**.
 - **Mac:** buka **System Settings > Privacy & Security**, lalu pilih **Open Anyway**. Izinkan juga akses jaringan lokal.
+- **Android:** FalDesk belum ada di Play Store. Di Android terbaru, aplikasi dari pengembang yang belum terdaftar di
+  Google mungkin perlu diizinkan dulu lewat Opsi pengembang.
 
 Untuk memperbarui di Windows, buka exe versi baru. Untuk menghapus, lewat Setelan Windows, Aplikasi.
 
@@ -54,6 +57,23 @@ Untuk memperbarui di Windows, buka exe versi baru. Untuk menghapus, lewat Setela
 Bila Windows Firewall bertanya, izinkan. Di layar penuh, bilah kontrol muncul saat kursor menyentuh tepi atas.
 
 <details>
+<summary>Sentuhan di Android</summary>
+
+| Di HP | Di PC |
+|---|---|
+| Ketuk, ketuk dua kali | Klik, klik ganda |
+| Tahan | Klik kanan |
+| Tahan lalu geser | Seret |
+| Geser satu jari | Gerakkan kursor, atau geser gambar yang sedang diperbesar |
+| Dua jari | Gulir |
+| Cubit | Perbesar, sampai 6 kali |
+| Tombol keyboard di kiri atas | Mengetik, serta Ctrl, Alt, Shift, Win, Esc, Tab, panah, dan F1 sampai F12 |
+
+Tekan Kembali dua kali untuk mengakhiri sesi.
+
+</details>
+
+<details>
 <summary>Tombol keyboard di Mac</summary>
 
 | Di Mac | Di Windows |
@@ -68,7 +88,8 @@ Bila Windows Firewall bertanya, izinkan. Di layar penuh, bilah kontrol muncul sa
 ## Build dari kode
 
 Perlu [Rust](https://rustup.rs) versi stabil, ditambah Visual Studio Build Tools (C++) di Windows atau Xcode Command
-Line Tools di Mac.
+Line Tools di Mac. Untuk Android perlu Android Studio dengan NDK 28, dan
+`rustup target add aarch64-linux-android`.
 
 ```sh
 git clone https://github.com/falehjamal/faldesk.git
@@ -79,6 +100,7 @@ cd faldesk
 |---|---|---|
 | Windows | `cargo build --release -p faldesk` | `target/release/FalDesk.exe` |
 | Mac | `bash packaging/macos/build.sh` | `target/macos/FalDesk.dmg` |
+| Android | `bash android/build.sh release` | `target/android/FalDesk.apk` |
 
 Hasil build sendiri bekerja di jaringan lokal. Untuk internet, pasang [server sendiri](docs/server.md) lalu tempel
 kodenya di Pengaturan.
@@ -87,7 +109,7 @@ kodenya di Pengaturan.
 
 FalDesk masih prototipe. Yang perlu diketahui:
 
-- Mac baru bisa mengendalikan, belum bisa dikendalikan, dan belum diuji di Mac sungguhan.
+- Mac dan Android baru bisa mengendalikan, belum bisa dikendalikan. Versi Mac belum diuji di Mac sungguhan.
 - Belum ada clipboard, transfer file, dan audio.
 - Layar UAC dan layar login Windows belum bisa dikendalikan.
 

@@ -28,6 +28,9 @@ pub use iroh::{Endpoint, EndpointId, SecretKey};
 pub use iroh::endpoint::{Connection, RecvStream, SendStream};
 pub use iroh::EndpointAddr;
 pub use iroh::tls::CaTlsConfig;
+/// Wajib dipanggil sebelum `Node::start`; Android hanya memberi tahu DNS dan jaringannya lewat Java.
+#[cfg(target_os = "android")]
+pub use iroh::dns::install_android_jni_context;
 
 /// Longgar, karena antrean yang sesungguhnya dijaga pendek oleh `Pacer`.
 const SEND_BUFFER: usize = 4 * 1024 * 1024;

@@ -74,7 +74,7 @@ async fn host_controls_a_running_session() {
     r.control.set_input(false);
     until("tombol dilepas saat izin dicabut", || !is_down(F24.0)).await;
     tokio::time::sleep(Duration::from_millis(400)).await;
-    let told: Vec<_> = r.status.try_iter().filter_map(|s| match s { Status::Access { input } => Some(input), _ => None }).collect();
+    let told: Vec<_> = r.status.try_iter().filter_map(|s| match s { Status::Access { input, .. } => Some(input), _ => None }).collect();
     assert_eq!((told.first(), told.last()), (Some(&false), Some(&false)), "viewer tidak diberi tahu izinnya: {told:?}");
 
     r.control.kick();
@@ -96,7 +96,7 @@ async fn closed_door_refuses_even_the_right_pin() {
 /// Kiriman "Salin ID dan PIN" ditempel utuh ke kolom ID di PC lain.
 #[test]
 fn what_is_copied_here_can_be_pasted_there() {
-    use crate::core::{pasted, to_share};
+    use crate::words::{pasted, to_share};
     let yes = Some("123456".to_string());
     // Kolom satu baris mengubah baris baru menjadi spasi.
     for text in [to_share(Some(123_045_006), "PC", "123 456"), to_share(Some(123_045_006), "PC", "123 456").replace('\n', " ")] { assert_eq!(pasted(&text), ("123 045 006".into(), yes.clone())); }

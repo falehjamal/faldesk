@@ -130,7 +130,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
         if live.silent() { live.want_key.store(true, Relaxed); }
         live.heard_us.store(now_us(), Relaxed);
         let access = Some(control.input());
-        if told_access != access { told_access = access; let _ = live.to_viewer.send(ToViewer::Access { input: control.input() }); }
+        if told_access != access { told_access = access; let _ = live.to_viewer.send(ToViewer::Access { input: control.input(), text: true }); }
         match m {
             ToHost::Nack { frame, missing } => {
                 let mut o = live.out.lock().unwrap();
@@ -188,6 +188,12 @@ async fn inputs(live: &Live, control: &Control) -> Result<()> {
     }));
     // Saat task ini berakhir, Injector di-drop dan melepas semua tombol.
     let mut inj = Injector::new(*live.screen.lock().unwrap());
+    // Untuk mencoba viewer tanpa menggerakkan mouse dan keyboard PC ini.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("RF_INPUT_LOG").is_some() {
+        while let Some(i) = queue.recv().await { println!("input {i:?}"); }
+        return Ok(());
+    }
     loop {
         match timeout(Duration::from_millis(100), queue.recv()).await {
             // Izin dicabut di tengah sesi: lepaskan juga yang sedang ditahan.

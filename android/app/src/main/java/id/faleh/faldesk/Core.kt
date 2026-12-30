@@ -1,0 +1,47 @@
+package id.faleh.faldesk
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.view.Surface
+
+/** Urutannya sama dengan `Event` di `crates/android/src/lib.rs`. */
+enum class Event { Peers, Connecting, Connected, Live, Lost, Ended, Broken, Size, Access }
+
+/** Inti FalDesk yang ditulis dengan Rust. */
+object Core {
+    init { System.loadLibrary("faldesk_android") }
+
+    private val main = Handler(Looper.getMainLooper())
+
+    /** Hanya dipakai dari thread utama. */
+    var listener: ((Event, String) -> Unit)? = null
+
+    external fun start(context: Context, dir: String, name: String)
+    external fun connect(to: String, pin: String)
+    external fun disconnect()
+
+    /** Kode server isian pengguna; kosong berarti bawaan. */
+    external fun serverCode(): String
+
+    /** `false` bila kodenya tidak lengkap. */
+    external fun setServerCode(code: String): Boolean
+
+    /** Kembali setelah layar lama tidak dipakai lagi; `null` saat layar akan dihancurkan. */
+    external fun surface(surface: Surface?)
+
+    /** Posisi 0..65535 di layar PC tujuan. */
+    external fun move(x: Int, y: Int)
+    external fun button(right: Boolean, down: Boolean)
+
+    /** Satuan roda Windows, 120 per takik. */
+    external fun wheel(dx: Int, dy: Int)
+    external fun key(scancode: Int, extended: Boolean, down: Boolean)
+
+    /** `false` bila ada huruf yang tidak bisa diketik di FalDesk versi lama. */
+    external fun type(text: String, held: Boolean): Boolean
+    external fun releaseAll()
+
+    /** Dipanggil Rust, dari thread mana pun. */
+    private fun onEvent(kind: Int, text: String) { main.post { listener?.invoke(Event.entries[kind], text) } }
+}

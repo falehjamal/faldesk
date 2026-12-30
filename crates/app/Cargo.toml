@@ -20,12 +20,15 @@ rf-proto.workspace = true
 rf-media.workspace = true
 rf-net.workspace = true
 anyhow.workspace = true
-eframe.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+# Android punya antarmuka sendiri, di `android/`.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe.workspace = true
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101"

@@ -23,7 +23,8 @@ pub enum ToViewer {
     Rejected { reason: String },
     Resized { width: u32, height: u32 },
     /// Apakah host menerima input. Dikirim di awal dan tiap kali diubah.
-    Access { input: bool },
+    /// `text`: host mengenal `Input::Text`; versi lama tidak mengirimnya.
+    Access { input: bool, text: bool },
     /// Frame terakhir yang dikirim. Tanpa ini, frame terakhir yang hilang
     /// total sebelum layar diam tidak akan pernah ketahuan.
     Head { frame: u32 },
@@ -55,6 +56,9 @@ pub enum Input {
     Key { scancode: u16, extended: bool, down: bool },
     /// Dikirim saat viewer kehilangan fokus, supaya tidak ada tombol tersangkut.
     ReleaseAll,
+    /// Satu huruf dari keyboard layar, apa pun tata letak keyboard host. Hanya
+    /// untuk host yang mengumumkan `text`.
+    Text(char),
 }
 
 /// Pesan dengan awalan panjang u32 little-endian.
@@ -65,8 +69,10 @@ pub fn encode<T: Serialize>(msg: &T) -> Result<Vec<u8>, postcard::Error> {
     Ok(out)
 }
 
+/// Isian baru hanya boleh ditambahkan di akhir pesan. Versi lama mengabaikan
+/// kelebihannya, dan pesan dari versi lama dibaca seolah isian itu nol.
 pub fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, postcard::Error> {
-    postcard::from_bytes(body)
+    postcard::from_bytes(body).or_else(|_| postcard::from_bytes(&[body, &[0; 8]].concat()))
 }
 
 #[cfg(test)]
@@ -80,5 +86,18 @@ mod tests {
         assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()) as usize, b.len() - 4);
         assert_eq!(decode::<ToHost>(&b[4..]).unwrap(), m);
         assert!(decode::<ToHost>(&[0xff, 0xff]).is_err());
+        let t = encode(&Input::Text('😀')).unwrap();
+        assert_eq!(decode::<Input>(&t[4..]).unwrap(), Input::Text('😀'));
+    }
+
+    #[test]
+    fn old_and_new_versions_understand_each_other() {
+        // `ToViewer` seperti di versi 0.1.0.
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        enum Old { PairReply { spake: Vec<u8>, mac: Vec<u8> }, Accepted { width: u32, height: u32 }, Rejected { reason: String }, Resized { width: u32, height: u32 }, Access { input: bool }, Head { frame: u32 } }
+        let new = encode(&ToViewer::Access { input: true, text: true }).unwrap();
+        assert_eq!(decode::<Old>(&new[4..]).unwrap(), Old::Access { input: true });
+        let old = encode(&Old::Access { input: true }).unwrap();
+        assert_eq!(decode::<ToViewer>(&old[4..]).unwrap(), ToViewer::Access { input: true, text: false });
     }
 }

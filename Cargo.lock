@@ -1639,7 +1639,7 @@ dependencies = [
 
 [[package]]
 name = "faldesk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "eframe",
@@ -1654,6 +1654,22 @@ dependencies = [
  "tracing-subscriber",
  "windows 0.101.0",
  "winresource",
+]
+
+[[package]]
+name = "faldesk-android"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "faldesk",
+ "jni 0.21.1",
+ "ndk",
+ "rf-media",
+ "rf-net",
+ "rf-proto",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -4596,11 +4612,12 @@ dependencies = [
 
 [[package]]
 name = "rf-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
  "dispatch2",
+ "ndk",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-av-foundation",
@@ -4616,7 +4633,7 @@ dependencies = [
 
 [[package]]
 name = "rf-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4638,7 +4655,7 @@ dependencies = [
 
 [[package]]
 name = "rf-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "postcard",
@@ -4647,7 +4664,7 @@ dependencies = [
 
 [[package]]
 name = "rf-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "getrandom 0.3.4",

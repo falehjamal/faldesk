@@ -3,6 +3,7 @@
 #[cfg(windows)]
 pub mod bench;
 pub mod control;
+#[cfg(not(target_os = "android"))]
 pub mod core;
 #[cfg(windows)]
 pub mod host;
@@ -10,10 +11,13 @@ pub mod host;
 pub mod install;
 #[cfg(windows)]
 mod paint;
+#[cfg(not(target_os = "android"))]
 pub mod session;
 pub mod store;
+#[cfg(not(target_os = "android"))]
 pub mod ui;
 pub mod viewer;
+pub mod words;
 
 #[cfg(all(test, windows))]
 mod tests;

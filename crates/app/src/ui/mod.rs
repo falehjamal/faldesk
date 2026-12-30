@@ -8,7 +8,8 @@ mod shots;
 mod theme;
 
 use crate::control::Source;
-use crate::core::{CAN_HOST, Core, Join, Net, To, View, pasted, to_share};
+use crate::core::{CAN_HOST, Core, Join, Net, To, View};
+use crate::words::{pasted, to_share};
 use crate::store::{self, Look, Prefs};
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align, CentralPanel, Color32, Frame, Id, Key, Layout, Margin, Modal, Panel, ScrollArea, Ui, vec2};

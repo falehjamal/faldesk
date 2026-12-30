@@ -4,9 +4,13 @@ use anyhow::{Context, Result};
 use rf_net::{SecretKey, ServerCode};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::OnceLock;
+
+/// Diisi aplikasi Android, yang baru tahu foldernya saat berjalan.
+pub static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn data_dir() -> Result<PathBuf> {
-    let dir = match std::env::var_os("FALDESK_DATA") {
+    let dir = match DATA_DIR.get().map(|d| d.clone().into_os_string()).or_else(|| std::env::var_os("FALDESK_DATA")) {
         Some(d) => PathBuf::from(d),
         None if cfg!(target_os = "macos") => PathBuf::from(std::env::var_os("HOME").context("HOME tidak ada")?).join("Library/Application Support/FalDesk"),
         None => PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA tidak ada")?).join("FalDesk"),

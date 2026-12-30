@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Warnanya sama dengan aplikasi PC dan situsnya. -->
+    <color name="page">#ffffff</color>
+    <color name="text">#15181e</color>
+    <color name="dim">#5b6270</color>
+    <color name="line">#dfe2e7</color>
+    <color name="solid">#15181e</color>
+    <color name="on_solid">#ffffff</color>
+    <bool name="light">true</bool>
+
+    <style name="Base" parent="android:Theme.DeviceDefault.Light.NoActionBar" />
+    <style name="App" parent="Base">
+        <item name="android:windowBackground">@color/page</item>
+        <item name="android:statusBarColor">@color/page</item>
+        <item name="android:windowLightStatusBar">@bool/light</item>
+        <item name="android:colorAccent">#12834a</item>
+    </style>
+</resources>

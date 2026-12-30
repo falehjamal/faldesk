@@ -33,7 +33,7 @@ pub async fn run(node: &Node, to: Target, title: String, opened: impl FnOnce() +
                 }
                 b.set("Terhubung", Tone::Good);
             }
-            Status::Access { input } => b.set_view_only(!input),
+            Status::Access { input, .. } => b.set_view_only(!input),
             Status::Live { rtt, route } => b.set(&format!("{route}  {} ms", rtt.as_millis().max(1)), Tone::Good),
             Status::Lost(e) => {
                 tracing::warn!("koneksi terputus: {e}");

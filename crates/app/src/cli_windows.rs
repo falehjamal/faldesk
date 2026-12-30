@@ -94,6 +94,9 @@ async fn run_host(mut args: Args) -> Result<()> {
     node.announce(&name, id.id)?;
     println!("\n  Nama : {name}");
     if let Some(i) = id.id { println!("  ID   : {}", id::show(i)); }
+    // Emulator Android melihat PC ini di 10.0.2.2, dan tidak bisa menemukannya lewat mDNS.
+    #[cfg(debug_assertions)]
+    if let Some(a) = node.endpoint.bound_sockets().iter().find(|a| a.is_ipv4()) { println!("  Untuk emulator: {}@10.0.2.2:{}", node.endpoint.id(), a.port()); }
     println!("  PIN  : {} {}\n\nPC ini bisa dikendalikan selama jendela ini terbuka. Ctrl+C untuk berhenti.\n", &pin[..3], &pin[3..]);
     // Hanya perubahan yang dicetak, bukan setiap percobaan ulang.
     let said = Mutex::new((id.id, None));

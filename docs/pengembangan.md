@@ -7,10 +7,11 @@ Cara membuild ada di [README](../README.md#build-dari-kode).
 | Crate | Isi |
 |---|---|
 | `crates/proto` | Pesan, pemecahan frame, kirim ulang, laju, kualitas. Logika murni tanpa I/O, jadi mudah diuji. |
-| `crates/media` | Yang bergantung pada sistem. Windows: capture DXGI, H.264 di GPU, tampilan D3D11, input. Mac: `mac.rs`, jendela dan decode lewat AVFoundation. |
+| `crates/media` | Yang bergantung pada sistem. Windows: capture DXGI, H.264 di GPU, tampilan D3D11, input. Mac: `mac.rs`, jendela dan decode lewat AVFoundation. Android: `android.rs`, decode lewat MediaCodec. |
 | `crates/net` | QUIC lewat `iroh`, penemuan mDNS, pencarian ID, pairing PIN, dan peniru jaringan buruk. |
 | `crates/server` | Server internet: relay dan daftar ID. Tidak bergantung pada Windows. |
 | `crates/app` | Host, viewer, dan aplikasinya: `core.rs` menggerakkan, `ui/` menggambar dengan `egui`, `cli.rs` baris perintah. |
+| `crates/android` | Jembatan JNI antara inti dan aplikasi Kotlin di `android/`. |
 
 Keputusan yang tidak terlihat langsung dari kodenya:
 
@@ -33,6 +34,10 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   terdaftar di server saja tidak cukup.
 - **TCP lewat nginx, UDP langsung.** nginx tidak perlu tahu soal UDP, dan jaringan yang hanya mengizinkan HTTPS tetap
   bisa memakai relay.
+- **Isian pesan baru hanya ditambahkan di akhir** (`msg.rs`), jadi versi lama dan baru tetap saling mengerti. Jenis
+  pesan baru hanya dikirim ke pihak yang sudah mengumumkan bahwa ia mengenalnya, seperti `Input::Text`.
+- **Kata dari keyboard HP bisa berubah selama ditulis**, sedangkan PC hanya mengenal ketikan. `Draft` di `Typing.kt`
+  menghapus dan mengetik ulang seperlunya, dan klik atau tombol panah mengakhiri kata itu.
 - **CRT ditautkan statis** (`.cargo/config.toml`), supaya exe tidak butuh VCRUNTIME140.dll.
 - **PIN tidak pernah dikirim** (SPAKE2). Lima tebakan salah mengunci pairing, makin lama tiap kali.
 
@@ -52,6 +57,13 @@ Tes yang membaca layar atau menggerakkan mouse sungguhan harus diminta:
 
 ```powershell
 cargo test --workspace -- --ignored --test-threads 1
+```
+
+Di HP Android, pasang versi pengembangan dengan `bash android/build.sh debug` lalu `adb install -r
+target/android/FalDesk.apk`. Host dengan layar contoh, yang mencatat input alih-alih menjalankannya:
+
+```powershell
+$env:RF_INPUT_LOG = "1"; cargo run -p faldesk --bin faldesk-cli -- host --pin 123456 --sample-screen
 ```
 
 Server di belakang nginx sungguhan, dengan konfigurasi yang dipasang di VPS:
@@ -95,6 +107,8 @@ LAN mati di tengah sesi: gambar berhenti sekitar 2 detik, lalu lanjut lewat rela
 ## Batasan saat ini
 
 - Versi Mac sudah lolos pemeriksaan kompilator dan tes logikanya, tapi belum pernah dijalankan di Mac sungguhan.
+- Android baru diuji di satu HP (vivo V2207, Android 14), dan hanya dibuat untuk arm64. Di Android 10 ke bawah,
+  keyboard mengecilkan gambar alih-alih menggesernya.
 - Mac belum bisa dikendalikan. Itu perlu ScreenCaptureKit, encoder VideoToolbox, dan CGEvent, serta izin Perekaman
   Layar dan Aksesibilitas dari pengguna.
 - Baru diuji di satu PC (host, viewer, dan server di mesin yang sama) dengan GPU Intel. NVIDIA, AMD, dan dua PC fisik belum.
@@ -110,4 +124,5 @@ LAN mati di tengah sesi: gambar berhenti sekitar 2 detik, lalu lanjut lewat rela
 - Warna dikirim 4:2:0, jadi teks kecil berwarna bisa sedikit pudar di tepinya.
 - Belum ada clipboard, transfer file, audio, dan monitor yang diputar.
 - PIN acak tiap kali aplikasi dibuka. Kunci identitas disimpan di `%LOCALAPPDATA%\FalDesk` tanpa enkripsi tambahan.
+- APK ditandatangani dengan kunci sendiri, tapi pengembangnya belum terdaftar di Google.
 - Exe dan dmg belum ditandatangani. Windows memberi peringatan, dan Mac menolak sampai diizinkan di Privacy & Security.
