@@ -97,11 +97,13 @@ async fn session_moves_to_the_relay_when_the_direct_path_dies() {
     let d = Dir::new();
     let s = server(&d).await;
     let h = node(SecretKey::generate(), Some(HOST_BIND), true, &s.code).await;
-    let link = Link::start(h.endpoint.bound_sockets()[0], Spec::default()).unwrap();
+    let link = Link::start(h.endpoint.bound_sockets()[0], Spec { delay_ms: 5, ..Default::default() }).unwrap();
+    // Diumumkan host seperti alamat aslinya. Tanpa ini, alamat proxy hanya dicoba
+    // saat handshake, dan tidak lagi bila relay kebetulan lebih dulu.
+    h.endpoint.add_external_addr(link.addr).await;
     let (id, _task) = host(h).await;
     let v = node(SecretKey::generate(), Some(VIEWER_BIND), false, &s.code).await;
-    let addr = v.find(id).await.unwrap().addr.with_ip_addr(link.addr);
-    let c = v.connect(addr).await.unwrap();
+    let c = v.connect(v.find(id).await.unwrap().addr).await.unwrap();
     let t = Instant::now();
     while path(&c).is_none_or(|p| p.route != Route::Lan) {
         assert!(t.elapsed() < Duration::from_secs(10), "tidak pernah memakai jalur langsung");
