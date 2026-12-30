@@ -140,6 +140,21 @@ async fn id_survives_restart_and_wrong_codes_are_refused() {
     assert!(format!("{:#}", b.unwrap_err()).contains("BadToken"));
 }
 
+/// PC tujuan hanya bisa dihubungi lewat relay-nya. Bila itu mati, ia tidak boleh
+/// mengaku online, walaupun pendaftaran ID lewat UDP berhasil.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_without_its_relay_is_not_online() {
+    let d = Dir::new();
+    // nginx mati: UDP terbuka, tapi tidak ada yang menjawab TCP.
+    let behind = SocketAddr::from(([127, 0, 0, 1], free_port()));
+    let s = Server::start(Config { listen: "127.0.0.1".parse().unwrap(), port: free_port(), public: "127.0.0.1".into(), behind: Some(behind), data: d.0.clone() }).await.unwrap();
+    let h = node(SecretKey::generate(), None, true, &s.code).await;
+    let mut said = None;
+    let r = timeout(Duration::from_secs(20), h.register(|id| said = Some(id))).await;
+    assert!(said.is_none(), "mengaku online tanpa relay");
+    assert!(r.is_ok_and(|r| r.is_err()), "kegagalannya tidak dilaporkan");
+}
+
 struct Nginx(std::process::Child, PathBuf, PathBuf);
 impl Nginx {
     /// Memakai `packaging/server/nginx.conf` apa adanya; yang diganti hanya port

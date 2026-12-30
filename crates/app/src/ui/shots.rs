@@ -24,7 +24,7 @@ impl Shots {
             theme::set_look(ui.ctx(), if name.ends_with("gelap") { Look::Dark } else { Look::Light });
             app.typed = if name.starts_with("awal-gelap") { "316 989 830".into() } else { String::new() };
             if name.starts_with("pin") || name.starts_with("menyambung") {
-                app.ask(To::Peer(f.view.lan[0].clone()));
+                app.ask(To::Peer(f.view.lan[0].clone()), None);
                 if let Some(a) = &mut app.ask { a.focus = !name.contains("menyambung"); }
             }
             if name.starts_with("pengaturan") { app.edit = Some(Edit { name: "KANTOR-DEPAN".into(), code: String::new(), error: name.ends_with("gelap").then(|| "Kode server tidak lengkap. Salin seluruhnya dari server.".into()) }); }

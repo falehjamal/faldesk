@@ -40,6 +40,21 @@ impl To {
     }
 }
 
+/// Teks untuk dikirim ke orang yang akan mengendalikan PC ini.
+pub fn to_share(id: Option<u32>, name: &str, pin: &str) -> String {
+    match id { Some(n) => format!("ID: {}\nPIN: {pin}", id::show(n)), None => format!("Nama PC: {name}\nPIN: {pin}") }
+}
+
+/// Kebalikan [`to_share`]: kirimannya boleh ditempel utuh, tidak perlu dipilah.
+/// Menghasilkan tujuan, dan PIN bila ikut tertempel.
+pub fn pasted(text: &str) -> (String, Option<String>) {
+    let text = text.trim();
+    let Some(rest) = ["ID:", "Nama PC:"].iter().find_map(|p| text.strip_prefix(p)) else { return (text.into(), None) };
+    let (to, pin) = rest.split_once("PIN:").unwrap_or((rest, ""));
+    let pin: String = pin.chars().filter(|c| !c.is_whitespace()).collect();
+    (to.trim().into(), Some(pin).filter(|p| p.len() == 6 && p.bytes().all(|b| b.is_ascii_digit())))
+}
+
 #[derive(Clone)]
 pub struct View {
     pub prefs: Prefs,
@@ -82,7 +97,7 @@ impl Core {
     pub fn start(source: Source, wake: impl Fn() + Send + Sync + 'static) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
-        let (prefs, server) = (Prefs::load(), store::server_code().unwrap_or(None));
+        let (prefs, server) = (Prefs::load(), store::server_code().unwrap_or_else(|e| { tracing::warn!("kode server tersimpan rusak, memakai bawaan: {e:#}"); store::built_in() }));
         let w = wake.clone();
         let control = Control::new(pair::random_pin()?, !prefs.view_only, move || w());
         let view = View { prefs, server, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, note: None, broken: None, sessions: 0 };
@@ -170,6 +185,7 @@ fn explain(e: &anyhow::Error) -> String {
         Some(Missing::Offline) => "PC tujuan sedang offline.".into(),
         Some(Missing::Busy) => "Terlalu banyak pencarian. Coba lagi sebentar.".into(),
         Some(Missing::NoServer) => "Tidak ada di jaringan ini. Untuk internet, isi kode server di Pengaturan.".into(),
+        Some(Missing::NoNet) => "Server internet tidak terjangkau. Periksa koneksi internet PC ini, lalu coba lagi.".into(),
         Some(Missing::NotHere) => "Tidak ada PC dengan nama itu di jaringan ini.".into(),
         None => "PC tujuan tidak bisa dihubungi. Pastikan FalDesk terbuka di sana.".into(),
     }
@@ -283,6 +299,6 @@ pub async fn stay_online(node: &Node, name: &str, file: &mut store::IdFile, on: 
         if let Err(e) = r { on(Err(format!("{e:#}"))); }
         if began.elapsed() > Duration::from_secs(20) { wait = 1; }
         sleep(Duration::from_secs(wait)).await;
-        wait = (wait * 2).min(30);
+        wait = (wait * 2).min(10);
     }
 }

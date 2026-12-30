@@ -26,6 +26,11 @@ Keputusan yang tidak terlihat langsung dari kodenya:
 - **Kode server memuat kunci server**, dan sambungan diperiksa langsung terhadap kunci itu (`server_code.rs`). Di
   belakang nginx, TCP memakai sertifikat domain seperti situs biasa, tapi pencarian ID dan isi sesi tetap diperiksa
   terhadap kunci, bukan terhadap CA.
+- **PC di LAN baru hilang dari daftar setelah diam 15 detik** (`lan.rs`). Multicast di WiFi sering hilang beberapa
+  detik. `iroh-mdns-address-lookup` menyerah setelah dua detik dan tidak selalu mengabarkan saat PC-nya kembali, jadi
+  yang dipakai langsung `swarm-discovery`, lewat semua kartu jaringan, dengan format yang sama dengan versi 0.1.0.
+- **PC hanya mengaku online bila relay-nya tersambung.** Sambungan lewat internet selalu dimulai dari relay, jadi
+  terdaftar di server saja tidak cukup.
 - **TCP lewat nginx, UDP langsung.** nginx tidak perlu tahu soal UDP, dan jaringan yang hanya mengizinkan HTTPS tetap
   bisa memakai relay.
 - **CRT ditautkan statis** (`.cargo/config.toml`), supaya exe tidak butuh VCRUNTIME140.dll.
@@ -94,6 +99,8 @@ LAN mati di tengah sesi: gambar berhenti sekitar 2 detik, lalu lanjut lewat rela
   Layar dan Aksesibilitas dari pengguna.
 - Baru diuji di satu PC (host, viewer, dan server di mesin yang sama) dengan GPU Intel. NVIDIA, AMD, dan dua PC fisik belum.
 - P2P menembus NAT di internet sungguhan belum diuji.
+- PC di LAN tidak saling terlihat bila WiFi-nya mengisolasi klien, misalnya WiFi tamu. ID tetap bisa dipakai lewat
+  internet.
 - Izin mengendalikan atau melihat saja berlaku untuk siapa pun yang tersambung, belum bisa dibedakan per viewer.
 - Menutup jendela utama menghentikan host; belum ada ikon di area notifikasi atau mulai otomatis bersama Windows.
 - Orang yang tahu ID host bisa mengunci pairing sementara dengan sengaja memasukkan PIN salah.

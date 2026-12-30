@@ -3,6 +3,7 @@
 //! Semua jalur dicoba bersamaan dan `iroh` memakai yang terbaik.
 mod cc;
 pub mod emulate;
+mod lan;
 pub mod pair;
 mod rendezvous;
 mod server_code;
@@ -10,17 +11,15 @@ mod server_code;
 pub use rendezvous::Missing;
 pub use server_code::ServerCode;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use iroh::address_lookup::UserData;
 use iroh::endpoint::{QuicTransportConfig, presets};
 use iroh::{RelayMode, TransportAddr};
-use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
-use n0_future::StreamExt;
+use lan::Lan;
 use rf_proto::msg;
 use serde::{Serialize, de::DeserializeOwned};
-use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicU32;
 use std::time::Duration;
 
@@ -32,7 +31,6 @@ pub use iroh::tls::CaTlsConfig;
 
 /// Longgar, karena antrean yang sesungguhnya dijaga pendek oleh `Pacer`.
 const SEND_BUFFER: usize = 4 * 1024 * 1024;
-const SERVICE: &str = "faldesk";
 
 pub struct Options {
     pub secret: SecretKey,
@@ -52,8 +50,10 @@ pub struct Node {
     pub endpoint: Endpoint,
     /// Bitrate target saat ini, dibaca pengatur kemacetan QUIC.
     pub target_bps: Arc<AtomicU32>,
-    mdns: Option<MdnsAddressLookup>,
+    lan: Option<Lan>,
     server: Option<ServerCode>,
+    /// Alamat server yang terakhir ditemukan, untuk saat DNS sedang bermasalah.
+    server_ips: Mutex<Vec<IpAddr>>,
 }
 
 #[derive(Debug, Clone)]
@@ -101,13 +101,12 @@ impl Node {
         }
         if let Some(a) = o.bind { b = b.clear_ip_transports().bind_addr(a)?; }
         let endpoint = b.bind().await.context("membuka port UDP")?;
-        let mdns = if o.mdns {
-            let m = MdnsAddressLookup::builder().service_name(SERVICE).advertise(o.host_name.is_some())
-                .build(endpoint.id()).map_err(|e| anyhow!("mDNS: {e}"))?;
-            endpoint.address_lookup()?.add(m.clone());
-            Some(m)
+        let lan = if o.mdns {
+            let l = Lan::start(endpoint.id(), o.host_name.is_some());
+            endpoint.address_lookup()?.add(l.clone());
+            Some(l)
         } else { None };
-        Ok(Self { endpoint, target_bps, mdns, server: o.server })
+        Ok(Self { endpoint, target_bps, lan, server: o.server, server_ips: Mutex::default() })
     }
 
     /// Memperbarui label di LAN setelah ID diketahui.
@@ -116,42 +115,20 @@ impl Node {
         Ok(())
     }
 
-    /// Host di LAN yang terlihat dalam `wait`.
+    /// Host di LAN yang terlihat setelah `wait`.
     pub async fn discover(&self, wait: Duration) -> Vec<Peer> {
-        let mut found = BTreeMap::new();
-        let _ = tokio::time::timeout(wait, self.wait_on_lan(|p| { found.insert(p.addr.id, p.clone()); false })).await;
-        found.into_values().collect()
+        tokio::time::sleep(wait).await;
+        self.lan.as_ref().map(Lan::peers).unwrap_or_default()
     }
 
-    /// Melaporkan daftar host LAN setiap kali berubah. Tidak pernah selesai.
+    /// Melaporkan daftar host LAN sekarang dan setiap kali berubah. Tidak pernah selesai.
     pub async fn watch_lan(&self, mut on: impl FnMut(Vec<Peer>)) {
-        let mut seen = BTreeMap::new();
-        if let Some(mdns) = &self.mdns {
-            let mut events = mdns.subscribe().await;
-            while let Some(ev) = events.next().await {
-                match ev {
-                    DiscoveryEvent::Discovered { endpoint_info, .. } => { let p = Peer::from_mdns(&endpoint_info); seen.insert(p.addr.id, p); }
-                    DiscoveryEvent::Expired { endpoint_id } => { seen.remove(&endpoint_id); }
-                    _ => continue,
-                }
-                on(seen.values().cloned().collect());
-            }
-        }
-        std::future::pending().await
+        match &self.lan { Some(l) => l.until(|peers| { on(peers); None }).await, None => std::future::pending().await }
     }
 
     /// Menunggu host LAN yang cocok; tidak pernah selesai bila tidak ada.
-    async fn wait_on_lan(&self, mut pick: impl FnMut(&Peer) -> bool) -> Peer {
-        if let Some(mdns) = &self.mdns {
-            let mut events = mdns.subscribe().await;
-            while let Some(ev) = events.next().await {
-                if let DiscoveryEvent::Discovered { endpoint_info, .. } = ev {
-                    let p = Peer::from_mdns(&endpoint_info);
-                    if pick(&p) { return p; }
-                }
-            }
-        }
-        std::future::pending().await
+    async fn wait_on_lan(&self, pick: impl Fn(&Peer) -> bool) -> Peer {
+        match &self.lan { Some(l) => l.until(|peers| peers.into_iter().find(|p| pick(p))).await, None => std::future::pending().await }
     }
 
     pub async fn connect(&self, addr: EndpointAddr) -> Result<Connection> {

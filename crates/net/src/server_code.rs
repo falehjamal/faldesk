@@ -9,6 +9,7 @@ use rustls::crypto::{CryptoProvider, verify_tls13_signature_with_raw_key};
 use rustls::pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use std::fmt;
+use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -45,12 +46,11 @@ impl ServerCode {
         Ok(RelayConfig::new(self.relay_url()?, Some(RelayQuicConfig::new(self.port))).with_auth_token(self.token.clone()).into())
     }
 
-    /// Lewat UDP langsung, atau lewat relay-nya sendiri bila UDP diblokir.
-    pub async fn addr(&self) -> Result<EndpointAddr> {
-        let mut a = EndpointAddr::new(self.id).with_relay_url(self.relay_url()?);
-        let host = self.host.trim_matches(['[', ']']);
-        for ip in tokio::net::lookup_host((host, self.id_port())).await.with_context(|| format!("alamat server {host} tidak ditemukan"))? { a = a.with_ip_addr(ip); }
-        Ok(a)
+    /// Lewat UDP langsung ke `ips`, atau lewat relay-nya sendiri bila UDP
+    /// diblokir atau alamatnya belum diketahui.
+    pub fn addr(&self, ips: &[IpAddr]) -> Result<EndpointAddr> {
+        let a = EndpointAddr::new(self.id).with_relay_url(self.relay_url()?);
+        Ok(ips.iter().fold(a, |a, ip| a.with_ip_addr((*ip, self.id_port()).into())))
     }
 
     pub fn tls(&self) -> CaTlsConfig {

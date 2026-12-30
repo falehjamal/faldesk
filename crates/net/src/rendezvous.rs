@@ -1,16 +1,17 @@
 //! Mencari PC lewat ID 9 angka: di LAN dan di server sekaligus.
-use crate::{Node, Peer, read_msg, write_msg};
-use anyhow::{Context, Result, anyhow, bail};
+use crate::{Node, Peer, ServerCode, read_msg, write_msg};
+use anyhow::{Context, Result, bail};
 use iroh::endpoint::Connection;
-use iroh::{EndpointAddr, EndpointId};
+use iroh::{EndpointAddr, EndpointId, Watcher};
 use rf_proto::ID_ALPN;
 use rf_proto::msg::{FromServer, ToServer};
+use std::net::IpAddr;
 use std::time::Duration;
 use tokio::time::timeout;
 
 /// Kenapa sebuah PC tidak ditemukan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Missing { Unknown, Offline, Busy, NoServer, NotHere }
+pub enum Missing { Unknown, Offline, Busy, NoServer, NoNet, NotHere }
 
 impl std::fmt::Display for Missing {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -19,6 +20,7 @@ impl std::fmt::Display for Missing {
             Self::Offline => "PC tujuan sedang offline",
             Self::Busy => "terlalu banyak pencarian, coba lagi sebentar",
             Self::NoServer => "server internet belum diatur",
+            Self::NoNet => "server internet tidak terjangkau",
             Self::NotHere => "tidak ada PC dengan nama itu",
         })
     }
@@ -29,20 +31,55 @@ impl std::error::Error for Missing {}
 impl Node {
     async fn call_server(&self) -> Result<(Connection, String)> {
         let code = self.server.as_ref().ok_or(Missing::NoServer)?;
-        let conn = timeout(Duration::from_secs(8), async { anyhow::Ok(self.endpoint.connect(code.addr().await?, ID_ALPN).await?) })
-            .await.map_err(|_| anyhow!("server tidak menjawab"))??;
+        let call = async { anyhow::Ok(self.endpoint.connect(code.addr(&self.server_ips(code).await)?, ID_ALPN).await?) };
+        let conn = timeout(Duration::from_secs(8), call).await.context("server tidak menjawab").flatten().context(Missing::NoNet)?;
         Ok((conn, code.token.clone()))
     }
 
+    /// DNS bawaan router rumahan kadang tidak menjawab. Karena itu ditanyakan
+    /// juga lewat DNS milik `iroh`, yang punya cadangan publik, dan alamat yang
+    /// pernah ditemukan tetap diingat.
+    async fn server_ips(&self, code: &ServerCode) -> Vec<IpAddr> {
+        let host = code.host.trim_matches(['[', ']']);
+        let system = async { tokio::net::lookup_host((host, code.id_port())).await.ok().map(|l| l.map(|a| a.ip()).collect::<Vec<_>>()) };
+        let ours = async { self.endpoint.dns_resolver().ok()?.lookup_ipv4_ipv6(host, Duration::from_secs(3)).await.ok().map(|l| l.collect::<Vec<_>>()) };
+        let either = async {
+            tokio::pin!(system, ours);
+            tokio::select! {
+                r = &mut system => match r { Some(ips) => Some(ips), None => ours.await },
+                r = &mut ours => match r { Some(ips) => Some(ips), None => system.await },
+            }
+        };
+        let found = timeout(Duration::from_secs(4), either).await.ok().flatten().filter(|ips| !ips.is_empty());
+        let mut known = self.server_ips.lock().unwrap();
+        if let Some(ips) = found { *known = ips; }
+        known.clone()
+    }
+
     /// Mendaftar ke server dan tetap terhubung supaya terlihat online.
-    /// Baru kembali saat hubungan ke server terputus.
+    /// Baru kembali saat hubungan ke server atau relay-nya terputus.
     pub async fn register(&self, on_id: impl FnOnce(u32)) -> Result<()> {
+        // PC lain selalu mulai lewat relay. Tanpa itu PC ini terdaftar tapi tidak
+        // bisa dihubungi, jadi lebih baik tidak mengaku online.
+        timeout(Duration::from_secs(10), self.endpoint.online()).await.context("relay tidak menjawab").context(Missing::NoNet)?;
         let (conn, token) = self.call_server().await?;
         match ask(&conn, &ToServer::Register { token }).await? {
             FromServer::Registered { id } => on_id(id),
             other => bail!("server menolak pendaftaran: {other:?}"),
         }
-        Err(conn.closed().await.into())
+        tokio::select! {
+            e = conn.closed() => Err(e.into()),
+            _ = self.relay_lost() => { conn.close(0u32.into(), b""); bail!("hubungan ke relay terputus") }
+        }
+    }
+
+    /// Selesai bila relay putus dan tidak pulih sendiri dalam beberapa detik.
+    async fn relay_lost(&self) {
+        let mut relay = self.endpoint.home_relay_status();
+        loop {
+            while relay.get().iter().any(|r| r.is_connected()) { if relay.updated().await.is_err() { std::future::pending::<()>().await; } }
+            if timeout(Duration::from_secs(8), self.endpoint.online()).await.is_err() { return; }
+        }
     }
 
     async fn lookup(&self, id: u32) -> Result<Peer> {

@@ -93,15 +93,35 @@ async fn closed_door_refuses_even_the_right_pin() {
     assert!(r.frames.try_iter().next().is_none());
 }
 
+/// Kiriman "Salin ID dan PIN" ditempel utuh ke kolom ID di PC lain.
+#[test]
+fn what_is_copied_here_can_be_pasted_there() {
+    use crate::core::{pasted, to_share};
+    let yes = Some("123456".to_string());
+    // Kolom satu baris mengubah baris baru menjadi spasi.
+    for text in [to_share(Some(123_045_006), "PC", "123 456"), to_share(Some(123_045_006), "PC", "123 456").replace('\n', " ")] { assert_eq!(pasted(&text), ("123 045 006".into(), yes.clone())); }
+    assert_eq!(pasted(&to_share(None, "PC Kasir", "123 456")), ("PC Kasir".into(), yes));
+    assert_eq!(pasted("ID: 123 045 006"), ("123 045 006".into(), None));
+    assert_eq!(pasted(" PC-PIN:1 "), ("PC-PIN:1".into(), None), "nama PC biasa tidak boleh diubah");
+}
+
 /// Seluruh jalur yang dipakai jendela utama, sampai pesan yang dibaca orang.
 #[tokio::test(flavor = "multi_thread")]
 async fn core_explains_what_went_wrong() {
-    use crate::core::{Core, Join, To};
+    use crate::core::{Core, Join, Net, To};
     let dir = std::env::temp_dir().join(format!("rf-inti-{}", SecretKey::generate().public().fmt_short()));
     unsafe { std::env::set_var("FALDESK_DATA", &dir) };
     let name = format!("UJI-{}", SecretKey::generate().public().fmt_short());
     let h = Node::start(Options { secret: SecretKey::generate(), host_name: Some(name.clone()), mdns: true, bind: None, server: None, web: None }).await.unwrap();
     tokio::spawn(async move { let _ = host::serve(&h, Source::Synthetic(Duration::ZERO), host_with(true)).await; });
+    // PC yang hanya bisa dicapai lewat server, sama sekali tidak terlihat di LAN.
+    let server = rf_server::Server::start(rf_server::Config { listen: "127.0.0.1".parse().unwrap(), port: free_port(), public: "127.0.0.1".into(), behind: None, data: dir.join("server") }).await.unwrap();
+    let code = server.code.clone();
+    let far = Node::start(Options { secret: SecretKey::generate(), host_name: Some("JAUH".into()), mdns: false, bind: Some(HOST_BIND.parse().unwrap()), server: Some(code.clone()), web: None }).await.unwrap();
+    let (tell_id, far_id) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move { tokio::select! { _ = host::serve(&far, Source::Synthetic(Duration::ZERO), host_with(true)) => {}, _ = far.register(|id| { let _ = tell_id.send(id); }) => {} } });
+    let far_id = tokio::time::timeout(Duration::from_secs(15), far_id).await.expect("PC jauh tidak terdaftar").unwrap();
+    let rt = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         let core = Core::start(Source::Synthetic(Duration::ZERO), || {}).unwrap();
         let wait = |what: &str, ok: &dyn Fn() -> bool| { let t = Instant::now(); while !ok() { assert!(t.elapsed() < Duration::from_secs(20), "tidak terjadi: {what}"); std::thread::sleep(Duration::from_millis(20)); } };
@@ -115,6 +135,13 @@ async fn core_explains_what_went_wrong() {
         assert_eq!(failed(To::Typed("TIDAK-ADA".into()), "123456"), "Tidak ada PC dengan nama itu di jaringan ini.");
         assert!(failed(To::Typed("123 456 789".into()), "123456").contains("isi kode server"));
         assert!(core.apply("", "").is_err() && core.apply("PC", "rusak").is_err());
+        core.apply("PC", &code.to_string()).unwrap();
+        wait("PC ini online dan punya ID", &|| core.view().net == Net::Online && core.view().id.is_some());
+        assert_eq!(failed(To::Typed(rf_proto::id::show(far_id)), "000000"), "PIN salah. Lihat lagi PIN di PC tujuan.");
+        rt.block_on(server.stop());
+        assert!(failed(To::Typed(rf_proto::id::show(far_id)), "000000").starts_with("Server internet tidak terjangkau."));
+        wait("gangguan internet terlihat", &|| core.view().net == Net::Offline);
+        assert!(core.view().lan.iter().any(|p| p.name == name), "LAN harus tetap jalan tanpa internet");
         assert!(core.view().prefs.recent.is_empty(), "yang gagal tidak boleh diingat");
     }).await.unwrap();
     let _ = std::fs::remove_dir_all(dir);
@@ -165,7 +192,9 @@ async fn video_moves_to_the_relay_when_lan_dies() {
     let t = Instant::now();
     while route(&r) != Some(Route::Lan) { assert!(t.elapsed() < Duration::from_secs(10), "tidak memakai LAN"); tokio::time::sleep(Duration::from_millis(250)).await; }
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(frames(&r) > 20);
+    // Ditunggu, bukan dihitung per detik: GPU dipakai beberapa tes sekaligus.
+    let (t, mut seen) = (Instant::now(), 0);
+    while seen <= 20 { seen += frames(&r); assert!(t.elapsed() < Duration::from_secs(10), "video hanya {seen} gambar"); tokio::time::sleep(Duration::from_millis(20)).await; }
     let _ = route(&r);
 
     r.link.down.store(true, Relaxed);

@@ -8,7 +8,7 @@ mod shots;
 mod theme;
 
 use crate::control::Source;
-use crate::core::{CAN_HOST, Core, Join, Net, To, View};
+use crate::core::{CAN_HOST, Core, Join, Net, To, View, pasted, to_share};
 use crate::store::{self, Look, Prefs};
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align, CentralPanel, Color32, Frame, Id, Key, Layout, Margin, Modal, Panel, ScrollArea, Ui, vec2};
@@ -71,7 +71,8 @@ impl Face {
     }
 }
 
-struct Ask { to: To, pin: String, sent: bool, wrong: Option<String>, focus: bool }
+/// `send`: PIN sudah lengkap sejak awal, jadi langsung disambungkan.
+struct Ask { to: To, pin: String, send: bool, sent: bool, wrong: Option<String>, focus: bool }
 struct Edit { name: String, code: String, error: Option<String> }
 
 struct App {
@@ -104,7 +105,7 @@ impl App {
 
     fn tell(&self, f: impl FnOnce(&Core)) { if let Ok(c) = &self.core { f(c); } }
 
-    fn ask(&mut self, to: To) { self.ask = Some(Ask { to, pin: String::new(), sent: false, wrong: None, focus: true }); }
+    fn ask(&mut self, to: To, pin: Option<String>) { self.ask = Some(Ask { to, send: pin.is_some(), focus: pin.is_none(), pin: pin.unwrap_or_default(), sent: false, wrong: None }); }
 
     // ------------------------------------------------------------ PC ini
 
@@ -161,7 +162,7 @@ impl App {
             let (color, text) = match (f.open, f.view.net) {
                 (_, Net::Online) if !f.can_host => (i.good, "Bisa lewat internet dengan ID"),
                 (false, _) if f.can_host => (i.dim, "Tidak menerima koneksi"),
-                (_, Net::LanOnly) => (i.good, "Siap di jaringan lokal"),
+                (_, Net::LanOnly) => (i.good, "Siap, hanya di jaringan lokal"),
                 (_, Net::Online) => (i.good, "Siap, juga dari internet"),
                 (_, Net::Connecting) => (i.warn, "Menghubungi server..."),
                 (_, Net::Offline) => (i.warn, "Tanpa internet, jaringan lokal tetap jalan"),
@@ -194,7 +195,7 @@ impl App {
         let what = if f.view.id.is_some() { "Salin ID dan PIN" } else { "Salin nama dan PIN" };
         let (text, lead) = if done { ("Tersalin", Icon::Check) } else { (what, Icon::Copy) };
         if button(ui, text, Some(lead), Kind::Quiet, vec2(ui.available_width(), 40.0), true).clicked() {
-            ui.ctx().copy_text(format!("{}: {value}\nPIN: {}", if f.view.id.is_some() { "ID" } else { "Nama PC" }, spaced(&f.pin)));
+            ui.ctx().copy_text(to_share(f.view.id, &f.view.prefs.name, &spaced(&f.pin)));
             self.copied = Some(Instant::now());
             ui.ctx().request_repaint_after(Duration::from_millis(1650));
         }
@@ -225,9 +226,10 @@ impl App {
         let mut go = None;
         ui.horizontal(|ui| {
             let r = field(ui, &mut self.typed, "ID atau nama PC", ui.available_width() - 136.0);
-            let ready = !self.typed.trim().is_empty();
+            let (to, pin) = pasted(&self.typed);
+            let ready = !to.is_empty();
             let enter = r.lost_focus() && ui.input(|k| k.key_pressed(Key::Enter));
-            if (button(ui, "Sambungkan", None, Kind::Solid, vec2(128.0, 44.0), ready).clicked() || enter) && ready { go = Some(To::Typed(self.typed.trim().into())); }
+            if (button(ui, "Sambungkan", None, Kind::Solid, vec2(128.0, 44.0), ready).clicked() || enter) && ready { go = Some((To::Typed(to), pin)); }
         });
         if let Some(n) = &f.view.note {
             ui.add_space(12.0);
@@ -244,7 +246,7 @@ impl App {
             if f.view.lan.is_empty() { dim(ui, "Belum ada PC lain yang terlihat. Buka FalDesk di PC tujuan,\nlalu tunggu beberapa detik."); }
             for p in &f.view.lan {
                 let sub = p.id.map_or_else(|| "Siap disambungkan".into(), id::show);
-                if pc_row(ui, &p.name, &sub, true).clicked() { go = Some(To::Peer(p.clone())); }
+                if pc_row(ui, &p.name, &sub, true).clicked() { go = Some((To::Peer(p.clone()), None)); }
             }
             // Yang sudah tampil di atas tidak diulang.
             let old: Vec<_> = f.view.prefs.recent.iter().filter(|r| !f.view.lan.iter().any(|p| p.name == r.label || p.id.is_some_and(|n| id::show(n) == r.target))).collect();
@@ -254,11 +256,11 @@ impl App {
                 ui.add_space(8.0);
                 for r in old {
                     let sub = if r.label == r.target { "" } else { &r.target };
-                    if pc_row(ui, &r.label, sub, false).clicked() { go = Some(To::Typed(r.target.clone())); }
+                    if pc_row(ui, &r.label, sub, false).clicked() { go = Some((To::Typed(r.target.clone()), None)); }
                 }
             }
         });
-        if let Some(to) = go { self.ask(to); }
+        if let Some((to, pin)) = go { self.ask(to, pin); }
     }
 
     // ------------------------------------------------------------ dialog
@@ -274,7 +276,7 @@ impl App {
                 Join::Busy => {}
             }
         }
-        let (mut close, mut send) = (false, false);
+        let (mut close, mut send) = (false, std::mem::take(&mut a.send));
         let m = dialog("pin", ui, |ui| {
             let i = ink(ui);
             ui.set_width(342.0);
