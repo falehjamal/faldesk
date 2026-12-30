@@ -62,6 +62,9 @@ jobs:
       - run: rustup update stable --no-self-update
       - name: Tes, termasuk encoder dan sesi sungguhan
         shell: bash
+        env:
+          # Tesnya menyalakan server sendiri, dan tidak boleh menghubungi yang sungguhan.
+          FALDESK_SERVER: ""
         # Hasil encoder dan galatnya ditaruh di ringkasan, yang bisa dibaca tanpa login; log lengkapnya tidak.
         run: |
           tell() { local t=${3//'%'/%25}; echo "::$1 title=$2::${t//$'\n'/%0A}"; }
