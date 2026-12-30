@@ -37,13 +37,13 @@ impl Drop for Choice {
 
 unsafe extern "system" fn close(w: HWND, _: LPARAM) -> BOOL { unsafe { let _ = PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0)); } BOOL(1) }
 
-/// `owner`: jendela yang ditutupi dialognya. Tanpa itu dialognya selalu di atas,
-/// karena FalDesk di PC yang dikendalikan biasanya tidak sedang di depan.
-pub fn choose(owner: Option<isize>, folder: bool, title: &str) -> Choice {
+/// Dialognya selalu di atas, karena FalDesk di PC yang dikendalikan biasanya
+/// tidak sedang di depan.
+pub fn choose(folder: bool, title: &str) -> Choice {
     let (state, title) = (Arc::new(Mutex::new(State::default())), HSTRING::from(title));
     let s = state.clone();
     std::thread::spawn(move || {
-        let r = unsafe { show(owner, folder, &title, &s) }.unwrap_or_else(|e| { tracing::debug!("pemilih file: {e:#}"); vec![] });
+        let r = unsafe { show(None, folder, &title, &s) }.unwrap_or_else(|e| { tracing::debug!("pemilih file: {e:#}"); vec![] });
         let mut s = s.lock().unwrap();
         (s.thread, s.done) = (0, Some(r));
         if let Some(w) = s.waker.take() { w.wake(); }
@@ -51,7 +51,8 @@ pub fn choose(owner: Option<isize>, folder: bool, title: &str) -> Choice {
     Choice(state)
 }
 
-/// Seperti [`choose`], untuk pemanggil yang tidak bisa menunggu.
+/// Seperti [`choose`], untuk pemanggil yang tidak bisa menunggu. `owner`: jendela
+/// yang ditutupi dialognya.
 pub fn choose_then(owner: isize, folder: bool, title: &'static str, then: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
     std::thread::spawn(move || match unsafe { show(Some(owner), folder, &title.into(), &Mutex::default()) } {
         Ok(p) if !p.is_empty() => then(p),

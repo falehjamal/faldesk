@@ -8,7 +8,7 @@ use rf_media::gpu::Gpu;
 use rf_media::input::Injector;
 use rf_media::pipeline::Pipeline;
 use rf_media::synth::Synth;
-use rf_media::{RECT, Texture};
+use rf_media::{RECT, Texture, permit};
 use rf_net::{AbortOnDrop, Budget, Connection, ConnectionError, Node, pair, path, read_msg, write_msg};
 use rf_proto::files::hidden;
 use rf_proto::msg::{Input, ToHost, ToViewer};
@@ -85,7 +85,8 @@ impl Drop for StopOnDrop {
 
 async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<Control>, guard: &Guards, budget: Arc<Budget>) -> Result<()> {
     let (mut tx, mut rx) = timeout(Duration::from_secs(10), conn.accept_bi()).await.context("viewer diam")??;
-    let name = match authenticate(&conn, &mut tx, &mut rx, me, control, guard).await {
+    let real = matches!(source, Source::Screen(_));
+    let name = match authenticate(&conn, &mut tx, &mut rx, me, control, guard, real).await {
         Ok(name) => name,
         Err(why) => {
             let _ = write_msg(&mut tx, &ToViewer::Rejected { reason: format!("{why:#}") }).await;
@@ -138,8 +139,9 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
         let m = read_msg::<ToHost>(&mut rx).await?;
         if live.silent() { live.want_key.store(true, Relaxed); }
         live.heard_us.store(now_us(), Relaxed);
-        let access = Some(control.input());
-        if told_access != access { told_access = access; let _ = live.to_viewer.send(ToViewer::Access { input: control.input(), text: true, files: true }); }
+        // Di Mac, mouse dan keyboard juga perlu izin macOS.
+        let input = control.input() && permit::input();
+        if told_access != Some(input) { told_access = Some(input); let _ = live.to_viewer.send(ToViewer::Access { input, text: true, files: true }); }
         match m {
             ToHost::Nack { frame, missing } => {
                 let mut o = live.out.lock().unwrap();
@@ -173,11 +175,12 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
     }
 }
 
-async fn authenticate(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut rf_net::RecvStream, me: [u8; 32], control: &Control, guard: &Guards) -> Result<String> {
+async fn authenticate(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut rf_net::RecvStream, me: [u8; 32], control: &Control, guard: &Guards, real: bool) -> Result<String> {
     const SLOW: &str = "pairing terlalu lama";
     const PATIENCE: Duration = Duration::from_secs(15);
     let first = timeout(PATIENCE, read_msg(rx)).await.context(SLOW)??;
     ensure!(control.open(), "PC ini sedang tidak menerima koneksi");
+    ensure!(!real || permit::screen(), "Mac tujuan belum memberi FalDesk izin Perekaman Layar");
     match first {
         ToHost::PairStart { spake } => timeout(PATIENCE, with_pin(conn, tx, rx, me, control, guard, spake)).await.context(SLOW)?,
         ToHost::Enter { name, ask } => without_pin(conn, control, guard, tidy(name), ask).await,
@@ -285,7 +288,7 @@ impl Open {
     fn size(&self) -> (u32, u32) { match self { Self::Screen(c) => c.size(), Self::Synth(_) => rf_media::synth::SIZE } }
     fn texture(&self) -> &Texture { match self { Self::Screen(c) => c.texture(), Self::Synth(s) => s.texture() } }
     fn area(&self) -> Result<RECT> { match self { Self::Screen(c) => c.desktop_rect(), Self::Synth(_) => Ok(RECT::default()) } }
-    fn grab(&mut self, g: &Gpu, t: Duration) -> Result<Grab> { match self { Self::Screen(c) => c.grab(g, t), Self::Synth(s) => Ok(s.grab(g, t)) } }
+    fn grab(&mut self, g: &Gpu, t: Duration) -> Result<Grab> { match self { Self::Screen(c) => c.grab(g, t), Self::Synth(s) => s.grab(g, t) } }
 }
 
 fn video(live: &Live, source: &Source, ready: oneshot::Sender<(u32, u32)>) -> Result<()> {

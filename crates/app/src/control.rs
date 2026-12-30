@@ -27,9 +27,9 @@ pub struct Control {
     guest: Mutex<Option<Guest>>,
     request: Mutex<Option<Waiting>>,
     trust: Mutex<Trust>,
-    #[cfg(windows)]
+    #[cfg(not(target_os = "android"))]
     pub files: crate::files::Office,
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     changed: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -49,14 +49,14 @@ pub enum Answer { No, Once, /** Berikutnya langsung masuk. */ Always }
 
 pub(crate) struct Waiting { ask: Request, reply: oneshot::Sender<Answer> }
 
-// Hanya host yang memakai semuanya, dan host baru ada di Windows.
-#[cfg_attr(not(windows), allow(dead_code))]
+// Hanya host yang memakai semuanya, dan Android tidak punya host.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 impl Control {
     /// `changed` dipanggil saat viewer datang, pergi, atau meminta izin.
     pub fn new(pin: String, input: bool, trust: Trust, changed: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
             pin: Mutex::new(pin), input: input.into(), open: true.into(), askable: false.into(),
-            guest: Mutex::new(None), request: Mutex::new(None), trust: Mutex::new(trust), #[cfg(windows)] files: Default::default(), changed: Box::new(changed),
+            guest: Mutex::new(None), request: Mutex::new(None), trust: Mutex::new(trust), #[cfg(not(target_os = "android"))] files: Default::default(), changed: Box::new(changed),
         })
     }
 

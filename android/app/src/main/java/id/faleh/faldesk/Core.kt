@@ -6,7 +6,7 @@ import android.os.Looper
 import android.view.Surface
 
 /** Urutannya sama dengan `Event` di `crates/android/src/lib.rs`. */
-enum class Event { Peers, Connecting, Connected, Live, Lost, Ended, Broken, Size, Access, Update }
+enum class Event { Peers, Connecting, Connected, Live, Lost, Ended, Broken, Size, Access, Update, Files }
 
 /** Cara masuk; urutannya sama dengan di `Core_connect` di `crates/android/src/lib.rs`. */
 enum class Way { Pin, PinAndSave, Ask, Login }
@@ -20,7 +20,7 @@ object Core {
     /** Hanya dipakai dari thread utama. */
     var listener: ((Event, String) -> Unit)? = null
 
-    external fun start(context: Context, dir: String, name: String)
+    external fun start(context: Context, dir: String, downloads: String, name: String)
     fun connect(to: String, pin: String, way: Way) = connect(to, pin, way.ordinal)
     private external fun connect(to: String, pin: String, way: Int)
 
@@ -51,6 +51,14 @@ object Core {
     /** `false` bila ada huruf yang tidak bisa diketik di FalDesk versi lama. */
     external fun type(text: String, held: Boolean): Boolean
     external fun releaseAll()
+
+    /** Mengirim file yang sudah dibuka; [fds] menjadi milik sisi Rust. Kabarnya lewat [Event.Files]. */
+    external fun sendFiles(names: Array<String>, fds: IntArray)
+
+    /** Mengambil file atau folder, yang dipilih di layar PC tujuan. */
+    external fun fetchFiles(folder: Boolean)
+    external fun revealFiles()
+    external fun stopFiles()
 
     /** Dipanggil Rust, dari thread mana pun. */
     private fun onEvent(kind: Int, text: String) { main.post { listener?.invoke(Event.entries[kind], text) } }

@@ -2,6 +2,7 @@ package id.faleh.faldesk
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.graphics.Typeface
@@ -50,6 +51,8 @@ class MainActivity : Activity() {
     private var back: OnBackInvokedCallback? = null
     private var backAt = 0L
     private lateinit var updater: Updater
+    private val files = Files(this, { session?.moving(it) }) { if (!started) away() }
+    private var started = false
     private val leave = Runnable { Core.disconnect() }
 
     override fun onCreate(state: Bundle?) {
@@ -58,22 +61,37 @@ class MainActivity : Activity() {
         build()
         updater = Updater(this)
         Core.listener = ::on
-        Core.start(applicationContext, filesDir.path, Settings.Global.getString(contentResolver, "device_name") ?: Build.MODEL)
+        Core.start(applicationContext, filesDir.path, Files.downloads().path, Settings.Global.getString(contentResolver, "device_name") ?: Build.MODEL)
     }
 
-    override fun onStart() { super.onStart(); multicast.acquire(); window.decorView.removeCallbacks(leave) }
+    override fun onStart() { super.onStart(); started = true; files.visible = true; multicast.acquire(); window.decorView.removeCallbacks(leave) }
     override fun onResume() { super.onResume(); updater.resume() }
 
     override fun onStop() {
         multicast.release()
-        // Sebentar melihat pesan tidak memutus sesi, tapi jangan sampai menghabiskan kuota.
-        if (session != null) window.decorView.postDelayed(leave, 60_000)
+        started = false
+        files.visible = false
+        away()
         super.onStop()
     }
+
+    /**
+     * Sebentar melihat pesan tidak memutus sesi, tapi jangan sampai menghabiskan kuota.
+     * Diulang di tiap kabar transfer, jadi yang masih bergerak ditunggu dan yang macet tidak.
+     */
+    private fun away() {
+        window.decorView.removeCallbacks(leave)
+        if (session != null) window.decorView.postDelayed(leave, if (files.picking || files.moving) 5 * 60_000L else 60_000L)
+    }
+
+    @Deprecated("Penggantinya hanya ada di pustaka tambahan")
+    override fun onActivityResult(request: Int, result: Int, data: Intent?) { if (!files.picked(request, data)) @Suppress("DEPRECATION") super.onActivityResult(request, result, data) }
+    override fun onRequestPermissionsResult(request: Int, names: Array<String>, results: IntArray) = files.allowed(request, results)
 
     override fun onDestroy() {
         Core.listener = null
         Core.disconnect()
+        TransferService.stop(this, null)
         super.onDestroy()
     }
 
@@ -84,7 +102,8 @@ class MainActivity : Activity() {
             Event.Size -> { size = text.split('x').let { (w, h) -> w.toInt() to h.toInt() }; session?.resize(size) }
             Event.Connected -> { busy(false, ""); if (session == null) open(); session?.say("Terhubung") }
             Event.Live -> session?.say(text)
-            Event.Access -> session?.access(text == "kendali")
+            Event.Access -> session?.access(text != "lihat", text == "kendali dan file")
+            Event.Files -> files.on(text)
             Event.Lost -> session?.say("Terputus, menyambung ulang...")
             Event.Ended -> { close(); busy(false, text) }
             Event.Update -> updater.on(text)
@@ -123,7 +142,7 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(24), dp(20), dp(24))
             fun put(v: View, top: Int, height: Int = WRAP_CONTENT) = addView(v, LinearLayout.LayoutParams(MATCH_PARENT, height).apply { topMargin = dp(top) })
             put(text("FalDesk", 28f, R.color.text), 0)
-            put(text("Kendalikan PC Windows dari HP ini.", 15f, R.color.dim), 2)
+            put(text("Kendalikan PC atau Mac dari HP ini.", 15f, R.color.dim), 2)
             put(to, 24, dp(52))
             put(pin, 10, dp(52))
             put(save, 6, dp(48))
@@ -218,7 +237,7 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- sesi
 
     private fun open() {
-        val view = SessionView(this, size)
+        val view = SessionView(this, size, files::menu)
         session = view
         home.visibility = View.GONE
         updater.busy = true

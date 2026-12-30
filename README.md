@@ -6,7 +6,7 @@
 
 **Remote desktop yang ringan, cepat, dan open source.**
 
-Kendalikan PC Windows dari Windows, Mac, atau HP Android. Ditulis dengan Rust.
+Kendalikan PC Windows atau Mac dari Windows, Mac, atau HP Android. Ditulis dengan Rust.
 
 [Unduh](https://github.com/falehjamal/faldesk/releases/latest) · [Situs](https://faldesk.faleh.id) · [Laporkan masalah](https://github.com/falehjamal/faldesk/issues)
 
@@ -35,7 +35,7 @@ Unduh dari [halaman rilis](https://github.com/falehjamal/faldesk/releases/latest
 | Sistem | Berkas | Cara |
 |---|---|---|
 | Windows | `FalDesk.exe` | Buka, lalu pilih **Pasang** atau **Pakai tanpa memasang** |
-| Mac (macOS 12 ke atas) | `FalDesk.dmg` | Buka, lalu seret FalDesk ke Applications |
+| Mac (macOS 12.3 ke atas) | `FalDesk.dmg` | Buka, lalu seret FalDesk ke Applications |
 | Android 8 ke atas, 64-bit | `FalDesk.apk` | Buka, lalu izinkan browser memasang aplikasi |
 
 Aplikasinya belum ditandatangani, jadi sistem akan memberi peringatan saat pertama dibuka:
@@ -60,10 +60,16 @@ FalDesk menawarkan versi baru sendiri saat dibuka (mulai versi 0.2.0). Untuk men
 
 Bila Windows Firewall bertanya, izinkan. Di layar penuh, bilah kontrol muncul saat kursor menyentuh tepi atas.
 
-**Transfer file (Windows ke Windows).** Seret file atau folder ke jendela sesi untuk mengirimnya. Untuk mengambil, pilih
-**File**, lalu **Ambil file dari PC itu**, dan pilih filenya di layar PC tujuan. Semuanya masuk ke folder Downloads, tidak
-ada yang ditimpa, dan kiriman yang terputus dilanjutkan sendiri. Kedua PC perlu versi 0.4.0 ke atas, dan
-PC tujuan harus mengizinkan **Mengendalikan**.
+**Transfer file.** Seret file atau folder ke jendela sesi untuk mengirimnya, atau pilih **File**. Untuk mengambil, pilih
+**File**, lalu **Ambil file**, dan pilih filenya di layar komputer tujuan. Dari HP keduanya lewat tombol **File**, dan
+kirimannya tetap berjalan walau FalDesk ditinggalkan. Semuanya masuk ke folder Downloads, tidak ada yang ditimpa, dan
+kiriman yang terputus dilanjutkan sendiri. Kedua sisi perlu FalDesk yang mengenal transfer file (Windows sejak 0.4.0, Mac
+dan Android sejak 0.5.0), dan komputer tujuan harus mengizinkan **Mengendalikan**.
+
+**Mac yang dikendalikan.** macOS meminta dua izin, dan FalDesk mengantar Anda ke halamannya: **Perekaman Layar** supaya
+layarnya terlihat, dan **Aksesibilitas** supaya mouse dan keyboard bisa dipakai. Setelah FalDesk diperbarui, macOS bisa
+menganggapnya aplikasi baru; bila izinnya tampak menyala tapi tidak bekerja, hapus FalDesk dari kedua daftar itu lalu
+izinkan lagi. Menutup jendela hanya menyimpannya ke Dock; untuk berhenti, tekan Cmd+Q.
 
 **Masuk tanpa PIN.** Nyalakan **Simpan login** saat mengisi PIN, atau centang **Selalu izinkan PC ini** di kartu izin.
 Berikutnya cukup klik nama PC-nya. Daftar yang boleh masuk ada di Pengaturan PC tujuan, dan bisa dihapus kapan saja.
@@ -73,16 +79,18 @@ kecil; klik untuk membuka, klik kanan untuk berhenti menerima koneksi atau **Kel
 kecil di tepi kanan layar menunjukkan siapa, dan bisa memutuskannya. Tombol itu bisa digeser naik turun.
 
 <details>
-<summary>Sentuhan di Android</summary>
+<summary>Touchpad di Android</summary>
+
+Layar HP menjadi touchpad: letak jari tidak berpengaruh, semuanya terjadi di tempat kursor.
 
 | Di HP | Di PC |
 |---|---|
 | Ketuk, ketuk dua kali | Klik, klik ganda |
-| Tahan | Klik kanan |
+| Ketuk dengan dua jari, atau tahan | Klik kanan |
 | Tahan lalu geser | Seret |
-| Geser satu jari | Gerakkan kursor, atau geser gambar yang sedang diperbesar |
-| Dua jari | Gulir |
-| Cubit | Perbesar, sampai 6 kali |
+| Geser satu jari | Gerakkan kursor; makin cepat jarinya, makin jauh kursornya |
+| Geser dua jari | Gulir |
+| Cubit | Perbesar, sampai 6 kali; gambarnya bergeser mengikuti kursor |
 | Tombol keyboard di kiri atas | Mengetik, serta Ctrl, Alt, Shift, Win, Esc, Tab, panah, dan F1 sampai F12 |
 
 Tekan Kembali dua kali untuk mengakhiri sesi.
@@ -90,7 +98,9 @@ Tekan Kembali dua kali untuk mengakhiri sesi.
 </details>
 
 <details>
-<summary>Tombol keyboard di Mac</summary>
+<summary>Tombol keyboard antara Windows dan Mac</summary>
+
+Mengendalikan Windows dari Mac:
 
 | Di Mac | Di Windows |
 |---|---|
@@ -98,6 +108,14 @@ Tekan Kembali dua kali untuk mengakhiri sesi.
 | Command kanan | tombol Windows |
 | Option, Control, Shift | Alt, Ctrl, Shift |
 | Control+Command+F | tidak dikirim; layar penuh di Mac |
+
+Mengendalikan Mac dari Windows atau HP:
+
+| Di Windows atau HP | Di Mac |
+|---|---|
+| Ctrl kiri | Command, jadi Ctrl+C dan Ctrl+V langsung bekerja |
+| Ctrl kanan, atau tombol Win di HP | Control |
+| Alt, Shift | Option, Shift |
 
 </details>
 
@@ -125,8 +143,8 @@ kodenya di Pengaturan.
 
 FalDesk masih prototipe. Yang perlu diketahui:
 
-- Mac dan Android baru bisa mengendalikan, belum bisa dikendalikan. Versi Mac belum diuji di Mac sungguhan.
-- Belum ada clipboard dan audio. Transfer file baru ada di Windows.
+- Versi Mac belum pernah dijalankan di Mac sungguhan, baik untuk mengendalikan maupun dikendalikan.
+- Android hanya bisa mengendalikan. Belum ada clipboard dan audio.
 - Layar UAC dan layar login Windows belum bisa dikendalikan.
 
 Daftar lengkapnya ada di [batasan saat ini](docs/pengembangan.md#batasan-saat-ini).

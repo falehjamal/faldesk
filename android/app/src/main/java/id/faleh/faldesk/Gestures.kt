@@ -6,37 +6,38 @@ import android.view.View
 import android.view.ViewConfiguration
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.max
 
 /**
- * Sentuhan menjadi mouse:
- * ketuk = klik; tahan = klik kanan; tahan lalu geser = seret;
- * satu jari = menggeser gambar bila sedang di-zoom, selain itu menggerakkan kursor;
- * dua jari = gulir, atau cubit untuk zoom.
+ * Layar HP sebagai touchpad. Letak jari tidak berarti apa-apa; semuanya terjadi di tempat kursor:
+ * satu jari = menggerakkan kursor; ketuk = klik; ketuk dua jari, atau tahan = klik kanan;
+ * tahan lalu geser = seret; dua jari = gulir, atau cubit untuk zoom.
  */
 class Gestures(private val view: View, private val port: Viewport, private val moved: () -> Unit, private val clicked: () -> Unit) {
     private enum class Mode { Idle, Pressed, Held, Drag, Move, Two, Scroll, Pinch, Done }
 
-    /** PC tujuan hanya mengizinkan melihat: gambar tetap bisa di-zoom dan digeser. */
+    /** PC tujuan hanya mengizinkan melihat: satu jari menggeser gambar yang di-zoom. */
     var viewOnly = false
 
-    /** Yang terakhir diklik, supaya bisa ditampilkan lagi saat keyboard muncul. */
-    var last: Pair<Int, Int>? = null
-        private set
-
+    private val density = view.resources.displayMetrics.density
     private val slop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
-    private val doubleSlop = ViewConfiguration.get(view.context).scaledDoubleTapSlop / 2f
     private var mode = Mode.Idle
     private var x = 0f
     private var y = 0f
+    private var time = 0L
     private var span = 0f
-    private var tapAt = 0L
-    private var tapX = 0f
-    private var tapY = 0f
     private var wheelX = 0f
     private var wheelY = 0f
 
+    /** Saat jari pertama menyentuh: letaknya, waktunya, kursornya, dan sejauh apa ia bergeser sejak itu. */
+    private var downX = 0f
+    private var downY = 0f
+    private var downAt = 0L
+    private var home = 0 to 0
+    private var far = 0f
+
     private val hold = Runnable {
-        mode = if (viewOnly || port.toHost(x, y) == null) Mode.Done else Mode.Held
+        mode = if (viewOnly) Mode.Done else Mode.Held
         if (mode == Mode.Held) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
     }
 
@@ -44,19 +45,28 @@ class Gestures(private val view: View, private val port: Viewport, private val m
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 mode = Mode.Pressed
-                at(e.x, e.y)
+                at(e.x, e.y, e.eventTime)
+                downX = x; downY = y; downAt = time; home = port.cursor; far = 0f
                 view.postDelayed(hold, ViewConfiguration.getLongPressTimeout().toLong())
             }
-            MotionEvent.ACTION_POINTER_DOWN -> if (mode == Mode.Pressed || mode == Mode.Move) {
-                view.removeCallbacks(hold)
-                mode = Mode.Two
-                at(middle(e, 0), middle(e, 1))
-                span = spread(e)
+            MotionEvent.ACTION_POINTER_DOWN -> when (mode) {
+                Mode.Pressed, Mode.Move -> {
+                    view.removeCallbacks(hold)
+                    mode = Mode.Two
+                    at(middle(e, 0), middle(e, 1), e.eventTime)
+                    span = spread(e)
+                }
+                // Jari lain tidak boleh membuat seretannya melompat.
+                Mode.Drag -> at(e.x, e.y, e.eventTime)
+                else -> {}
             }
-            MotionEvent.ACTION_MOVE -> if (e.pointerCount >= 2) two(e) else one(e.x, e.y)
-            // Jari yang tersisa tidak boleh ikut menggeser.
-            MotionEvent.ACTION_POINTER_UP -> if (mode != Mode.Drag) mode = Mode.Done
-            MotionEvent.ACTION_UP -> up(e.eventTime)
+            MotionEvent.ACTION_MOVE -> if (e.pointerCount >= 2 && mode != Mode.Drag) two(e) else one(e)
+            MotionEvent.ACTION_POINTER_UP -> when (mode) {
+                Mode.Drag -> { val left = if (e.actionIndex == 0) 1 else 0; at(e.getX(left), e.getY(left), e.eventTime) }
+                // Jari yang tersisa tidak boleh ikut menggeser.
+                else -> { if (mode == Mode.Two && brief(e, TAP_TWO)) click(right = true); mode = Mode.Done }
+            }
+            MotionEvent.ACTION_UP -> up(e)
             MotionEvent.ACTION_CANCEL -> cancel()
         }
     }
@@ -67,19 +77,26 @@ class Gestures(private val view: View, private val port: Viewport, private val m
         mode = Mode.Idle
     }
 
-    private fun one(nx: Float, ny: Float) {
-        val far = hypot(nx - x, ny - y) > slop
+    private fun one(e: MotionEvent) {
+        far = max(far, hypot(e.x - downX, e.y - downY))
         when (mode) {
-            Mode.Pressed -> if (far) { view.removeCallbacks(hold); mode = Mode.Move; at(nx, ny) }
-            // Seretan dimulai dari titik yang ditahan, bukan dari tempat jari sekarang.
-            Mode.Held -> if (far) { point(x, y); Core.button(right = false, down = true); mode = Mode.Drag; point(nx, ny) }
-            Mode.Drag -> point(nx, ny)
-            Mode.Move -> {
-                if (port.pannable) { port.pan(nx - x, ny - y); moved() } else if (!viewOnly) point(nx, ny)
-                at(nx, ny)
-            }
+            // Geseran kecil pun harus terasa; bila ternyata ketukan, kursornya dikembalikan.
+            Mode.Pressed -> if (far > slop / 2) { view.removeCallbacks(hold); mode = Mode.Move; slide(e) }
+            Mode.Held -> if (far > slop) { point(); Core.button(right = false, down = true); mode = Mode.Drag; slide(e) }
+            Mode.Move, Mode.Drag -> slide(e)
             else -> {}
         }
+    }
+
+    private fun slide(e: MotionEvent) {
+        val (dx, dy) = e.x - x to e.y - y
+        if (viewOnly) port.pan(dx, dy) else {
+            val gain = Viewport.gain(hypot(dx, dy) / density / (e.eventTime - time).coerceAtLeast(1))
+            port.nudge(dx * gain, dy * gain)
+            point()
+        }
+        moved()
+        at(e.x, e.y, e.eventTime)
     }
 
     private fun two(e: MotionEvent) {
@@ -90,11 +107,11 @@ class Gestures(private val view: View, private val port: Viewport, private val m
             else if (hypot(mx - x, my - y) > slop) {
                 mode = if (viewOnly) Mode.Pinch else Mode.Scroll
                 // Windows menggulir jendela di bawah kursor.
-                if (mode == Mode.Scroll) point(x, y)
+                if (mode == Mode.Scroll) point()
                 wheelX = 0f
                 wheelY = 0f
             } else return
-            at(mx, my)
+            at(mx, my, e.eventTime)
             span = wide
             return
         }
@@ -109,41 +126,45 @@ class Gestures(private val view: View, private val port: Viewport, private val m
             }
             else -> return
         }
-        at(mx, my)
+        at(mx, my, e.eventTime)
         span = wide
     }
 
-    private fun up(now: Long) {
+    private fun up(e: MotionEvent) {
         view.removeCallbacks(hold)
         when (mode) {
-            Mode.Pressed -> if (!viewOnly) {
-                // Ketukan kedua disamakan letaknya, karena Windows menuntut klik ganda di titik yang sama.
-                val again = now - tapAt < ViewConfiguration.getDoubleTapTimeout() + 100 && hypot(x - tapX, y - tapY) < doubleSlop
-                if (!again) { tapX = x; tapY = y }
-                tapAt = now
-                click(tapX, tapY, right = false)
-            }
-            Mode.Held -> click(x, y, right = true)
+            Mode.Pressed -> click(right = false)
+            // Dikembalikan supaya klik ganda jatuh di titik yang sama, seperti yang dituntut Windows.
+            Mode.Move -> if (!viewOnly && brief(e, TAP)) { port.cursor = home; moved(); click(right = false) }
+            Mode.Held -> click(right = true)
             Mode.Drag -> Core.button(right = false, down = false)
             else -> {}
         }
         mode = Mode.Idle
     }
 
-    private fun click(px: Float, py: Float, right: Boolean) {
-        val at = port.toHost(px, py) ?: return
-        last = at
-        Core.move(at.first, at.second)
+    private fun brief(e: MotionEvent, limit: Long) = far < slop && e.eventTime - downAt < limit
+
+    private fun click(right: Boolean) {
+        if (viewOnly) return
+        point()
         Core.button(right, true)
         Core.button(right, false)
         clicked()
     }
 
-    private fun point(px: Float, py: Float) { port.toHost(px, py, clamped = true)?.let { (hx, hy) -> Core.move(hx, hy) } }
-    private fun at(nx: Float, ny: Float) { x = nx; y = ny }
+    /** Selalu dikirim sebelum bertindak, karena mouse di PC bisa saja sudah dipindahkan orang di sana. */
+    private fun point() = port.cursor.let { (px, py) -> Core.move(px, py) }
+    private fun at(nx: Float, ny: Float, now: Long) { x = nx; y = ny; time = now }
     private fun middle(e: MotionEvent, axis: Int) = if (axis == 0) (e.getX(0) + e.getX(1)) / 2 else (e.getY(0) + e.getY(1)) / 2
     private fun spread(e: MotionEvent) = hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1)).coerceAtLeast(1f)
 
-    /** Kebanyakan aplikasi bergeser sekitar 100 piksel per takik 120. */
-    private companion object { const val WHEEL = 1.2f }
+    private companion object {
+        /** Kebanyakan aplikasi bergeser sekitar 100 piksel per takik 120. */
+        const val WHEEL = 1.2f
+
+        /** Ketukan paling lama sekian milidetik bila jarinya sempat bergeser sedikit, dan bila dua jari. */
+        const val TAP = 200L
+        const val TAP_TWO = 300L
+    }
 }

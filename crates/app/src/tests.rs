@@ -16,8 +16,8 @@ use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
-/// Kode virtual dan scancode tombol yang tidak dipakai program lain.
-const F24: (u16, u16) = (0x87, 0x76);
+/// Kode sistem dan scancode tombol yang tidak dipakai program lain; F20 di Mac.
+const F24: (u16, u16) = if cfg!(windows) { (0x87, 0x76) } else { (90, 0x6B) };
 
 struct Rig { frames: mpsc::Receiver<Show>, input: UnboundedSender<Input>, client: JoinHandle<anyhow::Result<()>>, status: mpsc::Receiver<Status>, control: Arc<Control>, link: Link, shared: Shared, _host: JoinHandle<()> }
 
@@ -143,6 +143,28 @@ async fn a_guest_who_may_only_watch_cannot_move_files() {
     std::fs::remove_dir_all(src).unwrap();
 }
 
+/// Seperti dari HP Android: filenya sudah terbuka, tanpa letak, dengan nama apa adanya.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_given_already_open_arrive_and_continue_after_a_drop() {
+    let src = files::tests::folder();
+    std::fs::write(src.join("x"), noise(8_000_000)).unwrap();
+    std::fs::write(src.join("y"), "catatan").unwrap();
+    let open = |n: &str| Arc::new(std::fs::File::open(src.join(n)).unwrap());
+    let mut m = Mover::new(Spec { kbps: 16_000, ..Default::default() }, vec![]).await;
+    let at = |n: &News| if let News::Moving { done, .. } = n { *done } else { 0 };
+    m.wish.send(Wish::Give(vec![("foto 1/2.jpg".into(), open("x")), ("catatan.txt".into(), open("y"))])).unwrap();
+    m.until(|n| at(n) > 3_000_000).await;
+    m.rig.link.down.store(true, Relaxed);
+    let before = m.until(|n| *n == News::Paused).await.iter().map(at).max().unwrap().max(3_000_000);
+    m.rig.link.down.store(false, Relaxed);
+    let after = m.until(|n| at(n) > 0).await;
+    assert!(at(&after[after.len() - 1]) >= before, "mulai lagi dari awal: {after:?}");
+    assert_eq!(m.end().await, News::Done { what: "foto 1_2.jpg dan 1 lainnya".into(), skipped: 0, place: None });
+    assert!(std::fs::read(m.there.join("foto 1_2.jpg")).unwrap() == noise(8_000_000), "isi rusak setelah disambung");
+    assert_eq!(std::fs::read(m.there.join("catatan.txt")).unwrap(), b"catatan");
+    std::fs::remove_dir_all(src).unwrap();
+}
+
 /// Jaringan putus sampai sesinya mati: kiriman lanjut dari byte terakhir.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_transfer_continues_after_the_session_reconnects() {
@@ -197,7 +219,8 @@ async fn host_controls_a_running_session() {
     }
     r.control.set_input(true);
     press();
-    until("input diizinkan", || is_down(F24.0)).await;
+    // Mac yang belum memberi izin Aksesibilitas mengabaikannya.
+    if rf_media::permit::input() { until("input diizinkan", || is_down(F24.0)).await; }
     r.control.set_input(false);
     until("tombol dilepas saat izin dicabut", || !is_down(F24.0)).await;
     tokio::time::sleep(Duration::from_millis(400)).await;

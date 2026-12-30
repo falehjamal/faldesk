@@ -1,4 +1,5 @@
 //! Bagian jendela sesi yang sama di semua sistem: status, ukuran video, letak.
+use std::fs::File;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -16,9 +17,11 @@ impl VideoSize {
 pub enum Tone { Good, Warn }
 
 /// Permintaan transfer file dari jendela sesi.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Wish {
     Send(Vec<PathBuf>),
+    /// Seperti `Send`, untuk Android: filenya sudah terbuka, dan letaknya tidak diketahui.
+    Give(Vec<(String, Arc<File>)>),
     /// Orang yang mengendalikan memilihnya di layar PC tujuan.
     Fetch { folder: bool },
     /// Tunjukkan kiriman terakhir di layar PC tujuan.
@@ -30,14 +33,14 @@ pub enum Wish {
 pub enum Act { Stop, Show }
 
 /// Klik yang bukan input untuk PC tujuan.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Click { Wish(Wish), Act(Act) }
 
 /// Kabar transfer file. `part`: 0 sampai 1 selama berjalan.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Moving { pub text: String, pub tone: Tone, pub part: Option<f32>, pub act: Option<Act> }
 
-// Di macOS nama sudah ada di judul jendela, dan transfer file belum ada.
+// Di macOS nama sudah ada di judul jendela, dan Android punya tampilan sendiri.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct Info { pub name: String, pub status: String, pub tone: Tone, pub view_only: bool, pub files: bool, pub moving: Option<Moving> }
 
@@ -63,6 +66,18 @@ pub fn fit(video: (u32, u32), window: (u32, u32)) -> [i32; 4] {
     [x as i32, y as i32, (x + w) as i32, (y + h) as i32]
 }
 
+/// Ukuran gambar yang dikirim untuk satu layar Mac: HD, tapi tidak pernah lebih
+/// kasar dari ukuran tampilannya. Piksel Retina selebihnya hanya memboroskan
+/// jaringan dan RAM. Encoder menerima paling besar 4096x2304.
+pub fn picture(points: (u32, u32), pixels: (u32, u32)) -> (u32, u32) {
+    let (w, h) = (pixels.0.max(2) as f64, pixels.1.max(2) as f64);
+    let hd = (1920.0 / w).min(1200.0 / h);
+    let k = hd.max(points.0 as f64 / w).min(4096.0 / w).min(2304.0 / h).min(1.0);
+    // Warna 4:2:0 butuh ukuran genap.
+    let even = |v: f64| ((v * k).round() as u32 & !1).max(2);
+    (even(w), even(h))
+}
+
 /// Titik di jendela menjadi posisi 0..=65535 di layar host.
 pub fn to_host(video: (u32, u32), window: (u32, u32), x: i32, y: i32) -> Option<(u16, u16)> {
     if video.0 == 0 { return None; }
@@ -84,6 +99,16 @@ mod tests {
         assert_eq!(fit((1920, 1080), (1920, 1080)), [0, 0, 1920, 1080]);
         assert_eq!(fit((1920, 1080), (1000, 1000)), [0, 219, 1000, 781]);
         assert_eq!(fit((1000, 1000), (2000, 1000)), [500, 0, 1500, 1000]);
+    }
+
+    #[test]
+    fn mac_screens_are_sent_in_hd_and_never_blurry() {
+        assert_eq!(picture((1920, 1080), (1920, 1080)), (1920, 1080));
+        assert_eq!(picture((1440, 900), (2880, 1800)), (1920, 1200), "MacBook Air");
+        assert_eq!(picture((1512, 982), (3024, 1964)), (1848, 1200), "MacBook Pro 14");
+        assert_eq!(picture((2560, 1440), (5120, 2880)), (2560, 1440), "iMac 5K");
+        assert_eq!(picture((3440, 1440), (3440, 1440)), (3440, 1440));
+        assert_eq!(picture((5120, 1440), (5120, 1440)), (4096, 1152), "lebih lebar dari kemampuan encoder");
     }
 
     #[test]

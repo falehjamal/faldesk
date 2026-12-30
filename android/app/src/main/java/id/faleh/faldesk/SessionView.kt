@@ -4,34 +4,44 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.os.Build
+import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
+import android.text.TextUtils
+import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.roundToInt
 
-/** Layar PC tujuan beserta sentuhan, keyboard, dan baris tombolnya. */
+/** Layar PC tujuan beserta kursor, touchpad, keyboard, dan baris tombolnya. */
 @SuppressLint("ViewConstructor")
-class SessionView(context: Context, video: Pair<Int, Int>) : ViewGroup(context), SurfaceHolder.Callback, Typist {
+class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> Unit) : ViewGroup(context), SurfaceHolder.Callback, Typist {
     private val port = Viewport().apply { video(video.first, video.second) }
     private val gestures = Gestures(this, port, ::place) { typing.restart() }
     private val screen = SurfaceView(context).apply { holder.addCallback(this@SessionView); pivotX = 0f; pivotY = 0f }
+    /** Digambar di HP, jadi langsung mengikuti jari tanpa menunggu jaringan. */
+    private val cursor = ImageView(context).apply { setImageResource(R.drawable.cursor); visibility = GONE }
     private val typing = Typing(context, this)
     private val bar = KeyBar(context) { press(it); typing.restart() }.apply { visibility = GONE }
     private val status = label()
     private val keyboard = label().apply { text = "⌨"; textSize = 22f; contentDescription = "Keyboard"; visibility = GONE; setOnClickListener { togglePanel() } }
+    private val file = label().apply { text = "File"; textSize = 16f; gravity = Gravity.CENTER_VERTICAL; visibility = GONE; setOnClickListener(fileMenu) }
+
+    /** Kabar transfer file, di samping tombolnya. */
+    private val moving = label().apply { textSize = 13f; gravity = Gravity.CENTER_VERTICAL; maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE; visibility = GONE }
     private var ime = 0
     private var line = ""
 
     init {
         setBackgroundColor(Color.BLACK)
-        for (v in listOf(screen, typing, status, keyboard, bar)) addView(v)
+        for (v in listOf(screen, typing, status, keyboard, file, moving, cursor, bar)) addView(v)
         if (Build.VERSION.SDK_INT >= 30) setOnApplyWindowInsetsListener { _, insets ->
             val new = insets.getInsets(WindowInsets.Type.ime()).bottom
             if (new != ime) { ime = new; requestLayout() }
@@ -42,11 +52,24 @@ class SessionView(context: Context, video: Pair<Int, Int>) : ViewGroup(context),
     fun resize(size: Pair<Int, Int>) { port.video(size.first, size.second); requestLayout() }
     fun say(text: String) { line = text; showStatus() }
 
-    fun access(control: Boolean) {
+    /** Kosong berarti tidak ada yang perlu dikabarkan. */
+    fun moving(text: String) { moving.text = text; moving.visibility = if (text.isEmpty()) GONE else VISIBLE }
+
+    /** [files]: PC tujuan mengenal transfer file. */
+    fun access(control: Boolean, files: Boolean) {
+        file.visibility = if (files) VISIBLE else GONE
         gestures.viewOnly = !control
-        keyboard.visibility = if (control) VISIBLE else GONE
-        if (!control) closePanel()
+        for (v in listOf(keyboard, cursor)) v.visibility = if (control) VISIBLE else GONE
+        if (control) hint() else closePanel()
         showStatus()
+    }
+
+    /** Sekali saja: tanpa ini, orang mengetuk langsung tombol yang dilihatnya, dan kliknya jatuh di tempat lain. */
+    private fun hint() {
+        val seen = context.getSharedPreferences("petunjuk", Context.MODE_PRIVATE)
+        if (seen.getBoolean("touchpad", false)) return
+        seen.edit().putBoolean("touchpad", true).apply()
+        Toast.makeText(context, "Layar ini menjadi touchpad. Geser untuk menggerakkan kursor, ketuk untuk klik.", Toast.LENGTH_LONG).show()
     }
 
     /** `true` bila ada baris tombol yang ditutup. */
@@ -80,7 +103,10 @@ class SessionView(context: Context, video: Pair<Int, Int>) : ViewGroup(context),
         val (w, h) = MeasureSpec.getSize(widthSpec) to MeasureSpec.getSize(heightSpec)
         setMeasuredDimension(w, h)
         val (free, exact) = MeasureSpec.makeMeasureSpec(w, MeasureSpec.AT_MOST) to { n: Int -> MeasureSpec.makeMeasureSpec(n, MeasureSpec.EXACTLY) }
-        for (v in listOf(status, keyboard)) v.measure(free, MeasureSpec.makeMeasureSpec(h, MeasureSpec.AT_MOST))
+        for (v in listOf(status, keyboard, cursor)) v.measure(free, MeasureSpec.makeMeasureSpec(h, MeasureSpec.AT_MOST))
+        // Setinggi tombol keyboard; kabarnya mendapat sisa tempat sampai status di kanan.
+        file.measure(free, exact(keyboard.measuredHeight))
+        moving.measure(MeasureSpec.makeMeasureSpec((w - keyboard.measuredWidth - file.measuredWidth - status.measuredWidth - dp(24)).coerceAtLeast(0), MeasureSpec.AT_MOST), exact(keyboard.measuredHeight))
         bar.measure(exact(w), exact(dp(44)))
         typing.measure(exact(1), exact(1))
         val under = ime + if (bar.visibility == VISIBLE) bar.measuredHeight else 0
@@ -94,9 +120,10 @@ class SessionView(context: Context, video: Pair<Int, Int>) : ViewGroup(context),
         typing.layout(0, 0, 1, 1)
         status.layout(w - status.measuredWidth, 0, w, status.measuredHeight)
         keyboard.layout(0, 0, keyboard.measuredWidth, keyboard.measuredHeight)
+        var left = keyboard.measuredWidth
+        for (v in listOf(file, moving)) { v.layout(left, 0, left + v.measuredWidth, v.measuredHeight); left += v.measuredWidth }
+        cursor.layout(0, 0, cursor.measuredWidth, cursor.measuredHeight)
         bar.layout(0, h - ime - bar.measuredHeight, w, h - ime)
-        // Yang baru diklik biasanya kotak yang mau diisi, jadi jangan sampai tertutup.
-        if (bar.visibility == VISIBLE) gestures.last?.let(port::reveal)
         place()
     }
 
@@ -106,6 +133,9 @@ class SessionView(context: Context, video: Pair<Int, Int>) : ViewGroup(context),
         screen.scaleY = port.zoom
         screen.translationX = port.x
         screen.translationY = port.y
+        // Ujung panahnya satu dp dari sudut gambarnya.
+        cursor.translationX = port.cursorX - resources.displayMetrics.density
+        cursor.translationY = port.cursorY - resources.displayMetrics.density
     }
 
     // ---------------------------------------------------------------- input

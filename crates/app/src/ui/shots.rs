@@ -2,17 +2,18 @@
 //! dengan `--setup` untuk jendela pemasangan.
 //! Hanya ada di build pengembangan.
 use super::{App, Ask, Edit, Face, Visitor, Way, theme};
+use crate::control::Request;
 use crate::core::{Join, Net, Step, To, Update, View};
 use crate::store::{Look, Prefs, Recent};
 use eframe::egui::{self, ScreenshotCallback, Ui, ViewportCommand};
-use rf_net::{EndpointAddr, Peer, SecretKey};
+use rf_net::{EndpointAddr, Peer, Route, SecretKey};
 use std::path::PathBuf;
 use crate::trust::Known;
 use std::time::{Duration, Instant};
 
 pub struct Shots { dir: PathBuf, at: usize, wait: u32 }
 
-const NAMES: [&str; 17] = ["izin-terang", "login-gelap", "daftar-login-terang", "baru-terang", "mengunduh-gelap", "gagal-baru-terang", "nanti-terang", "tutup-terang", "awal-terang", "awal-gelap", "tamu-terang", "pin-terang", "pin-salah-gelap", "menyambung-terang", "pengaturan-terang", "pengaturan-gelap", "kosong-terang"];
+const NAMES: [&str; 21] = ["mac-layar-terang", "mac-layar-gelap", "mac-input-terang", "mac-minta-terang", "izin-terang", "login-gelap", "daftar-login-terang", "baru-terang", "mengunduh-gelap", "gagal-baru-terang", "nanti-terang", "tutup-terang", "awal-terang", "awal-gelap", "tamu-terang", "pin-terang", "pin-salah-gelap", "menyambung-terang", "pengaturan-terang", "pengaturan-gelap", "kosong-terang"];
 
 impl Shots {
     pub fn from_env() -> Option<Self> { std::env::var_os("RF_SHOTS").map(|d| Self { dir: d.into(), at: 0, wait: 0 }) }
@@ -48,6 +49,9 @@ impl Shots {
         if name.starts_with("kosong") { (f.view.id, f.view.net, f.view.lan, f.view.prefs.recent, f.open) = (None, Net::LanOnly, vec![], vec![], false); }
         let step = match *name { "baru-terang" | "nanti-terang" => Some(Step::Offered), "mengunduh-gelap" => Some(Step::Getting(62)), "gagal-baru-terang" => Some(Step::Failed("Unduhan gagal. Periksa koneksi internet, lalu coba lagi.".into())), _ => None };
         f.view.update = step.map(|step| Update { version: "0.3.0".into(), step, later: *name == "nanti-terang" });
+        f.blind = name.starts_with("mac-layar");
+        f.mute = name.starts_with("mac-layar") || name.starts_with("mac-input");
+        if name.starts_with("mac-minta") { f.request = Some(Request { no: 1, name: "LAPTOP-RINA".into(), route: Some(Route::Lan), until: Instant::now() + Duration::from_secs(48) }); }
         app.draw(ui, &f);
         self.snap(ui, name);
     }
@@ -80,7 +84,7 @@ fn sample() -> Face {
     let recent = |label: &str, target: &str| Recent { label: label.into(), target: target.into(), key: None };
     let prefs = Prefs { name: "KANTOR-DEPAN".into(), portable: true, recent: vec![recent("SERVER-GUDANG", "702 118 453"), recent("PC-RUMAH", "559 030 217")], ..Default::default() };
     let view = View { prefs, server: None, id: Some(316_989_830), net: Net::Online, lan: vec![peer("KASIR-01", Some(418_227_906)), peer("LAPTOP-DESAIN", None)], join: Join::Idle, note: None, broken: None, sessions: 0, update: None };
-    Face { can_host: std::env::var_os("RF_MAC").is_none(), view, pin: "482917".into(), open: true, input: true, guest: None, known: vec![] }
+    Face { view, pin: "482917".into(), open: true, input: true, guest: None, known: vec![], blind: false, mute: false, request: None }
 }
 
 fn save(file: &std::path::Path, img: &egui::ColorImage) {

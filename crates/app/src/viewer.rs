@@ -32,7 +32,6 @@ pub struct Shared {
     pub need_key: Arc<AtomicBool>,
     pub key_requests: Arc<AtomicU32>,
     /// Sambungan yang sedang hidup, bila host mengenal transfer file.
-    #[cfg(not(target_os = "android"))]
     pub link: tokio::sync::watch::Sender<Option<crate::files::Line>>,
 }
 
@@ -77,7 +76,6 @@ async fn session(node: &Node, to: &mut Target, show: &SyncSender<Show>, shared: 
     // Dibaca sebelum menutup: penutupan dari sini menimpa alasan dari host.
     let why = conn.close_reason();
     conn.close(0u32.into(), b"selesai");
-    #[cfg(not(target_os = "android"))]
     shared.link.send_replace(None);
     if let Some(rf_net::ConnectionError::ApplicationClosed(c)) = why {
         if c.error_code == CLOSE_REPLACED.into() { return Err(Refused("Sesi diambil alih PC lain.".into()).into()); }
@@ -174,7 +172,6 @@ async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &SyncSend
                 Some(ToViewer::Head { frame }) => asm.note_head(frame, Instant::now()),
                 Some(ToViewer::Resized { width, height }) => show.try_send(Show::Size(width, height)).map_err(|_| gone())?,
                 Some(ToViewer::Access { input, text, files }) => {
-                    #[cfg(not(target_os = "android"))]
                     if files && shared.link.borrow().is_none() { shared.link.send_replace(Some(crate::files::Line { conn: conn.clone(), budget: node.budget.clone() })); }
                     status(Status::Access { input, text, files });
                 }

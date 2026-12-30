@@ -9,8 +9,8 @@ mod theme;
 #[cfg(windows)]
 mod tray;
 
-use crate::control::Source;
-use crate::core::{CAN_HOST, Core, Join, Net, Step, To, View};
+use crate::control::{Answer, Request, Source};
+use crate::core::{Core, Join, Net, Step, To, View};
 use crate::words::{pasted, to_share};
 use crate::store::{self, Look, Prefs};
 use crate::trust::Known;
@@ -19,6 +19,8 @@ use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align, CentralPanel, Color32, Frame, Id, Key, Layout, Margin, Modal, Panel, ScrollArea, Ui, vec2};
 use parts::{Kind, Pick, button, dim, dot, field, hairline, icon_button, pc_row, pin_field, say, segmented, toggle};
 use icons::Icon;
+use rf_media::permit;
+use rf_net::Route;
 use rf_proto::id;
 use std::sync::Arc;
 #[cfg(windows)]
@@ -61,7 +63,13 @@ const HERE: &str = if cfg!(target_os = "macos") { "Mac ini" } else { "PC ini" };
 
 /// Semua yang perlu digambar, dikumpulkan sekali per frame.
 #[derive(Clone)]
-struct Face { can_host: bool, view: View, pin: String, open: bool, input: bool, guest: Option<Visitor>, known: Vec<Known> }
+struct Face {
+    view: View, pin: String, open: bool, input: bool, guest: Option<Visitor>, known: Vec<Known>,
+    /// Izin macOS yang belum diberikan: melihat layar, serta memakai mouse dan keyboard.
+    blind: bool, mute: bool,
+    /// Yang menunggu jawaban di sini. Di Windows ditampilkan `tray`, di luar jendela.
+    request: Option<Request>,
+}
 
 /// `at`: sejak kapan; `saved`: bisa masuk lagi tanpa PIN; `files`: file yang dipindahkannya.
 #[derive(Clone)]
@@ -81,14 +89,24 @@ impl Visitor {
 
 impl Face {
     fn of(core: &Core) -> Self {
-        Self { can_host: CAN_HOST, view: core.view(), pin: core.pin(), open: core.accepting(), input: core.input_allowed(), guest: Visitor::of(core), known: core.known() }
+        Self {
+            view: core.view(), pin: core.pin(), open: core.accepting(), input: core.input_allowed(), guest: Visitor::of(core), known: core.known(),
+            blind: !permit::screen(), mute: !permit::input(), request: if cfg!(windows) { None } else { core.request() },
+        }
     }
 
     /// Saat pengendali gagal dimulai: hanya pesan kesalahannya.
     fn broken(e: &str) -> Self {
         let view = View { prefs: Prefs::load(), server: None, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, note: None, broken: Some(e.into()), sessions: 0, update: None };
-        Self { can_host: CAN_HOST, view, pin: "------".into(), open: false, input: false, guest: None, known: vec![] }
+        Self { view, pin: "------".into(), open: false, input: false, guest: None, known: vec![], blind: false, mute: false, request: None }
     }
+}
+
+/// Isi permintaan izin, untuk orang di komputer ini.
+fn wants(r: &Request, input: bool) -> String {
+    let what = if input { "Ingin mengendalikan" } else { "Ingin melihat layar" };
+    let from = match r.route { Some(Route::Lan) => ", dari jaringan yang sama", Some(_) => ", lewat internet", None => "" };
+    format!("{what} {HERE}{from}. Izinkan hanya bila Anda mengenalnya.")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -109,6 +127,9 @@ struct App {
     leaving: bool,
     /// Sudah pasti berhenti: penutupan jendela tidak dicegah lagi.
     quitting: bool,
+    /// Permintaan izin yang jendelanya sudah dimunculkan dan sejak kapan, serta pilihan "selalu izinkan"-nya.
+    asked: (u64, Instant),
+    always: bool,
     #[cfg(windows)]
     desk: Arc<OnceLock<rf_media::desk::Desk>>,
     #[cfg(windows)]
@@ -140,8 +161,10 @@ impl App {
         // Tanpa ikon baki, menutup jendela tetap berarti berhenti.
         #[cfg(windows)]
         if let Ok(core) = &core { match tray::start(instance(), core, ctx, &wish) { Ok(t) => { let _ = desk.set(t); } Err(e) => tracing::warn!("ikon baki: {e:#}") } }
+        #[cfg(not(windows))]
+        if let Ok(core) = &core { core.can_show_requests(); }
         if let Ok(core) = &core { theme::set_look(ctx, core.view().prefs.look); }
-        Self { core, typed: String::new(), ask: None, edit: None, copied: None, logo: logo(ctx), leaving: false, quitting: false, #[cfg(windows)] desk, #[cfg(windows)] wish, #[cfg(debug_assertions)] shots }
+        Self { core, typed: String::new(), ask: None, edit: None, copied: None, logo: logo(ctx), leaving: false, quitting: false, asked: (0, Instant::now()), always: false, #[cfg(windows)] desk, #[cfg(windows)] wish, #[cfg(debug_assertions)] shots }
     }
 
     fn tell(&self, f: impl FnOnce(&Core)) { if let Ok(c) = &self.core { f(c); } }
@@ -173,24 +196,28 @@ impl App {
         ui.add_space(20.0);
         match (&f.view.broken, &f.guest) {
             (Some(e), _) => {
-                say(ui, if f.can_host { "Belum bisa menerima koneksi" } else { "Jaringan belum siap" }, semi(18.0), i.text);
+                say(ui, "Belum bisa menerima koneksi", semi(18.0), i.text);
                 ui.add_space(6.0);
                 dim(ui, format!("{e}. Mencoba lagi otomatis."));
             }
             (_, Some(g)) => self.visitor(ui, f, g),
-            _ if !f.can_host => {
-                say(ui, &f.view.prefs.name, semi(18.0), i.text);
-                ui.add_space(6.0);
-                dim(ui, "Nama ini yang dilihat PC tujuan saat tersambung.");
-                ui.add_space(18.0);
-                hairline(ui);
-                ui.add_space(18.0);
-                dim(ui, format!("{HERE} bisa mengendalikan PC Windows. Mengendalikan {HERE} dari komputer lain belum tersedia."));
-            }
+            _ if f.blind => self.blind(ui),
             _ => self.credentials(ui, f),
         }
-        if f.can_host { self.permissions(ui, f); }
+        self.permissions(ui, f);
         self.footer(ui, f);
+    }
+
+    /// macOS belum mengizinkan layarnya dilihat, jadi ID dan PIN belum ada gunanya.
+    fn blind(&self, ui: &mut Ui) {
+        say(ui, "Perlu izin dari macOS", semi(18.0), ink(ui).text);
+        ui.add_space(6.0);
+        dim(ui, format!("Supaya {HERE} bisa dikendalikan, izinkan FalDesk di Perekaman Layar. Mengendalikan komputer lain sudah bisa tanpa ini."));
+        ui.add_space(16.0);
+        if button(ui, "Izinkan Perekaman Layar", None, Kind::Solid, vec2(ui.available_width(), 40.0), true).clicked() { permit::ask_screen(); }
+        ui.add_space(8.0);
+        dim(ui, "Setelah diizinkan, tutup lalu buka lagi FalDesk.");
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
 
     fn permissions(&mut self, ui: &mut Ui, f: &Face) {
@@ -200,6 +227,13 @@ impl App {
         dim(ui, "Yang tersambung boleh");
         ui.add_space(8.0);
         if let Some(n) = segmented(ui, &["Mengendalikan", "Melihat saja"], !f.input as usize) { self.tell(|c| c.set_input_allowed(n == 0)); }
+        if f.mute && f.input && !f.blind {
+            ui.add_space(10.0);
+            dim(ui, "Mouse dan keyboard menunggu izin Aksesibilitas.");
+            ui.add_space(6.0);
+            if button(ui, "Izinkan Aksesibilitas", None, Kind::Quiet, vec2(ui.available_width(), 40.0), true).clicked() { permit::ask_input(); }
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
         ui.add_space(14.0);
         if toggle(ui, "Terima koneksi", f.open) { self.tell(|c| c.set_accepting(!f.open)); }
     }
@@ -208,8 +242,8 @@ impl App {
         let i = ink(ui);
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             let (color, text) = match (f.open, f.view.net) {
-                (_, Net::Online) if !f.can_host => (i.good, "Bisa lewat internet dengan ID"),
-                (false, _) if f.can_host => (i.dim, "Tidak menerima koneksi"),
+                (false, _) => (i.dim, "Tidak menerima koneksi"),
+                _ if f.blind => (i.warn, "Belum bisa dikendalikan"),
                 (_, Net::LanOnly) => (i.good, "Siap, hanya di jaringan lokal"),
                 (_, Net::Online) => (i.good, "Siap, juga dari internet"),
                 (_, Net::Connecting) => (i.warn, "Menghubungi server..."),
@@ -259,7 +293,7 @@ impl App {
         ui.add_space(6.0);
         ui.add(egui::Label::new(egui::RichText::new(&g.name).font(semi(24.0)).color(i.text)).truncate());
         ui.add_space(4.0);
-        dim(ui, if f.input { "Bisa memakai mouse dan keyboard, serta mengirim dan mengambil file." } else { "Hanya melihat layar PC ini." });
+        if f.input { dim(ui, "Bisa memakai mouse dan keyboard, serta mengirim dan mengambil file."); } else { dim(ui, format!("Hanya melihat layar {HERE}.")); }
         ui.add_space(2.0);
         dim(ui, g.detail());
         if g.saved { ui.add_space(2.0); dim(ui, "Bisa masuk lagi tanpa PIN."); }
@@ -408,7 +442,7 @@ impl App {
                 dim(ui, "Untuk tersambung lewat internet. Didapat dari server FalDesk.");
                 ui.add_space(18.0);
             }
-            if f.can_host { self.no_pin(ui, f); }
+            self.no_pin(ui, f);
             say(ui, "Tampilan", semi(13.5), i.text);
             ui.add_space(6.0);
             const LOOKS: [Look; 3] = [Look::System, Look::Light, Look::Dark];
@@ -479,6 +513,31 @@ impl App {
         if go { self.quit(ui.ctx()); } else if stay || m { self.leaving = false; }
     }
 
+    /// Tidak bisa ditutup tanpa menjawab; yang meminta sedang menunggu.
+    fn request_dialog(&mut self, ui: &Ui, f: &Face) {
+        let Some(r) = &f.request else { return };
+        let mut answer = None;
+        dialog("izin", ui, |ui| {
+            let i = ink(ui);
+            ui.set_width(342.0);
+            ui.add(egui::Label::new(egui::RichText::new(&r.name).font(semi(18.0)).color(i.text)).truncate());
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(egui::RichText::new(wants(r, f.input)).font(regular(14.0)).color(i.dim)).wrap());
+            ui.add_space(16.0);
+            if toggle(ui, "Selalu izinkan, tanpa bertanya lagi", self.always) { self.always = !self.always; }
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                if button(ui, "Tolak", None, Kind::Quiet, vec2(167.0, 42.0), true).clicked() { answer = Some(Answer::No); }
+                if button(ui, "Izinkan", None, Kind::Solid, vec2(167.0, 42.0), true).clicked() { answer = Some(if self.always { Answer::Always } else { Answer::Once }); }
+            });
+            ui.add_space(10.0);
+            dim(ui, format!("Ditolak sendiri dalam {} detik.", r.until.saturating_duration_since(Instant::now()).as_secs()));
+        });
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        // Klik yang sebenarnya untuk hal lain, sesaat sebelum kartunya muncul.
+        if let Some(a) = answer.filter(|_| self.asked.1.elapsed() > Duration::from_millis(700)) { self.tell(|c| c.answer(r.no, a)); }
+    }
+
     /// Tidak muncul di tengah sesi atau selagi mengisi sesuatu.
     fn update_dialog(&mut self, ui: &Ui, f: &Face) {
         let Some(u) = f.view.update.as_ref().filter(|u| !u.later) else { return };
@@ -524,6 +583,7 @@ impl App {
         self.settings(ui, f);
         self.leave_dialog(ui, f);
         self.update_dialog(ui, f);
+        self.request_dialog(ui, f);
     }
 }
 
@@ -542,6 +602,13 @@ impl eframe::App for App {
         use egui::ViewportCommand::{CancelClose, Focus, Minimized, Visible};
         let show = || for c in [Visible(true), Minimized(false), Focus] { ctx.send_viewport_cmd(c); };
         let closing = ctx.input(|k| k.viewport().close_requested());
+        #[cfg(not(windows))]
+        if let Some(r) = self.core.as_ref().ok().and_then(|c| c.request()).filter(|r| r.no != self.asked.0) {
+            // Orangnya mungkin sedang memakai aplikasi lain.
+            (self.asked, self.always) = ((r.no, Instant::now()), false);
+            show();
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+        }
         #[cfg(windows)]
         let asked = { if self.wish.show.swap(false, Relaxed) { show(); } self.wish.quit.swap(false, Relaxed) };
         #[cfg(not(windows))]
@@ -557,6 +624,12 @@ impl eframe::App for App {
                 d.say("FalDesk tetap berjalan", if core.accepting() { "PC ini masih bisa dikendalikan. Untuk membuka atau keluar, pakai ikon FalDesk di dekat jam." } else { "Untuk membuka atau keluar, pakai ikon FalDesk di dekat jam." });
                 core.told_tray();
             }
+            return;
+        }
+        // Di Mac pun komputernya tetap bisa dikendalikan; berhentinya lewat Cmd+Q.
+        #[cfg(not(windows))]
+        if core.accepting() {
+            for c in [CancelClose, Minimized(true)] { ctx.send_viewport_cmd(c); }
             return;
         }
         if core.guest().is_some() || core.view().sessions > 0 {

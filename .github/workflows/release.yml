@@ -60,8 +60,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup update stable --no-self-update
-      - name: Tes logika
-        run: cargo test -p rf-proto -p rf-media -p faldesk --lib
+      - name: Tes, termasuk encoder dan sesi sungguhan
+        shell: bash
+        # Hasil encoder dan galatnya ditaruh di ringkasan, yang bisa dibaca tanpa login; log lengkapnya tidak.
+        run: |
+          tell() { local t=${3//'%'/%25}; echo "::$1 title=$2::${t//$'\n'/%0A}"; }
+          ok=1
+          cargo test --no-fail-fast -p rf-proto -p rf-media -p faldesk --lib -- --show-output 2>&1 | tee uji.log || ok=0
+          tell notice "Encoder Mac" "$(grep -E '^(VideoToolbox|SPS |[0-9]+ gambar)' uji.log || echo 'tidak ada hasil')"
+          [ $ok = 1 ] || { tell error "Tes gagal" "$(grep -vE '^ *(Compiling|Downloaded|Downloading|Updating)|[.]{3} ok$|^$' uji.log | tail -c 3500)"; exit 1; }
       - run: bash packaging/macos/build.sh
       - uses: actions/upload-artifact@v7
         with:

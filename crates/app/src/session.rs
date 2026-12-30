@@ -1,11 +1,8 @@
 //! Satu sesi mengendalikan PC lain: jaringan, jendela, dan penampil.
+use crate::files::{self, News};
 use crate::viewer::{self, SHOW_QUEUE, Shared, Show, Status, Target};
 use anyhow::{Result, anyhow};
-use rf_media::window::{Bar, Tone, VideoSize, Window};
-#[cfg(windows)]
-use crate::files::{self, News, amount, percent};
-#[cfg(windows)]
-use rf_media::window::{Act, Click, Moving, Wish};
+use rf_media::window::{Act, Bar, Click, Tone, VideoSize, Window, Wish};
 use rf_net::Node;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
@@ -19,10 +16,7 @@ pub async fn run(node: &Node, to: Target, title: String, opened: impl FnOnce(boo
     let (show, frames) = mpsc::sync_channel::<Show>(SHOW_QUEUE);
     let (shared, bar) = (Shared::default(), Bar::new(&title));
     let window: Arc<OnceLock<Window>> = Default::default();
-    #[cfg(windows)]
     let (_files, click) = transfers(&shared, &bar, &window)?;
-    #[cfg(not(windows))]
-    let click = ();
     let once = Mutex::new(Some((keys, frames, opened, click)));
     let (fail, failed) = oneshot::channel();
     let fail = Mutex::new(Some(fail));
@@ -63,18 +57,16 @@ pub async fn run(node: &Node, to: Target, title: String, opened: impl FnOnce(boo
 
 type Keys = tokio::sync::mpsc::UnboundedSender<rf_proto::msg::Input>;
 
-#[cfg(windows)]
 type OnClick = Box<dyn Fn(Click) + Send + Sync>;
 
 /// Menjalankan transfer file selama sesi terbuka, dan menghubungkannya dengan bilah.
-#[cfg(windows)]
 fn transfers(shared: &Shared, bar: &Bar, window: &Arc<OnceLock<Window>>) -> Result<(rf_net::AbortOnDrop, OnClick)> {
     let (wish, wishes) = tokio::sync::mpsc::unbounded_channel();
     let (stop, place) = (Arc::new(tokio::sync::Notify::new()), Arc::new(Mutex::new(None)));
     let (b, w, p) = (bar.clone(), window.clone(), place.clone());
     let news = move |n: News| {
         if let News::Done { place, .. } = &n { p.lock().unwrap().clone_from(place); }
-        b.set_moving(tell(n));
+        b.set_moving(n.shown());
         if let Some(w) = w.get() { w.refresh(); }
     };
     let task = tokio::spawn(files::run(shared.link.subscribe(), wishes, stop.clone(), crate::store::downloads()?, news));
@@ -85,28 +77,6 @@ fn transfers(shared: &Shared, bar: &Bar, window: &Arc<OnceLock<Window>>) -> Resu
         Click::Act(Act::Show) => match &*place.lock().unwrap() { Some(p) => files::reveal(p), None => { let _ = wish.send(Wish::Reveal); } },
     };
     Ok((rf_net::AbortOnDrop(task), Box::new(click)))
-}
-
-#[cfg(windows)]
-fn tell(n: News) -> Option<Moving> {
-    let (text, tone, part, act) = match n {
-        News::Idle => return None,
-        News::Choosing => ("Pilih di layar PC itu, lalu klik Kirim".into(), Tone::Good, None, Some(Act::Stop)),
-        News::Moving { sending, name, done, total, speed, waiting } => {
-            let mut t = format!("{} {name}, {}%", if sending { "Mengirim" } else { "Mengambil" }, percent(done, total));
-            if speed > 0.0 { t += &format!(", {}/dtk", amount(speed)); }
-            if waiting > 0 { t += &format!(", {waiting} lagi menunggu"); }
-            (t, Tone::Good, Some(done as f32 / total.max(1) as f32), Some(Act::Stop))
-        }
-        News::Paused => ("Transfer dilanjutkan setelah tersambung".into(), Tone::Warn, None, Some(Act::Stop)),
-        News::Done { what, skipped, place } => {
-            let mut t = format!("{what} {}", if place.is_some() { "tersimpan di folder Downloads" } else { "terkirim ke folder Downloads" });
-            if skipped > 0 { t += &format!(", {skipped} tidak bisa dibaca"); }
-            (t, if skipped > 0 { Tone::Warn } else { Tone::Good }, None, Some(Act::Show))
-        }
-        News::Failed(e) => (e, Tone::Warn, None, None),
-    };
-    Some(Moving { text, tone, part, act })
 }
 
 /// Jendela Win32 hidup di thread yang membuatnya, jadi thread ini miliknya.
@@ -144,10 +114,10 @@ fn paint(hwnd: isize, rx: mpsc::Receiver<Show>, shared: &Shared, video: &VideoSi
 /// Jendela AppKit milik thread utama; thread ini hanya mengantar frame, sampai
 /// jaringan berhenti mengirim.
 #[cfg(target_os = "macos")]
-fn open(title: &str, size: (u32, u32), bar: Bar, slot: Arc<OnceLock<Window>>, (keys, _): (Keys, ()), frames: mpsc::Receiver<Show>, shared: Shared) -> Result<()> {
+fn open(title: &str, size: (u32, u32), bar: Bar, slot: Arc<OnceLock<Window>>, (keys, click): (Keys, OnClick), frames: mpsc::Receiver<Show>, shared: Shared) -> Result<()> {
     let video = VideoSize::default();
     video.set(size.0, size.1);
-    let w = Window::open(title, size, bar, video.clone(), move |i| { let _ = keys.send(i); })?;
+    let w = Window::open(title, size, bar, video.clone(), move |i| { let _ = keys.send(i); }, click)?;
     let _ = slot.set(w.clone());
     let mut need_key = true;
     for s in frames {

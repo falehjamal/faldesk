@@ -1,12 +1,11 @@
 //! Menghubungkan inti dengan yang tampil di luar jendela utama: ikon baki, kartu
-//! izin, dan tombol di tepi layar. Baru ada di Windows.
-use super::Visitor;
+//! izin, dan tombol di tepi layar. Hanya di Windows; di Mac semuanya di jendela utama.
+use super::{Visitor, wants};
 use crate::control::Answer;
 use crate::core::Core;
 use anyhow::Result;
 use eframe::egui;
 use rf_media::desk::{Ask, Click, Desk, Guest, Scene};
-use rf_net::Route;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Instant;
@@ -38,9 +37,7 @@ fn scene(core: &Core) -> Scene {
         (None, false) => "FalDesk: tidak menerima koneksi".into(),
     };
     let ask = core.request().map(|r| {
-        let what = if input { "Ingin mengendalikan PC ini" } else { "Ingin melihat layar PC ini" };
-        let from = match r.route { Some(Route::Lan) => ", dari jaringan yang sama", Some(_) => ", lewat internet", None => "" };
-        Ask { no: r.no, name: r.name, what: format!("{what}{from}. Izinkan hanya bila Anda mengenalnya."), left: r.until.saturating_duration_since(Instant::now()) }
+        Ask { no: r.no, what: wants(&r, input), name: r.name, left: r.until.saturating_duration_since(Instant::now()) }
     });
     let guest = guest.map(|g| Guest { since: g.at, detail: g.detail(), note: if !g.files.is_empty() { g.files.clone() } else if g.saved { "Bisa masuk lagi tanpa PIN.".into() } else { String::new() }, name: g.name });
     Scene { tip, accepting: core.accepting(), ask, guest }

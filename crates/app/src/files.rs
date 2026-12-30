@@ -4,7 +4,7 @@
 //! terakhir begitu sesinya tersambung lagi.
 use crate::words::capital;
 use anyhow::{Context, Result, bail, ensure};
-use rf_media::bar::Wish;
+use rf_media::bar::{Act, Moving, Tone, Wish};
 use rf_net::{AbortOnDrop, Budget, Connection, RecvStream, SendStream, path, read_msg, write_msg};
 use rf_proto::files::{Errand, Parcel, Receipt, safe_name};
 use rf_proto::rate::Spare;
@@ -54,18 +54,21 @@ impl Drop for Out { fn drop(&mut self) { if !self.finished { let _ = self.tx.res
 
 /// Yang akan dikirim. Daftarnya disusun sekali, supaya nomornya tetap sama saat
 /// dilanjutkan.
-pub struct Load { bases: Vec<PathBuf>, items: Vec<Item>, bytes: u64, pub skipped: AtomicU32, /** File yang sedang dikirim: nomor, ukuran, dan waktu ubahnya. */ now: Mutex<(u32, u64, u64)> }
+pub struct Load { bases: Vec<Base>, items: Vec<Item>, bytes: u64, pub skipped: AtomicU32, /** File yang sedang dikirim: nomor, ukuran, dan waktu ubahnya. */ now: Mutex<(u32, u64, u64)> }
 
-/// `path` dihitung dari `bases[base]`, folder tempat pilihannya berada.
+/// Folder tempat pilihannya berada, atau pilihannya sendiri yang sudah terbuka.
+enum Base { Folder(PathBuf), Open(Arc<File>) }
+
+/// `path` dihitung dari `bases[base]`.
 struct Item { base: u32, path: PathBuf, folder: bool }
 
 impl Load {
     pub fn of(chosen: &[PathBuf]) -> Result<Self> {
-        let (mut l, mut unread) = (Self { bases: vec![], items: vec![], bytes: 0, skipped: AtomicU32::new(0), now: Mutex::default() }, 0);
+        let (mut l, mut unread) = (Self::empty(), 0);
         for c in chosen {
             let (Some(base), Some(name)) = (c.parent(), c.file_name()) else { bail!("satu drive penuh tidak bisa dikirim, pilih foldernya saja") };
             let meta = fs::metadata(c).map_err(|e| reason(&e, c))?;
-            l.bases.push(base.into());
+            l.bases.push(Base::Folder(base.into()));
             l.add(name.into(), meta.is_dir(), meta.len());
             let mut todo = if meta.is_dir() { vec![PathBuf::from(name)] } else { vec![] };
             while let Some(dir) = todo.pop() {
@@ -83,6 +86,27 @@ impl Load {
         ensure!(!l.items.is_empty(), "tidak ada yang dipilih");
         l.skipped = unread.into();
         Ok(l)
+    }
+
+    fn empty() -> Self { Self { bases: vec![], items: vec![], bytes: 0, skipped: AtomicU32::new(0), now: Mutex::default() } }
+
+    /// Nama dari aplikasi lain bisa berisi garis miring, jadi dibersihkan dulu.
+    pub fn given(files: &[(String, Arc<File>)]) -> Result<Self> {
+        ensure!(!files.is_empty(), "tidak ada yang dipilih");
+        let mut l = Self::empty();
+        for (name, f) in files {
+            let size = f.metadata().map_err(|e| reason(&e, Path::new(name)))?.len();
+            l.bases.push(Base::Open(f.clone()));
+            l.add(safe_name(name).into(), false, size);
+        }
+        Ok(l)
+    }
+
+    fn open(&self, i: &Item) -> io::Result<(File, u64, u64)> {
+        let f = match &self.bases[i.base as usize] { Base::Folder(d) => File::open(d.join(&i.path))?, Base::Open(f) => f.try_clone()? };
+        let m = f.metadata()?;
+        let modified = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        Ok((f, m.len(), modified))
     }
 
     fn add(&mut self, path: PathBuf, folder: bool, size: u64) {
@@ -184,8 +208,7 @@ async fn send_all(line: &Line, out: &mut Out, load: &Load, mut heard: watch::Rec
         name.clone_from(path.last().context("nama kosong")?);
         pace.wait(64, &name).await?;
         if i.folder { write_msg(&mut out.tx, &Parcel::Folder { path }).await?; continue; }
-        let from = load.bases[i.base as usize].join(&i.path);
-        let Ok((mut file, size, modified)) = block_in_place(|| open(&from)) else {
+        let Ok((mut file, size, modified)) = block_in_place(|| load.open(i)) else {
             load.skipped.fetch_add(1, Relaxed);
             write_msg(&mut out.tx, &Parcel::Skipped).await?;
             continue;
@@ -200,7 +223,7 @@ async fn send_all(line: &Line, out: &mut Out, load: &Load, mut heard: watch::Rec
             // Potongan kecil di jaringan lambat, supaya tidak menjadi antrean.
             let want = ((pace.spare.rate() * 0.01) as usize).clamp(4096, CHUNK).min(left.min(CHUNK as u64) as usize);
             pace.wait(want, &name).await?;
-            let got = block_in_place(|| file.read(&mut buf[..want])).map_err(|e| reason(&e, &from))?;
+            let got = block_in_place(|| file.read(&mut buf[..want])).map_err(|e| reason(&e, &i.path))?;
             ensure!(got > 0, "file {name} berubah selagi dikirim, coba lagi");
             out.tx.write_all(&buf[..got]).await?;
             left -= got as u64;
@@ -215,18 +238,11 @@ async fn send_all(line: &Line, out: &mut Out, load: &Load, mut heard: watch::Rec
     }
 }
 
-fn open(p: &Path) -> io::Result<(File, u64, u64)> {
-    let f = File::open(p)?;
-    let m = f.metadata()?;
-    let modified = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    Ok((f, m.len(), modified))
-}
-
 // ---------------------------------------------------------------- menerima
 
 /// Kiriman yang sedang diterima. Tetap utuh saat jaringannya putus; melepasnya
 /// menghapus file yang belum lengkap.
-pub struct Inbox { dir: PathBuf, /** Tandai sebagai unduhan, supaya Windows memeriksanya. */ mark: bool, total: u64, item: u32, bytes: u64, /** Folder pilihan yang sedang diisi: nama aslinya, dan letaknya di sini. */ root: Option<(String, PathBuf)>, part: Option<Part>, tops: u32, pub first: Option<PathBuf>, pub skipped: u32 }
+pub struct Inbox { dir: PathBuf, /** Tandai sebagai unduhan, supaya sistem memeriksanya sebelum dibuka. */ mark: bool, total: u64, item: u32, bytes: u64, /** Folder pilihan yang sedang diisi: nama aslinya, dan letaknya di sini. */ root: Option<(String, PathBuf)>, part: Option<Part>, tops: u32, pub first: Option<PathBuf>, pub skipped: u32 }
 
 struct Part { file: Option<File>, temp: PathBuf, path: Vec<String>, size: u64, modified: u64, at: u64 }
 impl Drop for Part { fn drop(&mut self) { if self.file.take().is_some() { let _ = fs::remove_file(&self.temp); } } }
@@ -315,7 +331,7 @@ impl Inbox {
         let mut p = self.part.take().context("tidak ada file yang terbuka")?;
         let name = safe_name(p.path.last().context("nama kosong")?);
         // Menandai mengubah waktunya, jadi waktu aslinya dipasang sesudahnya.
-        if self.mark && cfg!(windows) { let _ = fs::write(format!("{}:Zone.Identifier", p.temp.display()), "[ZoneTransfer]\r\nZoneId=3\r\n"); }
+        if self.mark { mark(&p.temp); }
         if let Some(f) = &p.file { let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(p.modified)); }
         p.file = None;
         let saved = (|| {
@@ -328,6 +344,24 @@ impl Inbox {
         Ok(())
     }
 }
+
+/// Tanda unduhan yang sama dengan buatan browser.
+#[cfg(windows)]
+fn mark(p: &Path) { let _ = fs::write(format!("{}:Zone.Identifier", p.display()), "[ZoneTransfer]\r\nZoneId=3\r\n"); }
+
+#[cfg(target_os = "macos")]
+fn mark(p: &Path) {
+    use std::ffi::{CString, c_char, c_int, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" { fn setxattr(path: *const c_char, name: *const c_char, value: *const c_void, size: usize, position: u32, options: c_int) -> c_int; }
+    let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let (Ok(path), value) = (CString::new(p.as_os_str().as_bytes()), format!("0081;{now:08x};FalDesk;")) else { return };
+    // SAFETY: kedua teks berakhir nol, dan `value` hidup selama pemanggilan.
+    if unsafe { setxattr(path.as_ptr(), c"com.apple.quarantine".as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) } != 0 { tracing::debug!("menandai unduhan: {}", io::Error::last_os_error()); }
+}
+
+#[cfg(target_os = "android")]
+fn mark(_: &Path) {}
 
 /// Menerima sampai selesai. `false` bila di sana tidak ada yang dipilih.
 async fn pull(out: &mut Out, rx: &mut RecvStream, inbox: &mut Inbox, tell: Tell<'_>) -> Result<bool> {
@@ -399,6 +433,30 @@ pub enum News {
     Failed(String),
 }
 
+impl News {
+    /// Kalimat untuk orang yang mengendalikan; `None` bila tidak ada yang perlu ditampilkan.
+    pub fn shown(self) -> Option<Moving> {
+        let (text, tone, part, act) = match self {
+            News::Idle => return None,
+            News::Choosing => ("Pilih di layar PC itu, lalu klik Kirim".into(), Tone::Good, None, Some(Act::Stop)),
+            News::Moving { sending, name, done, total, speed, waiting } => {
+                let mut t = format!("{} {name}, {}%", if sending { "Mengirim" } else { "Mengambil" }, percent(done, total));
+                if speed > 0.0 { t += &format!(", {}/dtk", amount(speed)); }
+                if waiting > 0 { t += &format!(", {waiting} lagi menunggu"); }
+                (t, Tone::Good, Some(done as f32 / total.max(1) as f32), Some(Act::Stop))
+            }
+            News::Paused => ("Transfer dilanjutkan setelah tersambung".into(), Tone::Warn, None, Some(Act::Stop)),
+            News::Done { what, skipped, place } => {
+                let mut t = format!("{what} {}", if place.is_some() { "tersimpan di folder Downloads" } else { "terkirim ke folder Downloads" });
+                if skipped > 0 { t += &format!(", {skipped} tidak bisa dibaca"); }
+                (t, if skipped > 0 { Tone::Warn } else { Tone::Good }, None, Some(Act::Show))
+            }
+            News::Failed(e) => (e, Tone::Warn, None, None),
+        };
+        Some(Moving { text, tone, part, act })
+    }
+}
+
 /// Menghitung kecepatan yang tidak melompat-lompat.
 struct Meter(Mutex<(Instant, u64, f64)>);
 
@@ -432,13 +490,14 @@ pub async fn run(mut link: watch::Receiver<Option<Line>>, mut wishes: UnboundedR
 async fn work(link: &mut watch::Receiver<Option<Line>>, waiting: &UnboundedReceiver<Wish>, wish: Wish, dir: &Path, news: &(impl Fn(News) + Send + Sync)) -> Result<Option<News>> {
     let id = u64::from_le_bytes(rf_net::SecretKey::generate().to_bytes()[..8].try_into()?);
     let meter = Meter::new();
-    let sending = matches!(wish, Wish::Send(_));
+    let sending = matches!(wish, Wish::Send(_) | Wish::Give(_));
     let tell = |name: &str, done: u64, total: u64| news(News::Moving { sending, name: name.into(), done, total: total.max(done), speed: meter.read(done), waiting: waiting.len() });
     let (load, mut inbox) = match &wish {
         Wish::Send(chosen) => {
             let c = chosen.clone();
             (Some(tokio::task::spawn_blocking(move || Load::of(&c)).await??), None)
         }
+        Wish::Give(files) => (Some(Load::given(files)?), None),
         Wish::Fetch { .. } => (None, Some(Inbox::new(dir.into(), true))),
         Wish::Reveal => (None, None),
     };
@@ -450,7 +509,7 @@ async fn work(link: &mut watch::Receiver<Option<Line>>, waiting: &UnboundedRecei
             let (tx, mut rx) = line.conn.open_bi().await?;
             let mut out = Out::new(tx);
             match (&wish, &load, &mut inbox) {
-                (Wish::Send(_), Some(load), _) => {
+                (_, Some(load), _) => {
                     write_msg(&mut out.tx, &Errand::Send { id }).await?;
                     push(&line, &mut out, rx, load, &tell).await?;
                     Ok(Some(News::Done { what: load.label(), skipped: load.skipped.load(Relaxed), place: None }))
@@ -473,6 +532,7 @@ async fn work(link: &mut watch::Receiver<Option<Line>>, waiting: &UnboundedRecei
 }
 
 /// Menampilkan file di pengelola file sistem.
+#[cfg(not(target_os = "android"))]
 pub fn reveal(p: &Path) {
     #[cfg(windows)]
     let r = { use std::os::windows::process::CommandExt; std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p.display())).spawn() };
@@ -483,10 +543,10 @@ pub fn reveal(p: &Path) {
 
 // ---------------------------------------------------------------- sisi host
 
-#[cfg(windows)]
+#[cfg(not(target_os = "android"))]
 pub use host::{Office, serve};
 
-#[cfg(windows)]
+#[cfg(not(target_os = "android"))]
 mod host {
     use super::*;
     use crate::control::Control;
@@ -574,7 +634,7 @@ mod host {
                         let chosen = match office.preset.get() {
                             Some(p) => p.clone(),
                             // Pemilihnya ikut tertutup bila viewer membatalkan.
-                            None => tokio::select! { c = rf_media::pick::choose(None, folder, &format!("Kirim ke {who}")) => c, _ = out.tx.stopped() => bail!("dibatalkan") },
+                            None => tokio::select! { c = rf_media::pick::choose(folder, &format!("Kirim ke {who}")) => c, _ = out.tx.stopped() => bail!("dibatalkan") },
                         };
                         let made = if chosen.is_empty() { Err(String::new()) } else { tokio::task::spawn_blocking(move || Load::of(&chosen)).await?.map_err(|e| format!("{e:#}")) };
                         let l = match made {

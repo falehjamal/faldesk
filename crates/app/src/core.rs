@@ -17,9 +17,6 @@ use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use tokio::time::sleep;
 
-/// Apakah komputer ini bisa dikendalikan. Mac baru bisa mengendalikan.
-pub const CAN_HOST: bool = cfg!(windows);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Net {
     /// Tanpa kode server: hanya jaringan lokal.
@@ -129,10 +126,7 @@ impl Core {
     pub fn input_allowed(&self) -> bool { self.inner.control.input() }
     pub fn guest(&self) -> Option<Guest> { self.inner.control.guest() }
     /// File yang sedang atau terakhir dipindahkan tamu; kosong bila belum ada.
-    #[cfg(windows)]
     pub fn files(&self, g: &Guest) -> String { self.inner.control.files.line(g.conn.remote_id()) }
-    #[cfg(not(windows))]
-    pub fn files(&self, _: &Guest) -> String { String::new() }
     pub fn kick(&self) { self.inner.control.kick(); }
     pub fn request(&self) -> Option<Request> { self.inner.control.request() }
     pub fn answer(&self, no: u64, a: Answer) { self.inner.control.answer(no, a); }
@@ -307,37 +301,27 @@ async fn serve(i: &Arc<Inner>, source: Source) -> Result<()> {
     let viewer = Arc::new(node("viewer", None).await?);
     i.endpoints.lock().unwrap().push(viewer.endpoint.clone());
     *i.viewer.lock().unwrap() = Some(viewer.clone());
-    // Di Windows, host yang memastikan server benar-benar terjangkau.
-    let net = match (&server, CAN_HOST) { (None, _) => Net::LanOnly, (_, true) => Net::Connecting, _ => Net::Online };
+    // Host yang memastikan server benar-benar terjangkau.
+    let net = if server.is_none() { Net::LanOnly } else { Net::Connecting };
     i.edit(|v| (v.broken, v.lan, v.net) = (None, vec![], net));
-    #[cfg(windows)]
-    {
-        let host = node("host", Some(name.clone())).await?;
-        i.endpoints.lock().unwrap().push(host.endpoint.clone());
-        let mut file = store::IdFile::open(server.as_ref())?;
-        host.announce(&name, file.id)?;
-        i.edit(|v| v.id = file.id);
-        let me = host.endpoint.id();
-        tokio::select! {
-            r = crate::host::serve(&host, source, i.control.clone()) => r,
-            _ = stay_online(&host, &name, &mut file, |r| i.edit(|v| match r {
-                Ok(id) => (v.id, v.net) = (Some(id), Net::Online),
-                Err(_) => v.net = Net::Offline,
-            })), if server.is_some() => Ok(()),
-            _ = viewer.watch_lan(|mut l| { l.retain(|p| p.addr.id != me); i.edit(|v| v.lan = l); }) => Ok(()),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (source, name);
-        viewer.watch_lan(|l| i.edit(|v| v.lan = l)).await;
-        Ok(())
+    let host = node("host", Some(name.clone())).await?;
+    i.endpoints.lock().unwrap().push(host.endpoint.clone());
+    let mut file = store::IdFile::open(server.as_ref())?;
+    host.announce(&name, file.id)?;
+    i.edit(|v| v.id = file.id);
+    let me = host.endpoint.id();
+    tokio::select! {
+        r = crate::host::serve(&host, source, i.control.clone()) => r,
+        _ = stay_online(&host, &name, &mut file, |r| i.edit(|v| match r {
+            Ok(id) => (v.id, v.net) = (Some(id), Net::Online),
+            Err(_) => v.net = Net::Offline,
+        })), if server.is_some() => Ok(()),
+        _ = viewer.watch_lan(|mut l| { l.retain(|p| p.addr.id != me); i.edit(|v| v.lan = l); }) => Ok(()),
     }
 }
 
 /// Menjaga host tetap terdaftar di server. Tidak pernah selesai; tanpa internet
 /// host tetap melayani LAN.
-#[cfg(windows)]
 pub async fn stay_online(node: &Node, name: &str, file: &mut store::IdFile, on: impl Fn(Result<u32, String>)) {
     let mut wait = 1;
     loop {

@@ -7,7 +7,7 @@ Cara membuild ada di [README](../README.md#build-dari-kode).
 | Crate | Isi |
 |---|---|
 | `crates/proto` | Pesan, pemecahan frame, kirim ulang, laju, kualitas. Logika murni tanpa I/O, jadi mudah diuji. |
-| `crates/media` | Yang bergantung pada sistem. Windows: capture DXGI, H.264 di GPU, tampilan D3D11, input. Mac: `mac.rs`, jendela dan decode lewat AVFoundation. Android: `android.rs`, decode lewat MediaCodec. |
+| `crates/media` | Yang bergantung pada sistem. Windows: capture DXGI, H.264 di GPU, tampilan D3D11, input. Mac, di `mac/`: ScreenCaptureKit, encoder VideoToolbox, input CGEvent, serta jendela dan decode lewat AVFoundation. Android: `android.rs`, decode lewat MediaCodec. |
 | `crates/net` | QUIC lewat `iroh`, penemuan mDNS, pencarian ID, pairing PIN, dan peniru jaringan buruk. |
 | `crates/server` | Server internet: relay dan daftar ID. Tidak bergantung pada Windows. |
 | `crates/app` | Host, viewer, dan aplikasinya: `core.rs` menggerakkan, `ui/` menggambar dengan `egui`, `cli.rs` baris perintah. |
@@ -50,7 +50,15 @@ Keputusan yang tidak terlihat langsung dari kodenya:
 - **Kiriman dilanjutkan dari byte terakhir** setelah sesinya tersambung lagi. Penerima mengingat bagian yang sudah tiba,
   dan nama aslinya baru dipakai setelah filenya lengkap.
 - **File diambil lewat pemilih file di layar host**, bukan daftar folder jarak jauh. Viewer hanya menerima yang ia minta,
-  dan hasilnya ditandai sebagai unduhan supaya Windows memeriksanya.
+  dan hasilnya ditandai sebagai unduhan supaya Windows dan macOS memeriksanya.
+- **File dari HP dikirim sebagai file yang sudah terbuka** (`Wish::Give`), karena Android memberi isi, bukan letaknya. Yang
+  hanya bisa dibaca berurutan disalin dulu, supaya kiriman yang terputus bisa dilanjutkan dari tengah.
+- **Layar HP adalah touchpad**, bukan layar sentuh. Kursornya digambar di HP (`Viewport.kt`) dan posisinya dikirim sebagai
+  titik mutlak, jadi tidak menunggu jaringan dan host lama pun mengenalnya.
+- **Layar Mac dikirim dalam HD** (`picture` di `bar.rs`), tidak pernah lebih kasar dari ukuran tampilannya. macOS yang
+  mengecilkannya di GPU; piksel Retina selebihnya hanya memboroskan jaringan, RAM, dan decoder HP.
+- **Laju encoder Mac diatur VideoToolbox**, dalam mode latensi rendah bila ada, bukan QP per frame seperti di Windows.
+- **Ctrl kiri menjadi Command di Mac yang dikendalikan** (`mac_key`), kebalikan dari Mac yang mengendalikan Windows.
 - **Nama file dari PC lain selalu dibersihkan** (`safe_name`), jadi tidak bisa menunjuk ke luar folder tujuannya.
 - **Antrean ke penampil dibatasi dua detik video**, dan frame untuk kirim ulang 8 MB. Bila penampil macet, frame dibuang
   dan keyframe diminta.
@@ -152,17 +160,20 @@ Menggulir sambil mengambil file dari host:
 
 ## Batasan saat ini
 
-- Versi Mac sudah lolos pemeriksaan kompilator dan tes logikanya, tapi belum pernah dijalankan di Mac sungguhan.
+- Versi Mac belum pernah dijalankan di Mac sungguhan. Yang untuk mengendalikan sudah lolos kompilator dan tes logika di
+  GitHub; yang untuk dikendalikan dan transfer filenya baru lolos pemeriksaan tipe dari Windows.
+- Touchpad dan transfer file Android belum dicoba di HP; gerakannya baru diuji dengan sentuhan tiruan.
 - Android baru diuji di satu HP (vivo V2207, Android 14), dan hanya dibuat untuk arm64. Di Android 10 ke bawah,
   keyboard mengecilkan gambar alih-alih menggesernya.
-- Mac belum bisa dikendalikan. Itu perlu ScreenCaptureKit, encoder VideoToolbox, dan CGEvent, serta izin Perekaman
-  Layar dan Aksesibilitas dari pengguna.
+- Mac yang dikendalikan perlu izin Perekaman Layar dan Aksesibilitas. Tanpa tanda tangan Developer ID, macOS bisa
+  melupakannya tiap FalDesk diperbarui. Layar kunci dan layar login tidak bisa dikendalikan.
+- Dari Mac ke Mac, Control kiri terbaca sebagai Command; yang menjadi Control adalah Command kanan.
 - Baru diuji di satu PC (host, viewer, dan server di mesin yang sama) dengan GPU Intel. NVIDIA, AMD, dan dua PC fisik belum.
 - P2P menembus NAT di internet sungguhan belum diuji.
 - PC di LAN tidak saling terlihat bila WiFi-nya mengisolasi klien, misalnya WiFi tamu. ID tetap bisa dipakai lewat
   internet.
 - Izin mengendalikan atau melihat saja berlaku untuk siapa pun yang tersambung, belum bisa dibedakan per viewer.
-- Belum mulai otomatis bersama Windows; setelah PC dinyalakan, FalDesk harus dibuka sekali.
+- Belum mulai otomatis bersama sistem; setelah PC dinyalakan, FalDesk harus dibuka sekali.
 - Siapa pun yang tahu PIN bisa menyimpan loginnya sendiri. Itu terlihat di kartu tamu dan di Pengaturan, tapi tidak
   ditanyakan dulu.
 - Nama di kartu izin dikirim oleh PC yang meminta dan tidak bisa dipastikan kebenarannya.
@@ -170,10 +181,11 @@ Menggulir sambil mengambil file dari host:
 - Orang yang tahu ID host bisa mengunci pairing sementara dengan sengaja memasukkan PIN salah.
 - Layar UAC dan layar login tidak bisa dikendalikan; itu butuh Windows service.
 - Tombol Windows, Alt+Tab, dan Ctrl+Alt+Del masih ditangkap PC pengendali.
-- Bentuk kursor mengikuti PC pengendali, bukan host.
+- Bentuk kursor mengikuti PC pengendali, bukan host. Di Android selalu panah, dan letaknya tidak ikut berubah bila
+  mouse digerakkan orang di host.
 - Warna dikirim 4:2:0, jadi teks kecil berwarna bisa sedikit pudar di tepinya.
 - Belum ada clipboard, audio, dan monitor yang diputar.
-- Transfer file baru ada di Windows. Dari Mac dan Android belum bisa, dan tautan simbolik di dalam folder dilewati.
+- Tautan simbolik di dalam folder dilewati saat transfer file. Dari HP hanya file yang bisa dikirim, bukan folder.
 - PIN acak tiap kali aplikasi dibuka. Kunci identitas disimpan di `%LOCALAPPDATA%\FalDesk` tanpa enkripsi tambahan, jadi
   siapa pun yang bisa menyalin `viewer.key` dari akun Windows itu bisa memakai login yang tersimpan.
 - APK ditandatangani dengan kunci sendiri, tapi pengembangnya belum terdaftar di Google.

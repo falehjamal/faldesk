@@ -6,6 +6,7 @@ use rf_proto::msg::Input;
 /// bekerja di Windows. Command kanan menjadi tombol Windows.
 const CMD_LEFT: u16 = 55;
 const CMD_RIGHT: u16 = 54;
+const CONTROL_LEFT: u16 = 59;
 const CAPS: u16 = 57;
 /// Bit Command di `NSEventModifierFlags`.
 pub const COMMAND: usize = 1 << 20;
@@ -33,6 +34,17 @@ pub fn scancode(mac: u16) -> Option<(u16, bool)> {
         123 => (0x4B, true), 124 => (0x4D, true), 125 => (0x50, true), 126 => (0x48, true),
         _ => return None,
     })
+}
+
+/// Kebalikannya, untuk Mac yang dikendalikan. Ctrl kiri menjadi Command, supaya
+/// Ctrl+C dan kawan-kawan dari Windows langsung bekerja. Control yang sebenarnya
+/// ada di Ctrl kanan dan tombol Windows.
+pub fn mac_key(scan: u16, extended: bool) -> Option<u16> {
+    match (scan, extended) {
+        (0x1D, false) => Some(CMD_LEFT),
+        (0x5B | 0x5C, true) => Some(CONTROL_LEFT),
+        k => (0..128).find(|m| scancode(*m) == Some(k)),
+    }
 }
 
 fn key(mac: u16, down: bool) -> Option<Input> { scancode(mac).map(|(scancode, extended)| Input::Key { scancode, extended, down }) }
@@ -140,6 +152,17 @@ mod tests {
         let mut seen = HashSet::new();
         for mac in 0..128 { if let Some(s) = scancode(mac) { assert!(seen.insert(s) || mac == 59, "tombol {mac} bentrok di {s:x?}"); } }
         assert!(seen.len() > 95, "{}", seen.len());
+    }
+
+    #[test]
+    fn every_key_comes_back_from_windows_to_the_same_mac_key() {
+        for mac in 0..128 {
+            let Some((s, e)) = scancode(mac) else { continue };
+            // Command kanan dikirim sebagai tombol Windows, dan Control kiri sebagai Ctrl.
+            let want = match mac { CMD_RIGHT => CONTROL_LEFT, CONTROL_LEFT => CMD_LEFT, m => m };
+            assert_eq!(mac_key(s, e), Some(want), "tombol {mac}");
+        }
+        assert_eq!([mac_key(0x2E, false), mac_key(0x1D, true), mac_key(0x7F, true)], [Some(8), Some(62), None]);
     }
 
     #[test]

@@ -7,19 +7,23 @@
 mod log;
 
 use anyhow::{Context, Result, anyhow};
-use jni::objects::{GlobalRef, JObject, JString, JValue};
+use jni::objects::{GlobalRef, JIntArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jint};
 use jni::{JNIEnv, JavaVM};
 use ndk::native_window::NativeWindow;
+use rf_app::files::{self, News};
 use rf_app::store::{self, Prefs, Recent};
 use rf_app::update::{self, Offer};
 use rf_app::viewer::{self, Pass, Refused, SHOW_QUEUE, Shared, Show, Status, Target};
 use rf_app::words::{FORGOTTEN, explain, pasted};
 use rf_media::android::Player;
+use rf_media::bar::{Act, Wish};
 use rf_media::keys::typed;
-use rf_net::{Missing, Node, Options, Peer, ServerCode};
+use rf_net::{AbortOnDrop, Missing, Node, Options, Peer, ServerCode};
 use rf_proto::id;
 use rf_proto::msg::{Button, Input};
+use std::fs::File;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -30,7 +34,7 @@ use tokio::task::AbortHandle;
 
 /// Jenis kabar; angkanya sama dengan di `Core.kt`.
 #[derive(Clone, Copy)]
-enum Event { Peers = 0, Connecting = 1, Connected = 2, Live = 3, Lost = 4, Ended = 5, Broken = 6, Size = 7, Access = 8, Update = 9 }
+enum Event { Peers = 0, Connecting = 1, Connected = 2, Live = 3, Lost = 4, Ended = 5, Broken = 6, Size = 7, Access = 8, Update = 9, Files = 10 }
 
 struct App {
     rt: tokio::runtime::Runtime,
@@ -50,7 +54,8 @@ struct App {
 }
 
 /// Melepas `input` mengakhiri sesi dengan pamit. `text`: host mengenal `Input::Text`.
-struct Session { input: UnboundedSender<Input>, task: AbortHandle, shared: Shared, live: Arc<AtomicBool>, text: Arc<AtomicBool> }
+/// `wish` dan `stop`: transfer file.
+struct Session { input: UnboundedSender<Input>, wish: UnboundedSender<Wish>, stop: Arc<Notify>, task: AbortHandle, shared: Shared, live: Arc<AtomicBool>, text: Arc<AtomicBool> }
 
 static APP: OnceLock<App> = OnceLock::new();
 
@@ -61,6 +66,14 @@ impl App {
     fn tell_offer(&self) {
         let version = self.offer.lock().unwrap().as_ref().map(|o| o.version.clone());
         if let Some(v) = version { self.tell(Event::Update, &format!("ada\t{v}")); }
+    }
+
+    /// Kabar transfer file: jenisnya, tab, lalu kalimatnya. Jenis: `jalan` bisa
+    /// dibatalkan, `di sini` dan `di sana` sudah selesai, `gagal`, atau kosong.
+    fn tell_files(&self, n: News) {
+        let here = matches!(&n, News::Done { place: Some(_), .. });
+        let text = n.shown().map(|m| format!("{}\t{}", match m.act { Some(Act::Stop) => "jalan", Some(Act::Show) if here => "di sini", Some(Act::Show) => "di sana", None => "gagal" }, m.text));
+        self.tell(Event::Files, &text.unwrap_or_default());
     }
 
     /// Satu PC per baris: tujuan, nama, dan `login` bila bisa masuk tanpa PIN.
@@ -109,13 +122,13 @@ fn guard(what: &str, f: impl FnOnce() -> Result<()>) {
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_id_faleh_faldesk_Core_start(mut env: JNIEnv, core: JObject, context: JObject, dir: JString, name: JString) {
+extern "system" fn Java_id_faleh_faldesk_Core_start(mut env: JNIEnv, core: JObject, context: JObject, dir: JString, downloads: JString, name: JString) {
     log::init();
     guard("menyiapkan inti", || {
         // Halaman utama dibuka lagi: prosesnya masih hidup, tapi daftarnya kosong.
         if let Some(app) = APP.get() { app.tell_peers(); app.tell_offer(); return Ok(()); }
-        let (dir, me): (String, String) = (env.get_string(&dir)?.into(), env.get_string(&name)?.into());
-        let _ = store::DATA_DIR.set(dir.into());
+        let (dir, downloads, me): (String, String, String) = (env.get_string(&dir)?.into(), env.get_string(&downloads)?.into(), env.get_string(&name)?.into());
+        let _ = (store::DATA_DIR.set(dir.into()), store::DOWNLOADS.set(downloads.into()));
         let vm = env.get_java_vm()?;
         // Sengaja tidak pernah dilepas: dipakai selama proses hidup.
         let context = std::mem::ManuallyDrop::new(env.new_global_ref(context)?);
@@ -150,17 +163,21 @@ extern "system" fn Java_id_faleh_faldesk_Core_connect(mut env: JNIEnv, _: JObjec
         let pass = match way { 2 => Pass::Ask, 3 => Pass::Saved, w => Pass::Pin { pin, save: w == 1 } };
         let mut slot = app.session.lock().unwrap();
         if let Some(old) = slot.take() { old.task.abort(); }
-        let (input, keys) = unbounded_channel();
+        let ((input, keys), (wish, wishes), stop) = (unbounded_channel(), unbounded_channel(), Arc::<Notify>::default());
         let (shared, live, text) = (Shared::default(), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let (s, l, t) = (shared.clone(), live.clone(), text.clone());
+        let (s, l, t, st) = (shared.clone(), live.clone(), text.clone(), stop.clone());
         let task = app.rt.spawn(async move {
             app.tell(Event::Connecting, if matches!(pass, Pass::Ask) { "izin" } else { "" });
+            // Kiriman yang belum selesai ikut berhenti bersama sesinya.
+            let files = store::downloads().map(|dir| AbortOnDrop(tokio::spawn(files::run(s.link.subscribe(), wishes, st, dir, |n| app.tell_files(n)))));
             let r = session(app, &to, pass, s, l, t, keys).await;
+            drop(files);
+            app.tell_files(News::Idle);
             tracing::info!("sesi berakhir: {}", r.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default());
             let why = r.err().map(|e| explain(&e)).unwrap_or_default();
             app.tell(Event::Ended, &why);
         }).abort_handle();
-        *slot = Some(Session { input, task, shared, live, text });
+        *slot = Some(Session { input, wish, stop, task, shared, live, text });
         Ok(())
     });
 }
@@ -245,6 +262,40 @@ fn send(input: impl IntoIterator<Item = Input>) {
         Ok(())
     });
 }
+
+fn with_session(what: &str, f: impl FnOnce(&Session)) {
+    guard(what, || { if let Some(s) = app()?.session.lock().unwrap().as_ref() { f(s); } Ok(()) });
+}
+
+/// Mengirim file yang sudah dibuka Kotlin. `fds` sejak ini milik sisi Rust.
+#[unsafe(no_mangle)]
+extern "system" fn Java_id_faleh_faldesk_Core_sendFiles(mut env: JNIEnv, _: JObject, names: JObjectArray, fds: JIntArray) {
+    guard("mengirim file", || {
+        let mut raw = vec![0; env.get_array_length(&fds)? as usize];
+        env.get_int_array_region(&fds, 0, &mut raw)?;
+        // SAFETY: Kotlin melepasnya dengan `detachFd`, jadi tiap nomor hanya dimiliki di sini.
+        let open: Vec<File> = raw.into_iter().map(|fd| unsafe { OwnedFd::from_raw_fd(fd) }.into()).collect();
+        let files = open.into_iter().enumerate().map(|(n, f)| -> Result<_> {
+            let name = JString::from(env.get_object_array_element(&names, n as jint)?);
+            let text = env.get_string(&name)?.into();
+            env.delete_local_ref(name)?;
+            Ok((text, Arc::new(f)))
+        }).collect::<Result<Vec<_>>>()?;
+        with_session("mengirim file", |s| { let _ = s.wish.send(Wish::Give(files)); });
+        Ok(())
+    });
+}
+
+/// Mengambil file atau folder; dipilih di layar PC tujuan.
+#[unsafe(no_mangle)]
+extern "system" fn Java_id_faleh_faldesk_Core_fetchFiles(_: JNIEnv, _: JObject, folder: jboolean) { with_session("mengambil file", |s| { let _ = s.wish.send(Wish::Fetch { folder: folder != 0 }); }); }
+
+/// Menunjukkan kiriman terakhir di layar PC tujuan.
+#[unsafe(no_mangle)]
+extern "system" fn Java_id_faleh_faldesk_Core_revealFiles(_: JNIEnv, _: JObject) { with_session("menunjukkan file", |s| { let _ = s.wish.send(Wish::Reveal); }); }
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_id_faleh_faldesk_Core_stopFiles(_: JNIEnv, _: JObject) { with_session("membatalkan transfer", |s| s.stop.notify_waiters()); }
 
 /// Posisi 0..=65535 di layar PC tujuan.
 #[unsafe(no_mangle)]
@@ -355,7 +406,7 @@ async fn session(app: &'static App, to: &str, pass: Pass, shared: Shared, live: 
             live.store(true, Relaxed);
             app.tell(Event::Connected, "");
         }
-        Status::Access { input, text, .. } => { knows_text.store(text, Relaxed); app.tell(Event::Access, if input { "kendali" } else { "lihat" }); }
+        Status::Access { input, text, files } => { knows_text.store(text, Relaxed); app.tell(Event::Access, match (input, files) { (true, true) => "kendali dan file", (true, false) => "kendali", _ => "lihat" }); }
         Status::Live { rtt, route } => app.tell(Event::Live, &format!("{route}  {} ms", rtt.as_millis().max(1))),
         Status::Lost(e) => {
             tracing::warn!("koneksi terputus: {e}");

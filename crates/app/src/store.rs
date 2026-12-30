@@ -9,6 +9,8 @@ use std::sync::OnceLock;
 
 /// Diisi aplikasi Android, yang baru tahu foldernya saat berjalan.
 pub static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+#[cfg(target_os = "android")]
+pub static DOWNLOADS: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn data_dir() -> Result<PathBuf> {
     let dir = match DATA_DIR.get().map(|d| d.clone().into_os_string()).or_else(|| std::env::var_os("FALDESK_DATA")) {
@@ -35,7 +37,13 @@ pub fn downloads() -> Result<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn downloads() -> Result<PathBuf> { Ok(PathBuf::from(std::env::var_os("HOME").context("HOME tidak ada")?).join("Downloads")) }
+pub fn downloads() -> Result<PathBuf> {
+    if let Some(d) = std::env::var_os("FALDESK_DOWNLOADS") { return Ok(d.into()); }
+    Ok(PathBuf::from(std::env::var_os("HOME").context("HOME tidak ada")?).join("Downloads"))
+}
+
+#[cfg(target_os = "android")]
+pub fn downloads() -> Result<PathBuf> { DOWNLOADS.get().cloned().context("folder Download tidak diketahui") }
 
 /// Kunci identitas tetap per PC. Host dan viewer dipisah supaya satu PC bisa
 /// menjalankan keduanya sekaligus.

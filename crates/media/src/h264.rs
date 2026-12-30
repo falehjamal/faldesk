@@ -1,4 +1,4 @@
-//! Memecah aliran H.264 dari encoder (Annex B) ke bentuk yang diminta Apple.
+//! Mengubah H.264 antara bentuk yang dikirim (Annex B) dan bentuk milik Apple.
 
 /// Satu frame: parameter bila ada, dan isinya dengan awalan panjang 4 byte per
 /// potongan. SPS hanya di keyframe, tapi encoder Intel mengirim PPS tiap frame.
@@ -20,6 +20,21 @@ pub fn split(annexb: &[u8]) -> Frame {
         }
     }
     f
+}
+
+/// Kebalikan `split`: parameter lalu isinya, masing-masing dengan kode awal.
+/// `None` bila panjang di dalamnya tidak cocok.
+pub fn join(sets: &[&[u8]], mut body: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(body.len() + 64);
+    let mut add = |n: &[u8]| { out.extend([0, 0, 0, 1]); out.extend(n); };
+    for s in sets { add(s); }
+    while !body.is_empty() {
+        let (len, rest) = body.split_first_chunk::<4>()?;
+        let (unit, rest) = rest.split_at_checked(u32::from_be_bytes(*len) as usize)?;
+        add(unit);
+        body = rest;
+    }
+    Some(out)
 }
 
 /// Parameter yang sedang berlaku di decoder.
@@ -62,6 +77,15 @@ mod tests {
         assert_eq!((f.sps.as_deref(), f.pps.as_deref()), (Some(&[0x67, 1, 2][..]), Some(&[0x68, 3][..])));
         assert_eq!(f.body, [0, 0, 0, 5, 0x65, 0, 0, 3, 9, 0, 0, 0, 2, 0x65, 7]);
         assert_eq!(split(b"bukan video"), Frame::default());
+    }
+
+    #[test]
+    fn what_a_mac_encodes_can_be_split_again() {
+        let body = [&[0, 0, 0, 5, 0x65, 0, 0, 3, 9][..], &[0, 0, 0, 2, 0x65, 7]].concat();
+        let sent = join(&[&[0x67, 1, 2], &[0x68, 3]], &body).unwrap();
+        assert_eq!(split(&sent), Frame { sps: Some(vec![0x67, 1, 2]), pps: Some(vec![0x68, 3]), body: body.clone() });
+        assert_eq!(join(&[], &body[..7]), None, "panjang yang salah");
+        assert_eq!(join(&[], &[0, 0]), None);
     }
 
     #[test]

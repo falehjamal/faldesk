@@ -4,22 +4,23 @@
 //! AppKit hanya boleh disentuh dari thread utama, jadi jendela disimpan di sana
 //! dan pihak lain memegang nomornya saja.
 use crate::bar::to_host;
-pub use crate::bar::{Bar, Tone, VideoSize};
+pub use crate::bar::{Act, Bar, Click, Moving, Tone, VideoSize, Wish};
 use crate::h264;
 use crate::keys::{COMMAND, CONTROL, Keyboard, Wheel};
 use anyhow::{Context, Result, ensure};
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_av_foundation::{AVLayerVideoGravityResizeAspect, AVQueuedSampleBufferRenderingStatus, AVSampleBufferDisplayLayer};
 use objc2_core_foundation::{CFMutableDictionary, CFRetained, kCFBooleanTrue};
 use objc2_core_media::*;
-use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL};
 use rf_proto::msg::{Button, Input};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -35,7 +36,29 @@ pub fn alert(title: &str, text: &str) {
     a.runModal();
 }
 
-struct Live { window: Retained<NSWindow>, bar: Bar, _delegate: Retained<Delegate> }
+fn confirm(mtm: MainThreadMarker, title: &str, text: &str, yes: &str) -> bool {
+    let a = NSAlert::new(mtm);
+    a.setMessageText(&NSString::from_str(title));
+    a.setInformativeText(&NSString::from_str(text));
+    for t in [yes, "Batal"] { a.addButtonWithTitle(&NSString::from_str(t)); }
+    a.runModal() == NSAlertFirstButtonReturn
+}
+
+/// Klik yang bukan input untuk PC tujuan.
+type OnClick = Arc<dyn Fn(Click) + Send + Sync>;
+
+struct Live { window: Retained<NSWindow>, bar: Bar, view: Retained<View>, /** Tombol File di bilah judul. */ file: Retained<NSTitlebarAccessoryViewController>, _delegate: Retained<Delegate> }
+
+impl Live {
+    fn refresh(&self) {
+        self.window.setSubtitle(&subtitle(&self.bar));
+        let files = self.bar.0.lock().unwrap().files;
+        if self.file.isHidden() != files { return; }
+        self.file.setHidden(!files);
+        // SAFETY: konstanta sistem yang selalu ada sejak macOS 10.13.
+        if files { self.view.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }])); } else { self.view.unregisterDraggedTypes(); }
+    }
+}
 
 thread_local! {
     /// Hanya pernah diakses dari thread utama.
@@ -47,21 +70,21 @@ pub struct Window { id: u64, video: Arc<Video> }
 
 impl Window {
     /// Membuka jendela. Dipanggil dari thread selain thread utama.
-    pub fn open(title: &str, size: (u32, u32), bar: Bar, video: VideoSize, send: impl Fn(Input) + Send + 'static) -> Result<Self> {
+    pub fn open(title: &str, size: (u32, u32), bar: Bar, video: VideoSize, send: impl Fn(Input) + Send + 'static, click: impl Fn(Click) + Send + Sync + 'static) -> Result<Self> {
         ensure!(MainThreadMarker::new().is_none(), "jendela sesi harus dibuka dari thread lain");
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Relaxed);
         let mut made = None;
         DispatchQueue::main().exec_sync(|| {
             let mtm = MainThreadMarker::new().expect("antrean utama berjalan di thread utama");
-            made = Some(build(mtm, id, title, size, bar, video, Box::new(send)));
+            made = Some(build(mtm, id, title, size, bar, video, Box::new(send), Arc::new(click)));
         });
         Ok(Self { id, video: Arc::new(made.context("thread utama tidak menjawab")?) })
     }
 
     pub fn refresh(&self) {
         let id = self.id;
-        DispatchQueue::main().exec_async(move || OPEN.with_borrow(|o| if let Some(l) = o.get(&id) { l.window.setSubtitle(&subtitle(&l.bar)); }));
+        DispatchQueue::main().exec_async(move || OPEN.with_borrow(|o| if let Some(l) = o.get(&id) { l.refresh(); }));
     }
 
     pub fn close(&self) {
@@ -76,10 +99,14 @@ impl Window {
 
 fn subtitle(bar: &Bar) -> Retained<NSString> {
     let i = bar.0.lock().unwrap();
-    NSString::from_str(&if i.view_only { format!("{}   Hanya melihat", i.status) } else { i.status.clone() })
+    let mut t = i.status.clone();
+    if i.view_only { t += "   Hanya melihat"; }
+    if let Some(m) = &i.moving { t += "   "; t += &m.text; }
+    NSString::from_str(&t)
 }
 
-fn build(mtm: MainThreadMarker, id: u64, title: &str, (w, h): (u32, u32), bar: Bar, size: VideoSize, send: Box<dyn Fn(Input)>) -> Video {
+#[allow(clippy::too_many_arguments)]
+fn build(mtm: MainThreadMarker, id: u64, title: &str, (w, h): (u32, u32), bar: Bar, size: VideoSize, send: Box<dyn Fn(Input)>, click: OnClick) -> Video {
     // Seukuran video dalam piksel asli bila muat, paling besar 88% layar.
     let screen = NSScreen::mainScreen(mtm);
     let (area, dots) = screen.map_or((NSSize::new(1280.0, 800.0), 2.0), |s| (s.visibleFrame().size, s.backingScaleFactor()));
@@ -108,18 +135,26 @@ fn build(mtm: MainThreadMarker, id: u64, title: &str, (w, h): (u32, u32), bar: B
         if let Some(g) = AVLayerVideoGravityResizeAspect { l.setVideoGravity(g); }
         l
     };
-    let view = View::new(mtm, rect, size, send);
+    let view = View::new(mtm, rect, size, send, click);
     // Lapisan dipasang sebelum `wantsLayer`, supaya view memakainya apa adanya.
     view.setLayer(Some(&layer));
     view.setWantsLayer(true);
     window.setContentView(Some(&view));
 
-    let delegate = Delegate::new(mtm, id, view.clone());
+    let delegate = Delegate::new(mtm, id, view.clone(), bar.clone());
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    let file = NSTitlebarAccessoryViewController::new(mtm);
+    // SAFETY: `showFiles:` ada di `Delegate`, yang hidup selama jendelanya.
+    let button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("File"), Some(&delegate), Some(sel!(showFiles:)), mtm) };
+    button.sizeToFit();
+    file.setView(&button);
+    file.setLayoutAttribute(NSLayoutAttribute::Right);
+    file.setHidden(true);
+    window.addTitlebarAccessoryViewController(&file);
     window.center();
     window.makeKeyAndOrderFront(None);
     window.makeFirstResponder(Some(&view));
-    OPEN.with_borrow_mut(|o| o.insert(id, Live { window, bar, _delegate: delegate }));
+    OPEN.with_borrow_mut(|o| o.insert(id, Live { window, bar, view, file, _delegate: delegate }));
     Video { layer: Layer(layer), format: Mutex::default() }
 }
 
@@ -163,7 +198,7 @@ impl Video {
     }
 }
 
-fn describe(p: &h264::Parameters) -> Result<CFRetained<CMFormatDescription>> {
+pub(crate) fn describe(p: &h264::Parameters) -> Result<CFRetained<CMFormatDescription>> {
     let mut sets = [NonNull::from(&p.sps[..]).cast::<u8>(), NonNull::from(&p.pps[..]).cast::<u8>()];
     let mut sizes = [p.sps.len(), p.pps.len()];
     let mut out: *const CMFormatDescription = ptr::null();
@@ -175,7 +210,7 @@ fn describe(p: &h264::Parameters) -> Result<CFRetained<CMFormatDescription>> {
     }
 }
 
-fn sample(body: &[u8], format: &CMFormatDescription, ts_us: u64) -> Result<CFRetained<CMSampleBuffer>> {
+pub(crate) fn sample(body: &[u8], format: &CMFormatDescription, ts_us: u64) -> Result<CFRetained<CMSampleBuffer>> {
     let (mut block, mut out): (*mut CMBlockBuffer, *mut CMSampleBuffer) = (ptr::null_mut(), ptr::null_mut());
     // SAFETY: CoreMedia mengalokasikan `body.len()` byte (AssureMemoryNow), lalu
     // isinya disalin; `body` tidak dipakai lagi setelah fungsi ini.
@@ -198,7 +233,7 @@ fn sample(body: &[u8], format: &CMFormatDescription, ts_us: u64) -> Result<CFRet
 
 // ---------------------------------------------------------------- input
 
-struct ViewState { send: RefCell<Option<Box<dyn Fn(Input)>>>, size: VideoSize, keys: RefCell<Keyboard>, wheel: RefCell<Wheel> }
+struct ViewState { send: RefCell<Option<Box<dyn Fn(Input)>>>, size: VideoSize, keys: RefCell<Keyboard>, wheel: RefCell<Wheel>, click: OnClick }
 
 define_class!(
     // SAFETY: NSView boleh diturunkan, dan kelas ini tidak punya `Drop`.
@@ -265,11 +300,30 @@ define_class!(
             ours
         }
     }
+
+    unsafe impl NSObjectProtocol for View {}
+
+    /// Didaftarkan hanya selama PC tujuan menerima file; lihat `Live::refresh`.
+    unsafe impl NSDraggingDestination for View {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, _: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation { NSDragOperation::Copy }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag_operation(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            // SAFETY: konstanta sistem yang selalu ada sejak macOS 10.13.
+            let kind = unsafe { NSPasteboardTypeFileURL };
+            let path = |i: Retained<NSPasteboardItem>| NSURL::URLWithString(&*i.stringForType(kind)?)?.path().map(|p| PathBuf::from(p.to_string()));
+            let all: Vec<PathBuf> = info.draggingPasteboard().pasteboardItems().map(|l| l.iter().filter_map(path).collect()).unwrap_or_default();
+            let any = !all.is_empty();
+            if any { (self.ivars().click)(Click::Wish(Wish::Send(all))); }
+            any
+        }
+    }
 );
 
 impl View {
-    fn new(mtm: MainThreadMarker, frame: NSRect, size: VideoSize, send: Box<dyn Fn(Input)>) -> Retained<Self> {
-        let state = ViewState { send: RefCell::new(Some(send)), size, keys: RefCell::default(), wheel: RefCell::default() };
+    fn new(mtm: MainThreadMarker, frame: NSRect, size: VideoSize, send: Box<dyn Fn(Input)>, click: OnClick) -> Retained<Self> {
+        let state = ViewState { send: RefCell::new(Some(send)), size, keys: RefCell::default(), wheel: RefCell::default(), click };
         let this = Self::alloc(mtm).set_ivars(state);
         // SAFETY: tanda tangan `initWithFrame:` milik NSView.
         unsafe { msg_send![super(this), initWithFrame: frame] }
@@ -301,7 +355,11 @@ impl View {
     }
 }
 
-struct DelegateState { id: u64, view: Retained<View> }
+struct DelegateState { id: u64, view: Retained<View>, bar: Bar }
+
+/// Isi menu tombol File; nomornya menjadi `tag`.
+const MENU: [&str; 4] = ["Kirim file...", "Kirim folder...", "Ambil file dari komputer itu...", "Ambil folder dari komputer itu..."];
+const ACT: isize = 9;
 
 define_class!(
     // SAFETY: NSObject tidak punya syarat penurunan, dan kelas ini tidak punya `Drop`.
@@ -313,9 +371,44 @@ define_class!(
 
     unsafe impl NSObjectProtocol for Delegate {}
 
+    impl Delegate {
+        #[unsafe(method(showFiles:))]
+        fn show_files(&self, button: &NSButton) {
+            let mtm = self.mtm();
+            let menu = NSMenu::new(mtm);
+            let add = |title: &str, tag: isize| {
+                // SAFETY: `pickFiles:` ada di kelas ini.
+                let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), Some(sel!(pickFiles:)), &NSString::new()) };
+                // SAFETY: menunya selesai sebelum delegate ini dilepas.
+                unsafe { item.setTarget(Some(self)) };
+                item.setTag(tag);
+                menu.addItem(&item);
+            };
+            match self.act() { Some(Act::Stop) => add("Batalkan transfer", ACT), Some(Act::Show) => add("Tunjukkan file", ACT), None => {} }
+            for (n, t) in MENU.iter().enumerate() { add(t, n as isize); }
+            let below = if button.isFlipped() { button.bounds().size.height + 4.0 } else { -4.0 };
+            menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, below), Some(button));
+        }
+
+        #[unsafe(method(pickFiles:))]
+        fn pick_files(&self, item: &NSMenuItem) {
+            let click = self.ivars().view.ivars().click.clone();
+            match item.tag() {
+                ACT => if let Some(a) = self.act() { click(Click::Act(a)); },
+                n @ (0 | 1) => crate::pick::choose_then(n == 1, "Kirim ke komputer tujuan", move |p| click(Click::Wish(Wish::Send(p)))),
+                n => click(Click::Wish(Wish::Fetch { folder: n == 3 })),
+            }
+        }
+    }
+
     unsafe impl NSWindowDelegate for Delegate {
         #[unsafe(method(windowDidResignKey:))]
         fn window_did_resign_key(&self, _: &NSNotification) { self.ivars().view.release_all(); }
+
+        #[unsafe(method(windowShouldClose:))]
+        fn window_should_close(&self, _: &NSWindow) -> bool {
+            self.act() != Some(Act::Stop) || confirm(self.mtm(), "Putuskan sesi?", "Transfer file belum selesai dan akan dibatalkan.", "Putuskan")
+        }
 
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _: &NSNotification) {
@@ -329,8 +422,10 @@ define_class!(
 );
 
 impl Delegate {
-    fn new(mtm: MainThreadMarker, id: u64, view: Retained<View>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(DelegateState { id, view });
+    fn act(&self) -> Option<Act> { self.ivars().bar.0.lock().unwrap().moving.as_ref().and_then(|m| m.act) }
+
+    fn new(mtm: MainThreadMarker, id: u64, view: Retained<View>, bar: Bar) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(DelegateState { id, view, bar });
         // SAFETY: `init` milik NSObject.
         unsafe { msg_send![super(this), init] }
     }
