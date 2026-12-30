@@ -62,7 +62,7 @@ Bila Windows Firewall bertanya, izinkan. Di layar penuh, bilah kontrol muncul sa
 
 **Transfer file (Windows ke Windows).** Seret file atau folder ke jendela sesi untuk mengirimnya. Untuk mengambil, pilih
 **File**, lalu **Ambil file dari PC itu**, dan pilih filenya di layar PC tujuan. Semuanya masuk ke folder Downloads, tidak
-ada yang ditimpa, dan kiriman yang terputus dilanjutkan sendiri. Kedua PC perlu versi yang sudah mengenal fitur ini, dan
+ada yang ditimpa, dan kiriman yang terputus dilanjutkan sendiri. Kedua PC perlu versi 0.4.0 ke atas, dan
 PC tujuan harus mengizinkan **Mengendalikan**.
 
 **Masuk tanpa PIN.** Nyalakan **Simpan login** saat mengisi PIN, atau centang **Selalu izinkan PC ini** di kartu izin.

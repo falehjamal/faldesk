@@ -1632,7 +1632,7 @@ dependencies = [
 
 [[package]]
 name = "faldesk"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "eframe",
@@ -1652,7 +1652,7 @@ dependencies = [
 
 [[package]]
 name = "faldesk-android"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "faldesk",
@@ -4606,7 +4606,7 @@ dependencies = [
 
 [[package]]
 name = "rf-media"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -4627,7 +4627,7 @@ dependencies = [
 
 [[package]]
 name = "rf-net"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4650,7 +4650,7 @@ dependencies = [
 
 [[package]]
 name = "rf-proto"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "postcard",
@@ -4659,7 +4659,7 @@ dependencies = [
 
 [[package]]
 name = "rf-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "getrandom 0.3.4",
