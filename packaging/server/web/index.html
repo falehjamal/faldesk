@@ -19,7 +19,10 @@ header span { color: var(--dim); font-size: 14px; }
 h1 { max-width: 15em; margin: 48px 0 16px; font-size: clamp(32px, 5.4vw, 54px); font-weight: 600; line-height: 1.1; letter-spacing: -.02em; text-wrap: balance; }
 p { max-width: 36em; margin: 0; color: var(--dim); }
 .get { display: flex; flex-wrap: wrap; gap: 12px; margin: 32px 0 12px; }
-.get a { padding: 13px 24px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); font-weight: 600; text-decoration: none; }
+.get a { display: flex; align-items: center; gap: 14px; padding: 12px 24px 12px 20px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); font-weight: 600; line-height: 1.35; text-decoration: none; }
+.get svg { flex: none; width: 26px; height: 26px; fill: currentColor; }
+.get i { display: block; color: var(--dim); font-size: 14px; font-style: normal; font-weight: 400; }
+.get a:first-child i { color: inherit; opacity: .75; }
 .get a:first-child { background: var(--solid); border-color: var(--solid); color: var(--on); }
 .get a:hover { border-color: var(--dim); }
 .get a:first-child:hover { opacity: .86; }
@@ -31,7 +34,7 @@ dl { max-width: 44em; margin: 20px 0 48px; }
 dl div { display: grid; grid-template-columns: 10em 1fr; gap: 4px 20px; padding: 12px 0; border-top: 1px solid var(--line); }
 dt { font-weight: 600; }
 dd { margin: 0; color: var(--dim); }
-@media (max-width: 520px) { dl div { grid-template-columns: 1fr; } }
+@media (max-width: 520px) { dl div { grid-template-columns: 1fr; } .get a { width: 100%; } }
 details { max-width: 44em; border-top: 1px solid var(--line); padding: 16px 0; }
 summary { cursor: pointer; font-weight: 600; }
 details p { margin-top: 8px; }
@@ -46,9 +49,18 @@ details p { margin-top: 8px; }
 	<h1>Kendalikan PC dari mana saja, tetap tajam di koneksi lambat</h1>
 	<p>Di jaringan yang sama, FalDesk tersambung langsung tanpa internet. Di luar itu ia pindah ke internet sendiri. Cukup masukkan ID dan PIN, atau minta izin orang di sana.</p>
 	<div class="get">
-		<a href="https://github.com/falehjamal/faldesk/releases/latest/download/FalDesk.exe">Unduh untuk Windows</a>
-		<a href="https://github.com/falehjamal/faldesk/releases/latest/download/FalDesk.dmg">Unduh untuk Mac</a>
-		<a href="https://github.com/falehjamal/faldesk/releases/latest/download/FalDesk.apk">Unduh untuk Android</a>
+		<a href="https://github.com/falehjamal/faldesk/releases/latest/download/FalDesk.exe">
+			<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M0 0h11.4v11.4H0zM12.6 0H24v11.4H12.6zM0 12.6h11.4V24H0zM12.6 12.6H24V24H12.6z"/></svg>
+			<span>Unduh untuk Windows<i class="versi">Versi terbaru</i></span>
+		</a>
+		<a href="https://github.com/falehjamal/faldesk/releases/latest/download/FalDesk.dmg">
+			<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>
+			<span>Unduh untuk Mac<i class="versi">Versi terbaru</i></span>
+		</a>
+		<a href="https://github.com/falehjamal/faldesk/releases/latest/download/FalDesk.apk">
+			<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.523 15.341a1 1 0 1 1 0-1.999 1 1 0 0 1 0 1.999m-11.046 0a1 1 0 1 1 0-1.999 1 1 0 0 1 0 1.999m11.405-6.02 1.997-3.459a.416.416 0 0 0-.72-.416l-2.022 3.503C15.59 8.244 13.853 7.851 12 7.851s-3.59.393-5.137 1.099L4.841 5.447a.416.416 0 0 0-.72.415l1.997 3.46C2.689 11.187.343 14.659 0 18.761h24c-.344-4.102-2.689-7.574-6.118-9.44"/></svg>
+			<span>Unduh untuk Android<i class="versi">Versi terbaru</i></span>
+		</a>
 	</div>
 	<small>Windows 10 atau 11, 64-bit. macOS 12 ke atas. Android 8 ke atas, 64-bit. Mac dan HP bisa mengendalikan PC Windows, tapi belum bisa dikendalikan.</small>
 	<picture>
@@ -77,5 +89,16 @@ details p { margin-top: 8px; }
 		<p>FalDesk belum ada di Play Store. Buka berkas FalDesk.apk, lalu izinkan browser memasang aplikasi saat ditanya. Di Android terbaru, aplikasi dari pengembang yang belum terdaftar di Google mungkin perlu diizinkan dulu lewat Opsi pengembang.</p>
 	</details>
 </main>
+<script>
+// Tombolnya selalu menuju rilis terbaru, jadi nomornya juga ditanyakan saat dibuka.
+// Bila GitHub tidak menjawab, tulisannya tetap "Versi terbaru".
+fetch("https://api.github.com/repos/falehjamal/faldesk/releases/latest")
+	.then(r => r.ok ? r.json() : {})
+	.then(r => {
+		const v = /^v(\d+(?:\.\d+)+)$/.exec(r.tag_name);
+		if (v) for (const e of document.querySelectorAll(".versi")) e.textContent = "Versi " + v[1];
+	})
+	.catch(() => {});
+</script>
 </body>
 </html>
