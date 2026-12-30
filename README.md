@@ -42,7 +42,7 @@ Aplikasinya belum ditandatangani, jadi sistem akan memberi peringatan saat perta
 - **Android:** FalDesk belum ada di Play Store. Di Android terbaru, aplikasi dari pengembang yang belum terdaftar di
   Google mungkin perlu diizinkan dulu lewat Opsi pengembang.
 
-Untuk memperbarui di Windows, buka exe versi baru. Untuk menghapus, lewat Setelan Windows, Aplikasi.
+FalDesk menawarkan versi baru sendiri saat dibuka (mulai versi 0.2.0). Untuk menghapus di Windows, lewat Setelan Windows, Aplikasi.
 
 ## Memakai
 

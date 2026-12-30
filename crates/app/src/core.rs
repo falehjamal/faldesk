@@ -4,6 +4,7 @@ use crate::control::{Control, Guest, Source};
 use crate::session;
 use crate::store::{self, Look, Prefs, Recent};
 use crate::viewer::{Refused, Target};
+use crate::update::{self, Offer};
 use crate::words::explain;
 use anyhow::{Context, Result, bail};
 use rf_net::{Missing, Node, Options, Peer, ServerCode, pair};
@@ -41,6 +42,21 @@ impl To {
     }
 }
 
+/// Versi baru yang ditawarkan, dan sejauh mana pemasangannya.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Update { pub version: String, pub step: Step, /** Pengguna memilih nanti. */ pub later: bool }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Offered,
+    /// Persen yang sudah terunduh.
+    Getting(u8),
+    Installing,
+    Failed(String),
+    /// Versi baru sudah dibuka dan menunggu yang ini ditutup.
+    Done,
+}
+
 #[derive(Clone)]
 pub struct View {
     pub prefs: Prefs,
@@ -55,6 +71,7 @@ pub struct View {
     pub broken: Option<String>,
     /// Jendela sesi yang sedang terbuka.
     pub sessions: usize,
+    pub update: Option<Update>,
 }
 
 struct Inner {
@@ -64,6 +81,7 @@ struct Inner {
     viewer: Mutex<Option<Arc<Node>>>,
     joining: Mutex<Option<AbortHandle>>,
     endpoints: Mutex<Vec<rf_net::Endpoint>>,
+    offer: Mutex<Option<Offer>>,
     /// Aplikasi sedang ditutup: jangan menyalakan host lagi.
     stopping: AtomicBool,
 }
@@ -86,10 +104,18 @@ impl Core {
         let (prefs, server) = (Prefs::load(), store::server_code().unwrap_or_else(|e| { tracing::warn!("kode server tersimpan rusak, memakai bawaan: {e:#}"); store::built_in() }));
         let w = wake.clone();
         let control = Control::new(pair::random_pin()?, !prefs.view_only, move || w());
-        let view = View { prefs, server, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, note: None, broken: None, sessions: 0 };
-        let inner = Arc::new(Inner { view: Mutex::new(view), control, wake, viewer: Mutex::new(None), joining: Mutex::new(None), endpoints: Mutex::default(), stopping: AtomicBool::new(false) });
+        let view = View { prefs, server, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, note: None, broken: None, sessions: 0, update: None };
+        let inner = Arc::new(Inner { view: Mutex::new(view), control, wake, viewer: Mutex::new(None), joining: Mutex::new(None), endpoints: Mutex::default(), offer: Mutex::new(None), stopping: AtomicBool::new(false) });
         let (restart, restarts) = mpsc::unbounded_channel();
         rt.spawn(engine(inner.clone(), source, restarts));
+        let i = inner.clone();
+        rt.spawn(async move {
+            let o = update::wait_for_new().await;
+            tracing::info!("versi {} tersedia", o.version);
+            let version = o.version.clone();
+            *i.offer.lock().unwrap() = Some(o);
+            i.edit(|v| v.update = Some(Update { version, step: Step::Offered, later: false }));
+        });
         Ok(Self { rt, inner, restart })
     }
 
@@ -109,6 +135,29 @@ impl Core {
 
     pub fn set_look(&self, look: Look) { self.save(|p| p.look = look); }
     pub fn dismiss_note(&self) { self.inner.edit(|v| v.note = None); }
+
+    pub fn postpone_update(&self, later: bool) { self.inner.edit(|v| if let Some(u) = &mut v.update { u.later = later; }); }
+
+    /// Mengunduh dan memasang versi yang ditawarkan.
+    pub fn install_update(&self) {
+        let Some(o) = self.inner.offer.lock().unwrap().clone() else { return };
+        let i = self.inner.clone();
+        self.rt.spawn(async move {
+            let step = |s: Step| i.edit(|v| if let Some(u) = &mut v.update { u.step = s; });
+            step(Step::Getting(0));
+            let file = match update::download(&o, |p| step(Step::Getting(p))).await {
+                Ok(f) => f,
+                Err(e) => { tracing::warn!("mengunduh pembaruan: {e:#}"); return step(Step::Failed("Unduhan gagal. Periksa koneksi internet, lalu coba lagi.".into())); }
+            };
+            step(Step::Installing);
+            step(match tokio::task::spawn_blocking(move || put_update(&file)).await {
+                Ok(Ok(true)) => Step::Done,
+                Ok(Ok(false)) => Step::Failed("Izin tidak diberikan, jadi FalDesk belum diperbarui.".into()),
+                Ok(Err(e)) => { tracing::warn!("memasang pembaruan: {e:#}"); Step::Failed(format!("Pembaruan gagal: {e:#}.")) }
+                Err(e) => Step::Failed(format!("Pembaruan gagal: {e}.")),
+            });
+        });
+    }
 
     fn save(&self, f: impl FnOnce(&mut Prefs)) { self.inner.edit(|v| { f(&mut v.prefs); keep(v); }) }
 
@@ -159,6 +208,11 @@ impl Core {
         self.inner.edit(|v| v.join = Join::Idle);
     }
 }
+
+#[cfg(windows)]
+use crate::install::update as put_update;
+#[cfg(target_os = "macos")]
+use crate::mac::update as put_update;
 
 fn keep(v: &View) { if let Err(e) = v.prefs.save() { tracing::warn!("menyimpan pengaturan: {e:#}"); } }
 

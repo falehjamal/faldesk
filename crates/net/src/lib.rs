@@ -149,6 +149,13 @@ impl std::fmt::Display for Route {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Path { pub rtt: Duration, pub remote: String, pub route: Route }
 
+/// Untuk mengambil berkas dari situs biasa, dengan daftar CA bawaan sendiri di
+/// semua sistem.
+pub fn https() -> Result<reqwest::Client> {
+    let tls = CaTlsConfig::embedded().client_config(iroh_relay::tls::default_provider())?;
+    Ok(reqwest::Client::builder().tls_backend_preconfigured(tls).https_only(!cfg!(debug_assertions)).connect_timeout(Duration::from_secs(15)).user_agent("FalDesk").build()?)
+}
+
 /// Jalur yang sedang dipakai mengirim data.
 pub fn path(conn: &Connection) -> Option<Path> {
     conn.paths().iter().find(|p| p.is_selected()).map(|p| {

@@ -62,5 +62,5 @@ git push origin v0.1.0
 ```
 
 [`release.yml`](../.github/workflows/release.yml) membuat `FalDesk.exe`, `FalDesk.dmg`, dan `FalDesk.apk` yang
-sudah membawa kode server, lalu menerbitkannya. Tautan di halaman unduhan selalu menuju rilis terbaru. Untuk mencoba tanpa menerbitkan, jalankan
+sudah membawa kode server, beserta `versi.json` yang membuat aplikasi terpasang menawarkan versi itu, lalu menerbitkannya. Tautan di halaman unduhan selalu menuju rilis terbaru. Untuk mencoba tanpa menerbitkan, jalankan
 workflow **Rilis** dari tab Actions. Server punya workflow sendiri, `server.yml`, yang jalan saat kodenya berubah.

@@ -35,6 +35,9 @@ getrandom = "0.3"
 # Tanpa "clipboard", salin dan tempel hanya bekerja di dalam aplikasi sendiri.
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }
 serde_json = "1"
+# Sudah dibawa `iroh`; di sini untuk mengunduh pembaruan.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+sha2 = "0.10"
 
 # Binary kecil dan cepat; simbol debug dipangkas supaya folder target tidak membengkak.
 [profile.dev]

@@ -1,6 +1,8 @@
 //! Pemasangan di Windows. Satu exe yang sama bisa dipakai langsung, memasang
 //! dan memperbarui dirinya, lalu menghapus dirinya lewat Setelan Windows.
 use crate::ui::TAGLINE;
+pub use crate::update::VERSION;
+use crate::update::number;
 use anyhow::{Context, Result, bail};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -17,7 +19,6 @@ use windows::Win32::UI::Shell::{FOLDERID_CommonPrograms, FOLDERID_ProgramFiles, 
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{GUID, HSTRING, Interface, PCWSTR};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const SITE: &str = "https://faldesk.faleh.id";
 const EXE: &str = "FalDesk.exe";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -46,8 +47,6 @@ fn decide(installed: Option<&str>) -> Start {
     match installed { Some(v) if number(v) >= number(VERSION) => Start::HandOver, v => Start::Offer(v.map(Into::into)) }
 }
 
-fn number(v: &str) -> Vec<u32> { v.split('.').map(|p| p.parse().unwrap_or(0)).collect() }
-
 /// Membuka versi yang terpasang, dengan hak pengguna biasa.
 pub fn open_installed() -> Result<()> {
     let exe = Place::system()?.exe();
@@ -62,10 +61,36 @@ pub fn again(arg: Option<&str>) -> Result<()> { Command::new(std::env::current_e
 pub fn put() -> Result<()> { Place::system()?.put(&std::env::current_exe()?) }
 pub fn remove() -> Result<()> { Place::system()?.remove() }
 
-/// Menjalankan exe ini sebagai administrator dan menunggunya selesai. `false`
-/// bila pengguna menolak permintaan izinnya.
-pub fn elevate(arg: &str) -> Result<bool> {
-    let (verb, exe, arg) = (HSTRING::from("runas"), HSTRING::from(std::env::current_exe()?.as_path()), HSTRING::from(arg));
+/// Memasang `new` di atas versi yang sedang berjalan, lalu membukanya; ia
+/// menunggu proses ini selesai. `false` bila pengguna menolak izinnya.
+pub fn update(new: &Path) -> Result<bool> {
+    let (place, me) = (Place::system()?, std::env::current_exe()?);
+    let exe = if me.parent() == Some(&place.dir) {
+        if !run_elevated(new, "--install")? { return Ok(false); }
+        place.exe()
+    } else {
+        // Dipakai tanpa dipasang: berkasnya sendiri yang diganti.
+        swap(&me, new)?;
+        me
+    };
+    Command::new(&exe).arg("--updated").spawn().with_context(|| format!("membuka {}", exe.display()))?;
+    Ok(true)
+}
+
+fn swap(exe: &Path, from: &Path) -> Result<()> {
+    // Disalin lengkap dulu, supaya kegagalan tidak merusak versi lama.
+    let new = exe.with_extension("baru");
+    std::fs::copy(from, &new).with_context(|| format!("menyalin ke {}", new.display()))?;
+    if exe.exists() { discard(exe)?; }
+    std::fs::rename(&new, exe).with_context(|| format!("menulis {}", exe.display()))
+}
+
+/// Menjalankan exe ini sebagai administrator.
+pub fn elevate(arg: &str) -> Result<bool> { run_elevated(&std::env::current_exe()?, arg) }
+
+/// Menunggu sampai selesai. `false` bila pengguna menolak permintaan izinnya.
+fn run_elevated(exe: &Path, arg: &str) -> Result<bool> {
+    let (verb, exe, arg) = (HSTRING::from("runas"), HSTRING::from(exe), HSTRING::from(arg));
     let mut i = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS, nShow: SW_SHOWNORMAL.0,
         lpVerb: PCWSTR(verb.as_ptr()), lpFile: PCWSTR(exe.as_ptr()), lpParameters: PCWSTR(arg.as_ptr()), ..Default::default()
@@ -107,11 +132,7 @@ impl Place {
     fn put(&self, from: &Path) -> Result<()> {
         let exe = self.exe();
         std::fs::create_dir_all(&self.dir).with_context(|| format!("membuat {}", self.dir.display()))?;
-        // Disalin lengkap dulu, supaya kegagalan tidak merusak versi lama.
-        let new = self.dir.join("FalDesk.baru");
-        std::fs::copy(from, &new).with_context(|| format!("menyalin ke {}", self.dir.display()))?;
-        if exe.exists() { discard(&exe)?; }
-        std::fs::rename(&new, &exe).with_context(|| format!("menulis {}", exe.display()))?;
+        swap(&exe, from)?;
         for l in &self.links { shortcut(l, &exe).with_context(|| format!("membuat {}", l.display()))?; }
         if self.firewall { firewall(&exe, true)?; }
 
@@ -206,7 +227,6 @@ mod tests {
         assert_eq!(decide(Some(VERSION)), Start::HandOver);
         assert_eq!(decide(Some("99.0.0")), Start::HandOver);
         assert_eq!(decide(Some("0.0.9")), Start::Offer(Some("0.0.9".into())));
-        assert!(number("0.10.0") > number("0.9.12"));
     }
 
     /// Memasang, memperbarui saat versi lama masih berjalan, lalu menghapus.

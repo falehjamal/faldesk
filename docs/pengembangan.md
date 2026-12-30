@@ -38,6 +38,10 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   pesan baru hanya dikirim ke pihak yang sudah mengumumkan bahwa ia mengenalnya, seperti `Input::Text`.
 - **Kata dari keyboard HP bisa berubah selama ditulis**, sedangkan PC hanya mengenal ketikan. `Draft` di `Typing.kt`
   menghapus dan mengetik ulang seperlunya, dan klik atau tombol panah mengakhiri kata itu.
+- **Pembaruan dibaca dari `versi.json` di rilis terbaru** (`update.rs`), saat dibuka lalu tiap 6 jam. Unduhan hanya
+  dipasang bila ukuran dan SHA-256-nya cocok. Windows memakai pemasang yang sama dengan pemasangan biasa, Mac menukar
+  paket aplikasinya (`mac.rs`), dan Android menyerahkannya ke pemasang sistem. Kepercayaannya sama dengan unduhan
+  pertama: HTTPS ke GitHub.
 - **CRT ditautkan statis** (`.cargo/config.toml`), supaya exe tidak butuh VCRUNTIME140.dll.
 - **PIN tidak pernah dikirim** (SPAKE2). Lima tebakan salah mengunci pairing, makin lama tiap kali.
 
@@ -65,6 +69,10 @@ target/android/FalDesk.apk`. Host dengan layar contoh, yang mencatat input alih-
 ```powershell
 $env:RF_INPUT_LOG = "1"; cargo run -p faldesk --bin faldesk-cli -- host --pin 123456 --sample-screen
 ```
+
+Pembaruan dari dalam aplikasi, tanpa merilis: taruh exe atau APK versi lebih tinggi di satu folder, buat datanya
+dengan `bash packaging/versi.sh`, lalu bagikan folder itu lewat HTTP. Build pengembangan memeriksa alamat di
+`update.txt` di folder datanya, dan `RF_ALONE` membuatnya bisa berdampingan dengan FalDesk yang sedang dipakai.
 
 Server di belakang nginx sungguhan, dengan konfigurasi yang dipasang di VPS:
 

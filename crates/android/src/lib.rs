@@ -12,6 +12,7 @@ use jni::sys::{jboolean, jint};
 use jni::{JNIEnv, JavaVM};
 use ndk::native_window::NativeWindow;
 use rf_app::store;
+use rf_app::update::{self, Offer};
 use rf_app::viewer::{self, Refused, Shared, Show, Status, Target};
 use rf_app::words::{explain, pasted};
 use rf_media::android::Player;
@@ -29,7 +30,7 @@ use tokio::task::AbortHandle;
 
 /// Jenis kabar; angkanya sama dengan di `Core.kt`.
 #[derive(Clone, Copy)]
-enum Event { Peers = 0, Connecting = 1, Connected = 2, Live = 3, Lost = 4, Ended = 5, Broken = 6, Size = 7, Access = 8 }
+enum Event { Peers = 0, Connecting = 1, Connected = 2, Live = 3, Lost = 4, Ended = 5, Broken = 6, Size = 7, Access = 8, Update = 9 }
 
 struct App {
     rt: tokio::runtime::Runtime,
@@ -41,6 +42,7 @@ struct App {
     lan: Mutex<Vec<Peer>>,
     player: Player,
     session: Mutex<Option<Session>>,
+    offer: Mutex<Option<Offer>>,
     /// Kode server diganti: jaringan dibuka ulang.
     restart: Notify,
 }
@@ -53,6 +55,12 @@ static APP: OnceLock<App> = OnceLock::new();
 fn app() -> Result<&'static App> { APP.get().context("inti belum disiapkan") }
 
 impl App {
+    /// Kabar pembaruan: keadaannya, tab, lalu versi, persen, letak berkas, atau galatnya.
+    fn tell_offer(&self) {
+        let version = self.offer.lock().unwrap().as_ref().map(|o| o.version.clone());
+        if let Some(v) = version { self.tell(Event::Update, &format!("ada\t{v}")); }
+    }
+
     fn tell_peers(&self) {
         let lines: Vec<String> = self.lan.lock().unwrap().iter().map(|p| format!("{}\t{}", p.addr.id, p.name)).collect();
         self.tell(Event::Peers, &lines.join("\n"));
@@ -88,7 +96,7 @@ extern "system" fn Java_id_faleh_faldesk_Core_start(mut env: JNIEnv, core: JObje
     log::init();
     guard("menyiapkan inti", || {
         // Halaman utama dibuka lagi: prosesnya masih hidup, tapi daftarnya kosong.
-        if let Some(app) = APP.get() { app.tell_peers(); return Ok(()); }
+        if let Some(app) = APP.get() { app.tell_peers(); app.tell_offer(); return Ok(()); }
         let (dir, me): (String, String) = (env.get_string(&dir)?.into(), env.get_string(&name)?.into());
         let _ = store::DATA_DIR.set(dir.into());
         let vm = env.get_java_vm()?;
@@ -98,10 +106,15 @@ extern "system" fn Java_id_faleh_faldesk_Core_start(mut env: JNIEnv, core: JObje
         unsafe { rf_net::install_android_jni_context(vm.get_java_vm_pointer().cast(), context.as_obj().as_raw().cast()); }
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let core = env.new_global_ref(core)?;
-        let app = App { rt, vm, core, me, node: Mutex::default(), lan: Mutex::default(), player: Player::default(), session: Mutex::default(), restart: Notify::new() };
+        let app = App { rt, vm, core, me, node: Mutex::default(), lan: Mutex::default(), player: Player::default(), session: Mutex::default(), offer: Mutex::default(), restart: Notify::new() };
         ensure_first(APP.set(app))?;
         let app = self::app()?;
         app.rt.spawn(network(app));
+        app.rt.spawn(async move {
+            let o = update::wait_for_new().await;
+            *app.offer.lock().unwrap() = Some(o);
+            app.tell_offer();
+        });
         Ok(())
     });
 }
@@ -162,6 +175,22 @@ extern "system" fn Java_id_faleh_faldesk_Core_setServerCode(mut env: JNIEnv, _: 
         Ok(())
     });
     ok as jboolean
+}
+
+/// Mengunduh versi yang ditawarkan; memasangnya urusan Kotlin.
+#[unsafe(no_mangle)]
+extern "system" fn Java_id_faleh_faldesk_Core_download(_: JNIEnv, _: JObject) {
+    guard("mengunduh pembaruan", || {
+        let app = app()?;
+        let o = app.offer.lock().unwrap().clone().context("tidak ada versi baru")?;
+        app.rt.spawn(async move {
+            match update::download(&o, |p| app.tell(Event::Update, &format!("unduh\t{p}"))).await {
+                Ok(f) => app.tell(Event::Update, &format!("siap\t{}", f.display())),
+                Err(e) => { tracing::warn!("mengunduh pembaruan: {e:#}"); app.tell(Event::Update, "gagal\tUnduhan gagal. Periksa koneksi internet, lalu coba lagi."); }
+            }
+        });
+        Ok(())
+    });
 }
 
 /// `surface` null berarti layar sesi akan dihancurkan.

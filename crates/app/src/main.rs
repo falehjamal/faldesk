@@ -25,6 +25,8 @@ fn run(arg: &str) -> Result<()> {
         "--install" => install::put(),
         "--remove" => install::remove(),
         "--setup" => ui::setup::run(None),
+        // Dibuka oleh versi lama yang baru saja memperbarui dirinya.
+        "--updated" => { close_other(ui::instance()); app() }
         "--uninstall" => {
             if !confirm("Hapus FalDesk", "Hapus FalDesk dari PC ini?\n\nPengaturan dan ID PC ini tetap disimpan, jadi kembali seperti semula bila dipasang lagi.") { return Ok(()); }
             anyhow::ensure!(close_other("FalDesk"), "FalDesk masih terbuka. Tutup dulu, lalu ulangi.");

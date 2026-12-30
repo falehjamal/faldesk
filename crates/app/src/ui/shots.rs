@@ -2,7 +2,7 @@
 //! dengan `--setup` untuk jendela pemasangan.
 //! Hanya ada di build pengembangan.
 use super::{App, Ask, Edit, Face, Visitor, theme};
-use crate::core::{Join, Net, To, View};
+use crate::core::{Join, Net, Step, To, Update, View};
 use crate::store::{Look, Prefs, Recent};
 use eframe::egui::{self, ScreenshotCallback, Ui, ViewportCommand};
 use rf_net::{EndpointAddr, Peer, SecretKey};
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 pub struct Shots { dir: PathBuf, at: usize, wait: u32 }
 
-const NAMES: [&str; 10] = ["tutup-terang", "awal-terang", "awal-gelap", "tamu-terang", "pin-terang", "pin-salah-gelap", "menyambung-terang", "pengaturan-terang", "pengaturan-gelap", "kosong-terang"];
+const NAMES: [&str; 14] = ["baru-terang", "mengunduh-gelap", "gagal-baru-terang", "nanti-terang", "tutup-terang", "awal-terang", "awal-gelap", "tamu-terang", "pin-terang", "pin-salah-gelap", "menyambung-terang", "pengaturan-terang", "pengaturan-gelap", "kosong-terang"];
 
 impl Shots {
     pub fn from_env() -> Option<Self> { std::env::var_os("RF_SHOTS").map(|d| Self { dir: d.into(), at: 0, wait: 0 }) }
@@ -33,6 +33,8 @@ impl Shots {
         if name.starts_with("pin-salah") { if let Some(Ask { wrong, .. }) = &mut app.ask { *wrong = Some("PIN salah. Lihat lagi PIN di PC tujuan.".into()); } }
         if name.starts_with("tamu") || name.starts_with("tutup") { f.guest = Some(Visitor { name: "LAPTOP-RINA".into(), since: Duration::from_secs(754), link: "P2P, 24 ms".into() }); f.view.note = Some("Sesi diakhiri oleh PC tujuan.".into()); }
         if name.starts_with("kosong") { (f.view.id, f.view.net, f.view.lan, f.view.prefs.recent, f.open) = (None, Net::LanOnly, vec![], vec![], false); }
+        let step = match *name { "baru-terang" | "nanti-terang" => Some(Step::Offered), "mengunduh-gelap" => Some(Step::Getting(62)), "gagal-baru-terang" => Some(Step::Failed("Unduhan gagal. Periksa koneksi internet, lalu coba lagi.".into())), _ => None };
+        f.view.update = step.map(|step| Update { version: "0.3.0".into(), step, later: *name == "nanti-terang" });
         app.draw(ui, &f);
         self.snap(ui, name);
     }
@@ -64,7 +66,7 @@ fn sample() -> Face {
     let peer = |name: &str, id| Peer { name: name.into(), id, addr: EndpointAddr::new(SecretKey::from_bytes(&[name.len() as u8; 32]).public()) };
     let recent = |label: &str, target: &str| Recent { label: label.into(), target: target.into() };
     let prefs = Prefs { name: "KANTOR-DEPAN".into(), portable: true, recent: vec![recent("SERVER-GUDANG", "702 118 453"), recent("PC-RUMAH", "559 030 217")], ..Default::default() };
-    let view = View { prefs, server: None, id: Some(316_989_830), net: Net::Online, lan: vec![peer("KASIR-01", Some(418_227_906)), peer("LAPTOP-DESAIN", None)], join: Join::Idle, note: None, broken: None, sessions: 0 };
+    let view = View { prefs, server: None, id: Some(316_989_830), net: Net::Online, lan: vec![peer("KASIR-01", Some(418_227_906)), peer("LAPTOP-DESAIN", None)], join: Join::Idle, note: None, broken: None, sessions: 0, update: None };
     Face { can_host: std::env::var_os("RF_MAC").is_none(), view, pin: "482917".into(), open: true, input: true, guest: None }
 }
 

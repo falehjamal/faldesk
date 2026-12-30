@@ -8,7 +8,7 @@ mod shots;
 mod theme;
 
 use crate::control::Source;
-use crate::core::{CAN_HOST, Core, Join, Net, To, View};
+use crate::core::{CAN_HOST, Core, Join, Net, Step, To, View};
 use crate::words::{pasted, to_share};
 use crate::store::{self, Look, Prefs};
 use anyhow::{Result, anyhow};
@@ -22,13 +22,17 @@ use theme::{ink, regular, semi};
 pub const TAGLINE: &str = "Lightweight. Fast. Reliable.";
 const ICON: &[u8] = include_bytes!("../../assets/icon-128.rgba");
 
+/// Hanya satu yang boleh terbuka. Build pengembangan bisa berdampingan dengan
+/// yang sedang dipakai lewat `RF_ALONE`.
+pub fn instance() -> &'static str { if cfg!(debug_assertions) && std::env::var_os("RF_ALONE").is_some() { "FalDesk uji" } else { "FalDesk" } }
+
 pub fn run() -> Result<()> {
     rf_media::init_process();
     // Memotret contoh boleh berdampingan dengan aplikasi yang sedang dipakai.
     let demo = cfg!(debug_assertions) && std::env::var_os("RF_SHOTS").is_some();
-    if !demo && !rf_media::window::first_instance("FalDesk") { return Ok(()); }
+    if !demo && !rf_media::window::first_instance(instance()) { return Ok(()); }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("FalDesk").with_inner_size([880.0, 580.0]).with_min_inner_size([760.0, 540.0]).with_icon(window_icon()),
+        viewport: egui::ViewportBuilder::default().with_title(instance()).with_inner_size([880.0, 580.0]).with_min_inner_size([760.0, 540.0]).with_icon(window_icon()),
         centered: true,
         ..Default::default()
     };
@@ -67,7 +71,7 @@ impl Face {
 
     /// Saat pengendali gagal dimulai: hanya pesan kesalahannya.
     fn broken(e: &str) -> Self {
-        let view = View { prefs: Prefs::load(), server: None, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, note: None, broken: Some(e.into()), sessions: 0 };
+        let view = View { prefs: Prefs::load(), server: None, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, note: None, broken: Some(e.into()), sessions: 0, update: None };
         Self { can_host: CAN_HOST, view, pin: "------".into(), open: false, input: false, guest: None }
     }
 }
@@ -170,6 +174,10 @@ impl App {
             };
             let (color, text) = if f.view.broken.is_some() { (i.bad, "Ada gangguan") } else { (color, text) };
             ui.horizontal(|ui| { dot(ui, color); dim(ui, text); });
+            if let Some(u) = f.view.update.as_ref().filter(|u| u.later) {
+                ui.add_space(12.0);
+                if button(ui, &format!("Perbarui ke {}", u.version), None, Kind::Quiet, vec2(ui.available_width(), 40.0), true).clicked() { self.tell(|c| c.postpone_update(false)); }
+            }
         });
     }
 
@@ -386,6 +394,42 @@ impl App {
         if go { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); } else if stay || m { self.leaving = false; }
     }
 
+    /// Tidak muncul di tengah sesi atau selagi mengisi sesuatu.
+    fn update_dialog(&mut self, ui: &Ui, f: &Face) {
+        let Some(u) = f.view.update.as_ref().filter(|u| !u.later) else { return };
+        if u.step == Step::Done { return ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); }
+        let waiting = matches!(u.step, Step::Offered | Step::Failed(_));
+        if waiting && (f.guest.is_some() || f.view.sessions > 0 || self.ask.is_some() || self.edit.is_some()) { return; }
+        let (mut later, mut go) = (false, false);
+        let m = dialog("pembaruan", ui, |ui| {
+            let i = ink(ui);
+            ui.set_width(342.0);
+            say(ui, format!("FalDesk {} tersedia", u.version), semi(18.0), i.text);
+            ui.add_space(6.0);
+            let (text, color) = match &u.step {
+                Step::Getting(p) => (format!("Mengunduh, {p}%"), i.dim),
+                Step::Installing | Step::Done if cfg!(windows) => ("Memasang. Jawab Ya bila Windows meminta izin.".into(), i.dim),
+                Step::Installing | Step::Done => ("Memasang...".into(), i.dim),
+                Step::Failed(m) => (m.clone(), i.bad),
+                Step::Offered => (format!("Yang terpasang versi {}. FalDesk akan tertutup sebentar, lalu terbuka lagi.", crate::update::VERSION), i.dim),
+            };
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_min_height(44.0);
+                ui.add(egui::Label::new(egui::RichText::new(text).font(regular(14.0)).color(color)).wrap());
+                if let Step::Getting(p) = u.step {
+                    ui.add_space(8.0);
+                    ui.add(egui::ProgressBar::new(p as f32 / 100.0).desired_height(6.0).fill(i.good));
+                }
+            });
+            ui.add_space(20.0);
+            ui.horizontal(|ui| {
+                later |= button(ui, "Nanti", None, Kind::Quiet, vec2(167.0, 42.0), waiting).clicked();
+                go |= button(ui, if matches!(u.step, Step::Failed(_)) { "Coba lagi" } else { "Perbarui" }, None, Kind::Solid, vec2(167.0, 42.0), waiting).clicked();
+            });
+        });
+        if go { self.tell(Core::install_update); } else if waiting && (later || m) { self.tell(|c| c.postpone_update(true)); }
+    }
+
     fn draw(&mut self, ui: &mut Ui, f: &Face) {
         let i = ink(ui);
         Panel::left("pc-ini").resizable(false).exact_size(312.0).show_separator_line(false)
@@ -394,6 +438,7 @@ impl App {
         self.pin_dialog(ui, f);
         self.settings(ui, f);
         self.leave_dialog(ui, f);
+        self.update_dialog(ui, f);
     }
 }
 

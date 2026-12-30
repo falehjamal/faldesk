@@ -45,17 +45,20 @@ class MainActivity : Activity() {
     private var size = 16 to 9
     private var back: OnBackInvokedCallback? = null
     private var backAt = 0L
+    private lateinit var updater: Updater
     private val leave = Runnable { Core.disconnect() }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         multicast = applicationContext.getSystemService(WifiManager::class.java).createMulticastLock("faldesk")
         build()
+        updater = Updater(this)
         Core.listener = ::on
         Core.start(applicationContext, filesDir.path, Settings.Global.getString(contentResolver, "device_name") ?: Build.MODEL)
     }
 
     override fun onStart() { super.onStart(); multicast.acquire(); window.decorView.removeCallbacks(leave) }
+    override fun onResume() { super.onResume(); updater.resume() }
 
     override fun onStop() {
         multicast.release()
@@ -80,6 +83,7 @@ class MainActivity : Activity() {
             Event.Access -> session?.access(text == "kendali")
             Event.Lost -> session?.say("Terputus, menyambung ulang...")
             Event.Ended -> { close(); go.isEnabled = true; note.text = text }
+            Event.Update -> updater.on(text)
             Event.Broken -> note.text = "Jaringan bermasalah: $text"
         }
     }
@@ -184,6 +188,7 @@ class MainActivity : Activity() {
         val view = SessionView(this, size)
         session = view
         home.visibility = View.GONE
+        updater.busy = true
         addContentView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         // Keyboard menutupi gambar, tidak mengecilkannya; SessionView menggeser sendiri.
@@ -207,6 +212,7 @@ class MainActivity : Activity() {
         session = null
         if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(true)
         home.visibility = View.VISIBLE
+        updater.busy = false
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= 30) window.insetsController?.show(WindowInsets.Type.systemBars())

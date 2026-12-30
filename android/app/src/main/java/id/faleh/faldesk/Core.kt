@@ -6,7 +6,7 @@ import android.os.Looper
 import android.view.Surface
 
 /** Urutannya sama dengan `Event` di `crates/android/src/lib.rs`. */
-enum class Event { Peers, Connecting, Connected, Live, Lost, Ended, Broken, Size, Access }
+enum class Event { Peers, Connecting, Connected, Live, Lost, Ended, Broken, Size, Access, Update }
 
 /** Inti FalDesk yang ditulis dengan Rust. */
 object Core {
@@ -26,6 +26,9 @@ object Core {
 
     /** `false` bila kodenya tidak lengkap. */
     external fun setServerCode(code: String): Boolean
+
+    /** Mengunduh versi baru; kabarnya lewat [Event.Update]. */
+    external fun download()
 
     /** Kembali setelah layar lama tidak dipakai lagi; `null` saat layar akan dihancurkan. */
     external fun surface(surface: Surface?)

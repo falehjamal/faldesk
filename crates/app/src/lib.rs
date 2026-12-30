@@ -13,9 +13,12 @@ pub mod install;
 mod paint;
 #[cfg(not(target_os = "android"))]
 pub mod session;
+#[cfg(target_os = "macos")]
+mod mac;
 pub mod store;
 #[cfg(not(target_os = "android"))]
 pub mod ui;
+pub mod update;
 pub mod viewer;
 pub mod words;
 
