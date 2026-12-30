@@ -54,35 +54,56 @@ impl ServerCode {
     }
 
     pub fn tls(&self) -> CaTlsConfig {
-        let key = *self.id.as_bytes();
-        CaTlsConfig::custom_server_cert_verifier(Arc::new(move |provider| Ok(Arc::new(Pinned { key, provider }))))
+        self.tls_trusting(CaTlsConfig::embedded())
+    }
+
+    /// `web`: CA yang dipercaya untuk sertifikat domain. Selain di pengujian,
+    /// selalu daftar CA publik.
+    pub fn tls_trusting(&self, web: CaTlsConfig) -> CaTlsConfig {
+        let spki = [&ED25519_SPKI[..], self.id.as_bytes()].concat();
+        CaTlsConfig::custom_server_cert_verifier(Arc::new(move |provider| {
+            Ok(Arc::new(Pinned { spki: spki.clone(), web: web.server_cert_verifier(provider.clone())?, provider }))
+        }))
     }
 }
 
-/// Hanya menerima server yang memegang kunci di kode server. Isi sertifikat
-/// diabaikan; yang membuktikan identitas adalah tanda tangan handshake, yang
-/// diperiksa langsung terhadap kunci itu. Jadi tidak perlu domain maupun CA.
+/// Menerima server yang memegang kunci di kode server, tanpa domain maupun CA.
+/// Di belakang nginx yang terlihat adalah sertifikat domainnya, jadi itu
+/// diperiksa seperti browser. Isi sesi dan pencarian ID tidak bergantung pada
+/// pemeriksaan ini; keduanya terenkripsi sampai ujung.
 #[derive(Debug)]
-struct Pinned { key: [u8; 32], provider: Arc<CryptoProvider> }
+struct Pinned { spki: Vec<u8>, web: Arc<dyn ServerCertVerifier>, provider: Arc<CryptoProvider> }
+
+impl Pinned {
+    /// Sertifikat yang memuat kunci ini tapi milik orang lain tetap gagal:
+    /// tanda tangan handshake-nya diperiksa terhadap kunci itu.
+    fn is_ours(&self, cert: &CertificateDer) -> bool { cert.windows(self.spki.len()).any(|w| w == self.spki) }
+}
 
 /// Awalan DER untuk kunci publik Ed25519 (RFC 8410).
 const ED25519_SPKI: [u8; 12] = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
 
 impl ServerCertVerifier for Pinned {
-    fn verify_server_cert(&self, _: &CertificateDer, _: &[CertificateDer], _: &ServerName, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
+    fn verify_server_cert(&self, cert: &CertificateDer, chain: &[CertificateDer], name: &ServerName, ocsp: &[u8], now: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
+        if self.is_ours(cert) { return Ok(ServerCertVerified::assertion()); }
+        self.web.verify_server_cert(cert, chain, name, ocsp, now)
     }
 
-    fn verify_tls12_signature(&self, _: &[u8], _: &CertificateDer, _: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Err(rustls::Error::General("server harus memakai TLS 1.3".into()))
+    fn verify_tls12_signature(&self, msg: &[u8], cert: &CertificateDer, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        if self.is_ours(cert) { return Err(rustls::Error::General("server harus memakai TLS 1.3".into())); }
+        self.web.verify_tls12_signature(msg, cert, dss)
     }
 
-    fn verify_tls13_signature(&self, msg: &[u8], _: &CertificateDer, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
-        let spki = SubjectPublicKeyInfoDer::from([&ED25519_SPKI[..], &self.key].concat());
-        verify_tls13_signature_with_raw_key(msg, &spki, dss, &self.provider.signature_verification_algorithms)
+    fn verify_tls13_signature(&self, msg: &[u8], cert: &CertificateDer, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        if !self.is_ours(cert) { return self.web.verify_tls13_signature(msg, cert, dss); }
+        verify_tls13_signature_with_raw_key(msg, &SubjectPublicKeyInfoDer::from(&self.spki[..]), dss, &self.provider.signature_verification_algorithms)
     }
 
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> { vec![SignatureScheme::ED25519] }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        let mut all = self.web.supported_verify_schemes();
+        if !all.contains(&SignatureScheme::ED25519) { all.push(SignatureScheme::ED25519); }
+        all
+    }
 }
 
 #[cfg(test)]

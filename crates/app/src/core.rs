@@ -116,7 +116,7 @@ impl Core {
     pub fn apply(&self, name: &str, code: &str) -> Result<()> {
         let name = name.trim();
         if name.is_empty() { bail!("Nama PC tidak boleh kosong."); }
-        let server = match code.trim() { "" => None, c => Some(c.parse::<ServerCode>().ok().context("Kode server tidak lengkap. Salin seluruhnya dari server.")?) };
+        let server = match code.trim() { "" => store::built_in(), c => Some(c.parse::<ServerCode>().ok().context("Kode server tidak lengkap. Salin seluruhnya dari server.")?) };
         let changed = self.inner.edit(|v| {
             let changed = v.server != server || v.prefs.name != name;
             v.prefs.name = name.into();
@@ -235,7 +235,7 @@ async fn engine(i: Arc<Inner>, source: Source, mut restarts: mpsc::UnboundedRece
 
 async fn serve(i: &Arc<Inner>, source: Source) -> Result<()> {
     let (name, server) = { let v = i.view.lock().unwrap(); (v.prefs.name.clone(), v.server.clone()) };
-    let node = |role: &'static str, host_name: Option<String>| { let server = server.clone(); async move { Node::start(Options { secret: store::identity(role)?, host_name, mdns: true, bind: None, server }).await } };
+    let node = |role: &'static str, host_name: Option<String>| { let server = server.clone(); async move { Node::start(Options { secret: store::identity(role)?, host_name, mdns: true, bind: None, server, web: None }).await } };
     let viewer = Arc::new(node("viewer", None).await?);
     i.endpoints.lock().unwrap().push(viewer.endpoint.clone());
     *i.viewer.lock().unwrap() = Some(viewer.clone());

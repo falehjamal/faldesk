@@ -1,8 +1,9 @@
 //! Server sungguhan di PC ini. Host di IPv6 dan viewer di IPv4 tidak punya
 //! jalur langsung, sama seperti dua PC di balik NAT yang tidak bisa ditembus.
 use rf_net::emulate::{HOST_BIND, Link, Spec, VIEWER_BIND, free_port};
-use rf_net::{Connection, Node, Options, Route, SecretKey, ServerCode, path};
+use rf_net::{CaTlsConfig, Connection, Node, Options, Route, SecretKey, ServerCode, path};
 use rf_server::{Config, Server};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
@@ -13,11 +14,13 @@ impl Dir { fn new() -> Self { Self(std::env::temp_dir().join(format!("rf-uji-{}"
 impl Drop for Dir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
 
 async fn server(dir: &Dir) -> Server {
-    Server::start(Config { listen: "127.0.0.1".parse().unwrap(), port: free_port(), public: "127.0.0.1".into(), data: dir.0.clone() }).await.unwrap()
+    Server::start(Config { listen: "127.0.0.1".parse().unwrap(), port: free_port(), public: "127.0.0.1".into(), behind: None, data: dir.0.clone() }).await.unwrap()
 }
 
-async fn node(secret: SecretKey, bind: Option<&str>, host: bool, code: &ServerCode) -> Node {
-    Node::start(Options { secret, host_name: host.then(|| "PC Uji".into()), mdns: false, bind: bind.map(|b| b.parse().unwrap()), server: Some(code.clone()) }).await.unwrap()
+async fn node(secret: SecretKey, bind: Option<&str>, host: bool, code: &ServerCode) -> Node { node_trusting(secret, bind, host, code, None).await }
+
+async fn node_trusting(secret: SecretKey, bind: Option<&str>, host: bool, code: &ServerCode, web: Option<CaTlsConfig>) -> Node {
+    Node::start(Options { secret, host_name: host.then(|| "PC Uji".into()), mdns: false, bind: bind.map(|b| b.parse().unwrap()), server: Some(code.clone()), web }).await.unwrap()
 }
 
 /// Mendaftar di latar belakang dan memantulkan semua datagram.
@@ -133,4 +136,56 @@ async fn id_survives_restart_and_wrong_codes_are_refused() {
     let (a, b) = tokio::join!(a.find(id), b.find(id));
     assert!(a.is_err(), "server dengan kunci lain diterima");
     assert!(format!("{:#}", b.unwrap_err()).contains("BadToken"));
+}
+
+struct Nginx(std::process::Child, PathBuf, PathBuf);
+impl Nginx {
+    /// Memakai `packaging/server/nginx.conf` apa adanya; yang diganti hanya port
+    /// dan sertifikat, yang di server sungguhan diisi certbot.
+    fn start(exe: &std::path::Path, dir: &std::path::Path, port: u16, behind: SocketAddr) -> (Self, CaTlsConfig) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap().self_signed(&key).unwrap();
+        for d in ["logs", "temp"] { std::fs::create_dir_all(dir.join(d)).unwrap(); }
+        std::fs::write(dir.join("cert.pem"), cert.pem()).unwrap();
+        std::fs::write(dir.join("key.pem"), key.serialize_pem()).unwrap();
+        let at = dir.to_str().unwrap().replace('\\', "/");
+        let site = include_str!("../../../packaging/server/nginx.conf")
+            .replace("listen 80;", &format!("listen 127.0.0.1:{port} ssl;\n    ssl_certificate {at}/cert.pem;\n    ssl_certificate_key {at}/key.pem;"))
+            .replace("__DOMAIN__", "localhost").replace("127.0.0.1:3340", &behind.to_string()).replace("/var/www/faldesk", &at);
+        std::fs::write(dir.join("index.html"), "halaman unduh").unwrap();
+        std::fs::write(dir.join("uji.conf"), format!("daemon off;\npid {at}/nginx.pid;\nerror_log {at}/logs/error.log;\nevents {{}}\nhttp {{\naccess_log off;\nclient_body_temp_path {at}/temp/a;\nproxy_temp_path {at}/temp/b;\nfastcgi_temp_path {at}/temp/c;\nuwsgi_temp_path {at}/temp/d;\nscgi_temp_path {at}/temp/e;\n{site}\n}}\n")).unwrap();
+        let child = std::process::Command::new(exe).arg("-p").arg(dir).arg("-c").arg(dir.join("uji.conf")).spawn().unwrap();
+        (Self(child, exe.into(), dir.into()), CaTlsConfig::custom_roots([cert.der().clone()]))
+    }
+}
+impl Drop for Nginx {
+    fn drop(&mut self) {
+        // Lewat nginx sendiri, supaya proses pekerjanya ikut berhenti.
+        let _ = std::process::Command::new(&self.1).arg("-p").arg(&self.2).arg("-c").arg(self.2.join("uji.conf")).args(["-s", "stop"]).status();
+        let _ = self.0.wait();
+    }
+}
+
+/// Susunan di server sungguhan: nginx memegang TCP dengan sertifikat domain,
+/// UDP langsung ke faldesk-server. Butuh nginx: `RF_NGINX=/usr/sbin/nginx`.
+#[tokio::test(flavor = "multi_thread")]
+async fn works_behind_nginx() {
+    let Some(exe) = std::env::var_os("RF_NGINX").map(PathBuf::from) else { return println!("RF_NGINX tidak diisi, dilewati") };
+    let d = Dir::new();
+    std::fs::create_dir_all(&d.0).unwrap();
+    let (port, behind) = (free_port(), SocketAddr::from(([127, 0, 0, 1], free_port())));
+    let s = Server::start(Config { listen: "127.0.0.1".parse().unwrap(), port, public: "localhost".into(), behind: Some(behind), data: d.0.join("data") }).await.unwrap();
+    let (_nginx, ca) = Nginx::start(&exe, &d.0, port, behind);
+    sleep(Duration::from_millis(500)).await;
+    let (id, _task) = host(node_trusting(SecretKey::generate(), Some(HOST_BIND), true, &s.code, Some(ca.clone())).await).await;
+    let v = node_trusting(SecretKey::generate(), Some(VIEWER_BIND), false, &s.code, Some(ca)).await;
+    let c = v.connect(v.find(id).await.unwrap().addr).await.unwrap();
+    let gap = pingpong(&c, Duration::from_secs(3)).await;
+    assert_eq!(path(&c).unwrap().route, Route::Relay);
+    println!("lewat nginx: jeda {gap:?}, bolak-balik {:?}", path(&c).unwrap().rtt);
+    assert!(gap < Duration::from_millis(500), "jeda {gap:?}");
+
+    // Sertifikat yang tidak dikenal CA publik ditolak, jadi relay tidak terpakai.
+    let w = node(SecretKey::generate(), Some(VIEWER_BIND), false, &s.code).await;
+    assert!(timeout(Duration::from_secs(5), w.endpoint.online()).await.is_err(), "sertifikat palsu diterima");
 }

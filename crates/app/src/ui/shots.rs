@@ -1,4 +1,5 @@
-//! Memotret tampilan dengan data contoh: `RF_SHOTS=folder FalDesk`.
+//! Memotret tampilan dengan data contoh: `RF_SHOTS=folder FalDesk`, juga
+//! dengan `--setup` untuk jendela pemasangan.
 //! Hanya ada di build pengembangan.
 use super::{App, Ask, Edit, Face, Visitor, theme};
 use crate::core::{Join, Net, To, View};
@@ -33,6 +34,21 @@ impl Shots {
         if name.starts_with("tamu") || name.starts_with("tutup") { f.guest = Some(Visitor { name: "LAPTOP-RINA".into(), since: Duration::from_secs(754), link: "P2P, 24 ms".into() }); f.view.note = Some("Sesi diakhiri oleh PC tujuan.".into()); }
         if name.starts_with("kosong") { (f.view.id, f.view.net, f.view.lan, f.view.prefs.recent, f.open) = (None, Net::LanOnly, vec![], vec![], false); }
         app.draw(ui, &f);
+        self.snap(ui, name);
+    }
+
+    #[cfg(windows)]
+    pub fn step_setup(&mut self, app: &mut super::setup::Setup, ui: &mut Ui) {
+        use super::setup::Stage;
+        let Some(name) = ["pasang-terang", "pasang-gelap", "perbarui-terang", "memasang-gelap", "gagal-terang"].get(self.at) else { ui.ctx().send_viewport_cmd(ViewportCommand::Close); return };
+        theme::set_look(ui.ctx(), if name.ends_with("gelap") { Look::Dark } else { Look::Light });
+        app.old = name.starts_with("perbarui").then(|| "0.0.9".into());
+        app.stage = if name.starts_with("memasang") { Stage::Working } else if name.starts_with("gagal") { Stage::Failed("Izin tidak diberikan, jadi FalDesk belum dipasang.".into()) } else { Stage::Ask };
+        app.draw(ui);
+        self.snap(ui, name);
+    }
+
+    fn snap(&mut self, ui: &Ui, name: &str) {
         self.wait += 1;
         // Beberapa frame dulu, supaya animasi dan ukuran sudah mantap.
         if self.wait == 30 {
@@ -47,7 +63,7 @@ impl Shots {
 fn sample() -> Face {
     let peer = |name: &str, id| Peer { name: name.into(), id, addr: EndpointAddr::new(SecretKey::from_bytes(&[name.len() as u8; 32]).public()) };
     let recent = |label: &str, target: &str| Recent { label: label.into(), target: target.into() };
-    let prefs = Prefs { name: "KANTOR-DEPAN".into(), recent: vec![recent("SERVER-GUDANG", "702 118 453"), recent("PC-RUMAH", "559 030 217")], ..Default::default() };
+    let prefs = Prefs { name: "KANTOR-DEPAN".into(), portable: true, recent: vec![recent("SERVER-GUDANG", "702 118 453"), recent("PC-RUMAH", "559 030 217")], ..Default::default() };
     let view = View { prefs, server: None, id: Some(316_989_830), net: Net::Online, lan: vec![peer("KASIR-01", Some(418_227_906)), peer("LAPTOP-DESAIN", None)], join: Join::Idle, note: None, broken: None, sessions: 0 };
     Face { can_host: std::env::var_os("RF_MAC").is_none(), view, pin: "482917".into(), open: true, input: true, guest: None }
 }

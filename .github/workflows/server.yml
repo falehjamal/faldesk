@@ -1,0 +1,43 @@
+# Server untuk VPS. Dibuat ulang sendiri setiap kali kodenya berubah di main, lalu
+# ditaruh di rilis "server"; cara memasangnya ada di README.
+name: Server
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - crates/net/**
+      - crates/proto/**
+      - crates/server/**
+      - packaging/server/**
+      - .github/workflows/server.yml
+permissions:
+  contents: write
+concurrency: server
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Siapkan alat
+        run: |
+          rustup update stable --no-self-update
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update -q
+          sudo apt-get install -y -q musl-tools nginx
+      - name: Tes, termasuk lewat nginx
+        env:
+          RF_NGINX: /usr/sbin/nginx
+        run: cargo test -p rf-proto -p rf-server
+      - name: Buat paket
+        run: |
+          cargo build --release -p rf-server --target x86_64-unknown-linux-musl
+          bash packaging/server/pack.sh target/x86_64-unknown-linux-musl/release/faldesk-server
+      - name: Terbitkan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view server >/dev/null 2>&1 || gh release create server --prerelease --latest=false --title "Server FalDesk" --notes "Untuk VPS, bukan untuk pengguna. Cara memasang ada di README."
+          gh release upload server target/faldesk-server.tar.gz --clobber

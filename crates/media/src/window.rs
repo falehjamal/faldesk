@@ -14,7 +14,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -99,13 +99,32 @@ pub fn run() {
     while unsafe { GetMessageW(&mut m, None, 0, 0) }.0 > 0 { unsafe { DispatchMessageW(&m) }; }
 }
 
+/// Penanda bahwa aplikasi sedang terbuka.
+fn only(title: &str) -> HSTRING { format!("Local\\{title}-tunggal").into() }
+
+/// Kelas jendela `winit`; tanpa ini jendela Explorer berjudul sama ikut cocok.
+fn find(title: &str) -> windows::core::Result<HWND> { unsafe { FindWindowW(w!("Window Class"), &HSTRING::from(title)) } }
+
+/// Meminta jendela lain dengan judul itu ditutup. `false` bila ia tetap terbuka,
+/// misalnya karena pengguna memilih mempertahankan sesinya.
+pub fn close_other(title: &str) -> bool {
+    unsafe {
+        if let Ok(w) = find(title) { let _ = PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+        for _ in 0..50 {
+            match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &only(title)) { Ok(m) => { let _ = CloseHandle(m); } Err(_) => return true }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    false
+}
+
 /// `false` bila aplikasi sudah terbuka; jendelanya dimunculkan ke depan.
 pub fn first_instance(title: &str) -> bool {
     unsafe {
         // Sengaja tidak ditutup: penanda ini hidup selama prosesnya.
-        let made = CreateMutexW(None, false, &HSTRING::from(format!("Local\\{title}-tunggal")));
+        let made = CreateMutexW(None, false, &only(title));
         if made.is_err() || GetLastError() != ERROR_ALREADY_EXISTS { return true; }
-        if let Ok(w) = FindWindowW(None, &HSTRING::from(title)) {
+        if let Ok(w) = find(title) {
             if IsIconic(w).as_bool() { let _ = ShowWindow(w, SW_RESTORE); }
             let _ = SetForegroundWindow(w);
         }
@@ -114,6 +133,9 @@ pub fn first_instance(title: &str) -> bool {
 }
 
 pub fn alert(title: &str, text: &str) { unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_OK | MB_ICONERROR); } }
+
+/// `true` bila dijawab OK.
+pub fn confirm(title: &str, text: &str) -> bool { unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_OKCANCEL | MB_ICONQUESTION) == IDOK } }
 
 // ---------------------------------------------------------------- bingkai
 

@@ -90,7 +90,7 @@ async fn run_host(mut args: Args) -> Result<()> {
     let server = pick_server(&mut args)?;
     args.done()?;
     let (mut id, server_set) = (IdFile::open(server.as_ref())?, server.is_some());
-    let node = Node::start(Options { secret: identity("host")?, host_name: Some(name.clone()), mdns: true, bind: None, server }).await?;
+    let node = Node::start(Options { secret: identity("host")?, host_name: Some(name.clone()), mdns: true, bind: None, server, web: None }).await?;
     node.announce(&name, id.id)?;
     println!("\n  Nama : {name}");
     if let Some(i) = id.id { println!("  ID   : {}", id::show(i)); }
@@ -113,7 +113,7 @@ async fn run_host(mut args: Args) -> Result<()> {
 }
 
 async fn viewer_node(server: Option<ServerCode>) -> Result<Node> {
-    Node::start(Options { secret: identity("viewer")?, host_name: None, mdns: true, bind: None, server }).await
+    Node::start(Options { secret: identity("viewer")?, host_name: None, mdns: true, bind: None, server, web: None }).await
 }
 
 fn run_view(rt: &tokio::runtime::Runtime, mut args: Args) -> Result<()> {

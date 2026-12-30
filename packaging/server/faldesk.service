@@ -1,0 +1,27 @@
+[Unit]
+Description=Server FalDesk (relay dan pencarian ID)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/faldesk-server --public __DOMAIN__ --behind 127.0.0.1:3340 --data /var/lib/faldesk
+User=faldesk
+StateDirectory=faldesk
+StateDirectoryMode=0700
+Restart=always
+RestartSec=2
+# Sinyal yang sama dengan Ctrl+C, supaya aplikasi diberi tahu dan cepat menyambung lagi.
+KillSignal=SIGINT
+TimeoutStopSec=10
+LimitNOFILE=65536
+# Hanya boleh membuka port di bawah 1024, tidak lebih.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

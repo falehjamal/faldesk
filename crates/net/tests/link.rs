@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 async fn node(host: bool, mdns: bool) -> Node {
     let bind = (!mdns).then(|| if host { HOST_BIND } else { VIEWER_BIND }.parse().unwrap());
-    Node::start(Options { secret: SecretKey::generate(), host_name: host.then(|| "PC Uji".into()), mdns, bind, server: None }).await.unwrap()
+    Node::start(Options { secret: SecretKey::generate(), host_name: host.then(|| "PC Uji".into()), mdns, bind, server: None, web: None }).await.unwrap()
 }
 
 /// Pesan dan datagram harus lewat proxy, bukan jalur langsung diam-diam.

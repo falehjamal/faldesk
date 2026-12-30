@@ -28,6 +28,7 @@ pub use iroh::endpoint::ConnectionError;
 pub use iroh::{Endpoint, EndpointId, SecretKey};
 pub use iroh::endpoint::{Connection, RecvStream, SendStream};
 pub use iroh::EndpointAddr;
+pub use iroh::tls::CaTlsConfig;
 
 /// Longgar, karena antrean yang sesungguhnya dijaga pendek oleh `Pacer`.
 const SEND_BUFFER: usize = 4 * 1024 * 1024;
@@ -43,6 +44,8 @@ pub struct Options {
     pub bind: Option<SocketAddr>,
     /// `None` berarti murni LAN.
     pub server: Option<ServerCode>,
+    /// Hanya untuk pengujian: CA buatan sendiri di depan server.
+    pub web: Option<CaTlsConfig>,
 }
 
 pub struct Node {
@@ -90,7 +93,7 @@ impl Node {
             .secret_key(o.secret)
             .transport_config(transport.build());
         b = match &o.server {
-            Some(s) => b.relay_mode(RelayMode::Custom(s.relay_map()?)).ca_tls_config(s.tls()),
+            Some(s) => b.relay_mode(RelayMode::Custom(s.relay_map()?)).ca_tls_config(o.web.map_or_else(|| s.tls(), |w| s.tls_trusting(w))),
             None => b.relay_mode(RelayMode::Disabled),
         };
         if let Some(name) = &o.host_name {

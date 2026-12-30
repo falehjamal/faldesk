@@ -23,7 +23,7 @@ pub async fn run(plan: Plan) -> Result<()> {
     let active = Duration::from_secs(plan.secs * 2 / 3);
     let node = async |host: bool| {
         let bind = Some(if host { HOST_BIND } else { VIEWER_BIND }.parse()?);
-        Node::start(Options { secret: SecretKey::generate(), host_name: host.then(|| "bench".into()), mdns: false, bind, server: None }).await
+        Node::start(Options { secret: SecretKey::generate(), host_name: host.then(|| "bench".into()), mdns: false, bind, server: None, web: None }).await
     };
     let (h, v) = (node(true).await?, node(false).await?);
     let link = Link::start(*h.endpoint.bound_sockets().first().context("host tanpa port")?, plan.spec)?;

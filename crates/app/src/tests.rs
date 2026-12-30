@@ -21,7 +21,7 @@ fn host_with(input: bool) -> Arc<Control> { Control::new("123456".into(), input,
 async fn rig(source: Source, control: Arc<Control>, viewer_pin: &str, server: Option<ServerCode>) -> Rig {
     let node = async |host: bool| {
         let bind = Some(if host { HOST_BIND } else { VIEWER_BIND }.parse().unwrap());
-        Node::start(Options { secret: SecretKey::generate(), host_name: host.then(|| "uji".into()), mdns: false, bind, server: server.clone() }).await.unwrap()
+        Node::start(Options { secret: SecretKey::generate(), host_name: host.then(|| "uji".into()), mdns: false, bind, server: server.clone(), web: None }).await.unwrap()
     };
     let (h, v) = (node(true).await, node(false).await);
     let link = Link::start(h.endpoint.bound_sockets()[0], Spec::default()).unwrap();
@@ -100,7 +100,7 @@ async fn core_explains_what_went_wrong() {
     let dir = std::env::temp_dir().join(format!("rf-inti-{}", SecretKey::generate().public().fmt_short()));
     unsafe { std::env::set_var("FALDESK_DATA", &dir) };
     let name = format!("UJI-{}", SecretKey::generate().public().fmt_short());
-    let h = Node::start(Options { secret: SecretKey::generate(), host_name: Some(name.clone()), mdns: true, bind: None, server: None }).await.unwrap();
+    let h = Node::start(Options { secret: SecretKey::generate(), host_name: Some(name.clone()), mdns: true, bind: None, server: None, web: None }).await.unwrap();
     tokio::spawn(async move { let _ = host::serve(&h, Source::Synthetic(Duration::ZERO), host_with(true)).await; });
     tokio::task::spawn_blocking(move || {
         let core = Core::start(Source::Synthetic(Duration::ZERO), || {}).unwrap();
@@ -128,7 +128,7 @@ async fn core_opens_a_session_and_reports_how_it_ended() {
     let dir = std::env::temp_dir().join(format!("rf-inti-{}", SecretKey::generate().public().fmt_short()));
     unsafe { std::env::set_var("FALDESK_DATA", &dir) };
     let (name, control) = (format!("UJI-{}", SecretKey::generate().public().fmt_short()), host_with(true));
-    let h = Node::start(Options { secret: SecretKey::generate(), host_name: Some(name.clone()), mdns: true, bind: None, server: None }).await.unwrap();
+    let h = Node::start(Options { secret: SecretKey::generate(), host_name: Some(name.clone()), mdns: true, bind: None, server: None, web: None }).await.unwrap();
     let c = control.clone();
     tokio::spawn(async move { let _ = host::serve(&h, Source::Synthetic(Duration::ZERO), c).await; });
     tokio::task::spawn_blocking(move || {
@@ -158,7 +158,7 @@ impl Drop for ReleaseF24 {
 async fn video_moves_to_the_relay_when_lan_dies() {
     let dir = std::env::temp_dir().join(format!("rf-uji-{}", SecretKey::generate().public().fmt_short()));
     let port = free_port();
-    let server = rf_server::Server::start(rf_server::Config { listen: [127, 0, 0, 1].into(), port, public: "127.0.0.1".into(), data: dir.clone() }).await.unwrap();
+    let server = rf_server::Server::start(rf_server::Config { listen: [127, 0, 0, 1].into(), port, public: "127.0.0.1".into(), behind: None, data: dir.clone() }).await.unwrap();
     let r = rig(Source::Synthetic(Duration::from_secs(60)), host_with(true), "123456", Some(server.code.clone())).await;
     let route = |r: &Rig| r.status.try_iter().filter_map(|s| match s { Status::Live { route, .. } => Some(route), Status::Lost(e) => panic!("sesi terputus: {e}"), _ => None }).last();
     let frames = |r: &Rig| r.frames.try_iter().filter(|s| matches!(s, Show::Frame(_))).count();

@@ -1,13 +1,15 @@
 //! Jendela utama: kiri PC ini, kanan PC yang mau dikendalikan.
 mod icons;
 mod parts;
+#[cfg(windows)]
+pub mod setup;
 #[cfg(debug_assertions)]
 mod shots;
 mod theme;
 
 use crate::control::Source;
 use crate::core::{CAN_HOST, Core, Join, Net, To, View};
-use crate::store::{Look, Prefs};
+use crate::store::{self, Look, Prefs};
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align, CentralPanel, Color32, Frame, Id, Key, Layout, Margin, Modal, Panel, ScrollArea, Ui, vec2};
 use parts::{Kind, button, dim, dot, field, hairline, icon_button, pc_row, pin_field, say, segmented, toggle};
@@ -24,14 +26,23 @@ pub fn run() -> Result<()> {
     // Memotret contoh boleh berdampingan dengan aplikasi yang sedang dipakai.
     let demo = cfg!(debug_assertions) && std::env::var_os("RF_SHOTS").is_some();
     if !demo && !rf_media::window::first_instance("FalDesk") { return Ok(()); }
-    // Ikon kosong berarti memakai ikon dari paket .app, yang bentuknya khas Mac.
-    let icon = if cfg!(target_os = "macos") { egui::IconData::default() } else { egui::IconData { rgba: ICON.to_vec(), width: 128, height: 128 } };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("FalDesk").with_inner_size([880.0, 580.0]).with_min_inner_size([760.0, 540.0]).with_icon(icon),
+        viewport: egui::ViewportBuilder::default().with_title("FalDesk").with_inner_size([880.0, 580.0]).with_min_inner_size([760.0, 540.0]).with_icon(window_icon()),
         centered: true,
         ..Default::default()
     };
     eframe::run_native("FalDesk", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx))))).map_err(|e| anyhow!("{e}"))
+}
+
+/// Ikon kosong berarti memakai ikon dari paket .app, yang bentuknya khas Mac.
+fn window_icon() -> egui::IconData {
+    if cfg!(target_os = "macos") { egui::IconData::default() } else { egui::IconData { rgba: ICON.to_vec(), width: 128, height: 128 } }
+}
+
+/// Mipmap, karena logonya digambar jauh lebih kecil dari gambarnya.
+fn logo(ctx: &egui::Context) -> egui::TextureHandle {
+    let smooth = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+    ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied([128, 128], ICON), smooth)
 }
 
 const HERE: &str = if cfg!(target_os = "macos") { "Mac ini" } else { "PC ini" };
@@ -79,9 +90,6 @@ struct App {
 impl App {
     fn new(ctx: &egui::Context) -> Self {
         theme::install(ctx);
-        // Mipmap, karena logonya digambar jauh lebih kecil dari gambarnya.
-        let smooth = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
-        let logo = ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied([128, 128], ICON), smooth);
         #[cfg(debug_assertions)]
         let shots = shots::Shots::from_env();
         #[cfg(debug_assertions)]
@@ -91,7 +99,7 @@ impl App {
         let c = ctx.clone();
         let core = if skip { Err("contoh".into()) } else { Core::start(Source::Screen(0), move || c.request_repaint()).map_err(|e| format!("{e:#}")) };
         if let Ok(core) = &core { theme::set_look(ctx, core.view().prefs.look); }
-        Self { core, typed: String::new(), ask: None, edit: None, copied: None, logo, leaving: false, #[cfg(debug_assertions)] shots }
+        Self { core, typed: String::new(), ask: None, edit: None, copied: None, logo: logo(ctx), leaving: false, #[cfg(debug_assertions)] shots }
     }
 
     fn tell(&self, f: impl FnOnce(&Core)) { if let Ok(c) = &self.core { f(c); } }
@@ -315,16 +323,28 @@ impl App {
             ui.add_space(6.0);
             field(ui, &mut e.name, "Nama yang dilihat PC lain", ui.available_width());
             ui.add_space(18.0);
-            say(ui, "Kode server", semi(13.5), i.text);
-            ui.add_space(6.0);
-            field(ui, &mut e.code, "Kosong = hanya jaringan lokal", ui.available_width());
-            ui.add_space(6.0);
-            dim(ui, "Untuk tersambung lewat internet. Didapat dari server FalDesk.");
-            ui.add_space(18.0);
+            // Versi yang dibagikan sudah membawa servernya sendiri.
+            if store::built_in().is_none() || f.view.server != store::built_in() {
+                say(ui, "Kode server", semi(13.5), i.text);
+                ui.add_space(6.0);
+                field(ui, &mut e.code, "Kosong = hanya jaringan lokal", ui.available_width());
+                ui.add_space(6.0);
+                dim(ui, "Untuk tersambung lewat internet. Didapat dari server FalDesk.");
+                ui.add_space(18.0);
+            }
             say(ui, "Tampilan", semi(13.5), i.text);
             ui.add_space(6.0);
             const LOOKS: [Look; 3] = [Look::System, Look::Light, Look::Dark];
             look = segmented(ui, &["Ikuti sistem", "Terang", "Gelap"], LOOKS.iter().position(|l| *l == f.view.prefs.look).unwrap_or(0)).map(|n| LOOKS[n]);
+            #[cfg(windows)]
+            if f.view.prefs.portable {
+                ui.add_space(18.0);
+                say(ui, "Pemasangan", semi(13.5), i.text);
+                ui.add_space(6.0);
+                if button(ui, "Pasang di PC ini", None, Kind::Quiet, vec2(ui.available_width(), 42.0), true).clicked() {
+                    if let Err(x) = crate::install::again(Some("--setup")) { e.error = Some(format!("{x:#}")); }
+                }
+            }
             ui.add_space(14.0);
             if let Some(m) = &e.error { say(ui, m, regular(13.0), i.bad); ui.add_space(10.0); }
             ui.add_space(8.0);

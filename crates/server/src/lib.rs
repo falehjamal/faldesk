@@ -23,6 +23,9 @@ pub struct Config {
     pub port: u16,
     /// IP atau domain yang dihubungi aplikasi.
     pub public: String,
+    /// Diisi bila nginx yang memegang TCP di `port`: relay dibuka tanpa TLS di
+    /// alamat ini, dan nginx meneruskannya. UDP tetap dibuka langsung.
+    pub behind: Option<SocketAddr>,
     pub data: PathBuf,
 }
 
@@ -41,23 +44,29 @@ impl Server {
         let code = ServerCode { host: c.public, port: c.port, id: key.public(), token };
         let at = |port| SocketAddr::new(c.listen, port);
 
-        let mut cfg = RelayConfig::new((Ipv4Addr::LOCALHOST, 0));
-        cfg.tls = Some(TlsConfig::new(at(c.port), CertConfig::Manual { server_config: tls(&key)? }));
+        let mut cfg = RelayConfig::new(c.behind.unwrap_or((Ipv4Addr::LOCALHOST, 0).into()));
+        if c.behind.is_none() { cfg.tls = Some(TlsConfig::new(at(c.port), CertConfig::Manual { server_config: tls(&key)? })); }
         cfg.access = Arc::new(Token(code.token.clone()));
         let mut limit = ClientRateLimit::new(NonZeroU32::new(RELAY_BYTES_PER_SEC).context("batas nol")?);
         limit.max_burst_bytes = NonZeroU32::new(RELAY_BYTES_PER_SEC / 4);
         cfg.limits.client_rx = Some(limit);
         let mut all = relay::ServerConfig::default();
         all.relay = Some(cfg);
-        all.quic = Some(QuicConfig::new(at(c.port)));
+        let mut quic = QuicConfig::new(at(c.port));
+        quic.server_config = Some(tls(&key)?);
+        all.quic = Some(quic);
         let relay = relay::Server::spawn(all).await.with_context(|| format!("membuka port {}", c.port))?;
 
         // Server ikut terhubung ke relay-nya sendiri, supaya pencarian ID tetap
         // bisa dari jaringan yang memblokir UDP.
         let near = if c.listen.is_unspecified() { IpAddr::V4(Ipv4Addr::LOCALHOST) } else { c.listen };
         let own = ServerCode { host: near.to_string(), ..code.clone() };
+        let own_relay = match c.behind {
+            Some(a) => iroh::RelayConfig::new(format!("http://{a}").parse()?, None).with_auth_token(code.token.clone()).into(),
+            None => own.relay_map()?,
+        };
         let endpoint = Endpoint::builder(presets::Minimal).secret_key(key).alpns(vec![ID_ALPN.to_vec()])
-            .relay_mode(RelayMode::Custom(own.relay_map()?)).ca_tls_config(own.tls())
+            .relay_mode(RelayMode::Custom(own_relay)).ca_tls_config(own.tls())
             .clear_ip_transports().bind_addr(at(code.id_port()))?
             .bind().await.with_context(|| format!("membuka port {}", code.id_port()))?;
         let book = Arc::new(Book::open(c.data.join("ids.txt"), code.token.clone())?);

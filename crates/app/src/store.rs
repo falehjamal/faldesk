@@ -28,16 +28,19 @@ pub fn identity(role: &str) -> Result<SecretKey> {
     Ok(key)
 }
 
-/// Yang disimpan, atau yang ditanam saat build (`FALDESK_SERVER`) supaya
-/// pelanggan tidak perlu mengatur apa pun.
+/// Yang ditanam saat build (`FALDESK_SERVER`), supaya pelanggan tidak perlu
+/// mengatur apa pun.
+pub fn built_in() -> Option<ServerCode> { option_env!("FALDESK_SERVER").and_then(|t| t.parse().ok()) }
+
+/// Yang disimpan pengguna, atau yang ditanam.
 pub fn server_code() -> Result<Option<ServerCode>> {
-    let saved = std::fs::read_to_string(data_dir()?.join("server.txt")).ok();
-    saved.or(option_env!("FALDESK_SERVER").map(Into::into)).map(|t| t.parse()).transpose()
+    match std::fs::read_to_string(data_dir()?.join("server.txt")) { Ok(t) => t.parse().map(Some), Err(_) => Ok(built_in()) }
 }
 
+/// Kode bawaan tidak ikut disimpan, supaya versi berikutnya bisa menggantinya.
 pub fn save_server_code(code: Option<&ServerCode>) -> Result<()> {
     let file = data_dir()?.join("server.txt");
-    match code {
+    match code.filter(|c| built_in().as_ref() != Some(c)) {
         Some(c) => std::fs::write(file, c.to_string())?,
         None => if file.exists() { std::fs::remove_file(file)? },
     }
@@ -80,9 +83,9 @@ pub struct Recent { pub label: String, pub target: String }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Prefs { pub name: String, pub look: Look, pub view_only: bool, pub recent: Vec<Recent> }
+pub struct Prefs { pub name: String, pub look: Look, pub view_only: bool, /** Dipakai tanpa dipasang. */ pub portable: bool, pub recent: Vec<Recent> }
 
-impl Default for Prefs { fn default() -> Self { Self { name: pc_name(), look: Look::System, view_only: false, recent: vec![] } } }
+impl Default for Prefs { fn default() -> Self { Self { name: pc_name(), look: Look::System, view_only: false, portable: false, recent: vec![] } } }
 
 impl Prefs {
     /// Berkas yang hilang atau rusak kembali ke bawaan; isinya hanya selera.

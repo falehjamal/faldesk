@@ -7,6 +7,8 @@ pub mod core;
 #[cfg(windows)]
 pub mod host;
 #[cfg(windows)]
+pub mod install;
+#[cfg(windows)]
 mod paint;
 pub mod session;
 pub mod store;
