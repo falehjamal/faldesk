@@ -260,6 +260,7 @@ fn what_is_copied_here_can_be_pasted_there() {
 #[tokio::test(flavor = "multi_thread")]
 async fn core_explains_what_went_wrong() {
     use crate::core::{Core, Join, Net, To};
+    let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_ansi(false).try_init();
     let dir = std::env::temp_dir().join(format!("rf-inti-{}", SecretKey::generate().public().fmt_short()));
     unsafe { std::env::set_var("FALDESK_DATA", &dir) };
     let name = format!("UJI-{}", SecretKey::generate().public().fmt_short());
