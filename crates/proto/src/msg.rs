@@ -28,8 +28,9 @@ pub enum ToViewer {
     Rejected { reason: String },
     Resized { width: u32, height: u32 },
     /// Apakah host menerima input. Dikirim di awal dan tiap kali diubah.
-    /// `text`: host mengenal `Input::Text`; versi lama tidak mengirimnya.
-    Access { input: bool, text: bool },
+    /// `text`: host mengenal `Input::Text`; `files`: host mengenal transfer file
+    /// (`files::Errand`). Versi lama tidak mengirimnya.
+    Access { input: bool, text: bool, files: bool },
     /// Frame terakhir yang dikirim. Tanpa ini, frame terakhir yang hilang
     /// total sebelum layar diam tidak akan pernah ketahuan.
     Head { frame: u32 },
@@ -100,10 +101,12 @@ mod tests {
         // `ToViewer` seperti di versi 0.1.0.
         #[derive(Debug, PartialEq, Serialize, Deserialize)]
         enum Old { PairReply { spake: Vec<u8>, mac: Vec<u8> }, Accepted { width: u32, height: u32 }, Rejected { reason: String }, Resized { width: u32, height: u32 }, Access { input: bool }, Head { frame: u32 } }
-        let new = encode(&ToViewer::Access { input: true, text: true }).unwrap();
+        let new = encode(&ToViewer::Access { input: true, text: true, files: true }).unwrap();
         assert_eq!(decode::<Old>(&new[4..]).unwrap(), Old::Access { input: true });
         let old = encode(&Old::Access { input: true }).unwrap();
-        assert_eq!(decode::<ToViewer>(&old[4..]).unwrap(), ToViewer::Access { input: true, text: false });
+        assert_eq!(decode::<ToViewer>(&old[4..]).unwrap(), ToViewer::Access { input: true, text: false, files: false });
+        // Seperti di versi 0.3.0: `files` belum ada, dan byte sesudahnya tidak ada.
+        assert_eq!(decode::<ToViewer>(&[4, 1, 1]).unwrap(), ToViewer::Access { input: true, text: true, files: false });
         let old = encode(&Old::Accepted { width: 1920, height: 1080 }).unwrap();
         assert_eq!(decode::<ToViewer>(&old[4..]).unwrap(), ToViewer::Accepted { width: 1920, height: 1080, saved: false });
         // Pesan pairing dari viewer lama tidak boleh dibaca sebagai minta disimpan.

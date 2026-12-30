@@ -27,6 +27,8 @@ pub struct Control {
     guest: Mutex<Option<Guest>>,
     request: Mutex<Option<Waiting>>,
     trust: Mutex<Trust>,
+    #[cfg(windows)]
+    pub files: crate::files::Office,
     #[cfg_attr(not(windows), allow(dead_code))]
     changed: Box<dyn Fn() + Send + Sync>,
 }
@@ -54,7 +56,7 @@ impl Control {
     pub fn new(pin: String, input: bool, trust: Trust, changed: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
             pin: Mutex::new(pin), input: input.into(), open: true.into(), askable: false.into(),
-            guest: Mutex::new(None), request: Mutex::new(None), trust: Mutex::new(trust), changed: Box::new(changed),
+            guest: Mutex::new(None), request: Mutex::new(None), trust: Mutex::new(trust), #[cfg(windows)] files: Default::default(), changed: Box::new(changed),
         })
     }
 

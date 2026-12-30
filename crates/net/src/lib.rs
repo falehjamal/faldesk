@@ -8,6 +8,7 @@ pub mod pair;
 mod rendezvous;
 mod server_code;
 
+pub use cc::Budget;
 pub use rendezvous::Missing;
 pub use server_code::ServerCode;
 
@@ -20,7 +21,6 @@ use rf_proto::msg;
 use serde::{Serialize, de::DeserializeOwned};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::AtomicU32;
 use std::time::Duration;
 
 pub use iroh::endpoint::ConnectionError;
@@ -51,8 +51,8 @@ pub struct Options {
 
 pub struct Node {
     pub endpoint: Endpoint,
-    /// Bitrate target saat ini, dibaca pengatur kemacetan QUIC.
-    pub target_bps: Arc<AtomicU32>,
+    /// Dibaca pengatur kemacetan QUIC.
+    pub budget: Arc<Budget>,
     lan: Option<Lan>,
     server: Option<ServerCode>,
     /// Alamat server yang terakhir ditemukan, untuk saat DNS sedang bermasalah.
@@ -78,13 +78,13 @@ fn label(name: &str, id: Option<u32>) -> Result<UserData> {
 
 impl Node {
     pub async fn start(o: Options) -> Result<Self> {
-        let target_bps = Arc::new(AtomicU32::new(2_000_000));
+        let budget = Arc::new(Budget { video: 2_000_000.into(), ..Default::default() });
         // Jalur langsung yang diam segera ditinggalkan supaya sesi pindah ke relay;
         // koneksinya sendiri harus bertahan lebih lama dari itu. Tanpa relay
         // tidak ada tempat pindah, jadi keduanya sama.
         let (path_idle, conn_idle) = if o.server.is_some() { (2, 12) } else { (8, 8) };
         let transport = QuicTransportConfig::builder()
-            .congestion_controller_factory(Arc::new(cc::MediaCcFactory(target_bps.clone())))
+            .congestion_controller_factory(Arc::new(cc::MediaCcFactory(budget.clone())))
             .datagram_send_buffer_size(SEND_BUFFER)
             .datagram_receive_buffer_size(Some(SEND_BUFFER))
             .keep_alive_interval(Duration::from_secs(1))
@@ -109,7 +109,7 @@ impl Node {
             endpoint.address_lookup()?.add(l.clone());
             Some(l)
         } else { None };
-        Ok(Self { endpoint, target_bps, lan, server: o.server, server_ips: Mutex::default() })
+        Ok(Self { endpoint, budget, lan, server: o.server, server_ips: Mutex::default() })
     }
 
     /// Memperbarui label di LAN setelah ID diketahui.
@@ -151,7 +151,11 @@ impl std::fmt::Display for Route {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Path { pub rtt: Duration, pub remote: String, pub route: Route }
+pub struct Path { pub rtt: Duration, pub remote: TransportAddr, pub route: Route }
+
+/// Menghentikan tugas latar begitu pemiliknya selesai.
+pub struct AbortOnDrop(pub tokio::task::JoinHandle<()>);
+impl Drop for AbortOnDrop { fn drop(&mut self) { self.0.abort(); } }
 
 /// Untuk mengambil berkas dari situs biasa, dengan daftar CA bawaan sendiri di
 /// semua sistem.
@@ -168,7 +172,7 @@ pub fn path(conn: &Connection) -> Option<Path> {
             TransportAddr::Ip(_) => Route::Direct,
             _ => Route::Relay,
         };
-        Path { rtt: p.rtt(), remote: format!("{:?}", p.remote_addr()), route }
+        Path { rtt: p.rtt(), remote: p.remote_addr().clone(), route }
     })
 }
 

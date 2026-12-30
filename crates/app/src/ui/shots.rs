@@ -44,7 +44,7 @@ impl Shots {
         }
         if name.starts_with("daftar-login") { f.view.prefs.recent[0].key = Some(f.known[0].key); f.view.prefs.recent[1].key = Some(f.view.lan[0].addr.id); f.view.prefs.recent.swap(0, 1); }
         if name.starts_with("pin-salah") { if let Some(Ask { wrong, .. }) = &mut app.ask { *wrong = Some("PIN salah. Lihat lagi PIN di PC tujuan.".into()); } }
-        if name.starts_with("tamu") || name.starts_with("tutup") { f.guest = Some(Visitor { name: "LAPTOP-RINA".into(), at: Instant::now() - Duration::from_secs(754), link: "P2P, 24 ms".into(), saved: true }); f.view.note = Some("Sesi diakhiri oleh PC tujuan.".into()); }
+        if name.starts_with("tamu") || name.starts_with("tutup") { f.guest = Some(Visitor { name: "LAPTOP-RINA".into(), at: Instant::now() - Duration::from_secs(754), link: "P2P, 24 ms".into(), saved: true, files: "Menerima laporan-akhir-tahun.pdf, 43%".into() }); f.view.note = Some("Sesi diakhiri oleh PC tujuan.".into()); }
         if name.starts_with("kosong") { (f.view.id, f.view.net, f.view.lan, f.view.prefs.recent, f.open) = (None, Net::LanOnly, vec![], vec![], false); }
         let step = match *name { "baru-terang" | "nanti-terang" => Some(Step::Offered), "mengunduh-gelap" => Some(Step::Getting(62)), "gagal-baru-terang" => Some(Step::Failed("Unduhan gagal. Periksa koneksi internet, lalu coba lagi.".into())), _ => None };
         f.view.update = step.map(|step| Update { version: "0.3.0".into(), step, later: *name == "nanti-terang" });

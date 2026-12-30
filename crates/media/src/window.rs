@@ -4,10 +4,11 @@
 //! Prosedur jendela bisa dipanggil ulang di tengah panggilannya sendiri
 //! (misalnya `SetWindowPos` memicu `WM_SIZE`), jadi semua status memakai `Cell`.
 use crate::bar::to_host;
-pub use crate::bar::{Bar, Tone, VideoSize};
+pub use crate::bar::{Act, Bar, Click, Moving, Tone, VideoSize, Wish};
 use anyhow::Result;
 use rf_proto::msg::{Button, Input};
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use windows::Win32::Foundation::*;
@@ -17,6 +18,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -28,17 +30,19 @@ const REFRESH: u32 = WM_APP + 1;
 /// Dikirim jendela video saat layar penuh; `lparam` posisi y kursor.
 const EDGE: u32 = WM_APP + 2;
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
+/// Sesinya sudah berakhir, jadi jendela ditutup tanpa bertanya.
+const ENDED: u32 = WM_APP + 3;
 const HIDE_TIMER: usize = 1;
 
 impl Window {
     pub fn refresh(&self) { self.post(REFRESH); }
-    pub fn close(&self) { self.post(WM_CLOSE); }
+    pub fn close(&self) { self.post(ENDED); }
     fn post(&self, m: u32) { unsafe { let _ = PostMessageW(Some(HWND(self.frame as *mut _)), m, WPARAM(0), LPARAM(0)); } }
 }
 
 /// Membuat jendela seukuran video bila muat; harus di thread yang kemudian
 /// memanggil [`run`].
-pub fn create(title: &str, size: (u32, u32), bar: Bar, video: VideoSize, send: impl Fn(Input) + 'static) -> Result<Window> {
+pub fn create(title: &str, size: (u32, u32), bar: Bar, video: VideoSize, send: impl Fn(Input) + 'static, click: impl Fn(Click) + Send + Sync + 'static) -> Result<Window> {
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let arrow = LoadCursorW(None, IDC_ARROW)?;
@@ -61,7 +65,7 @@ pub fn create(title: &str, size: (u32, u32), bar: Bar, video: VideoSize, send: i
         let dpi = GetDpiForWindow(frame);
         let f = Frame {
             bar, video: child, full, saved: Cell::new(None), shown: Cell::new(true), hover: Cell::new(None), pressed: Cell::new(None),
-            hits: Cell::new([RECT::default(); 2]), dpi: Cell::new(dpi), fonts: Cell::new(Fonts::new(dpi)),
+            hits: Cell::new([RECT::default(); 4]), click: Arc::new(click), busy: Cell::new(false), dpi: Cell::new(dpi), fonts: Cell::new(Fonts::new(dpi)),
         };
         SetWindowLongPtrW(frame, GWLP_USERDATA, Box::into_raw(Box::new(f)) as isize);
         let (dark, color) = (1i32, BACK.0);
@@ -157,7 +161,8 @@ pub(crate) const END: COLORREF = rgb(196, 49, 46);
 pub(crate) fn px(v: i32, dpi: u32) -> i32 { v * dpi as i32 / 96 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Hit { Full, End }
+enum Hit { Full, End, File, Act }
+const HITS: [Hit; 4] = [Hit::Full, Hit::End, Hit::File, Hit::Act];
 
 #[derive(Clone, Copy)]
 pub(crate) struct Fonts { pub text: HFONT, pub bold: HFONT, pub big: HFONT, pub icon: HFONT }
@@ -184,7 +189,10 @@ struct Frame {
     shown: Cell<bool>,
     hover: Cell<Option<Hit>>,
     pressed: Cell<Option<Hit>>,
-    hits: Cell<[RECT; 2]>,
+    hits: Cell<[RECT; 4]>,
+    click: Arc<dyn Fn(Click) + Send + Sync>,
+    /// Transfer file sedang berjalan.
+    busy: Cell<bool>,
     dpi: Cell<u32>,
     fonts: Cell<Fonts>,
 }
@@ -213,9 +221,41 @@ impl Frame {
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<Hit> {
-        let [full, end] = self.hits.get();
-        let inside = |r: &RECT| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y);
-        if inside(&full) { Some(Hit::Full) } else if inside(&end) { Some(Hit::End) } else { None }
+        let at = self.hits.get();
+        HITS.into_iter().find(|h| { let r = at[*h as usize]; (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y) })
+    }
+
+    /// Bilah yang tersembunyi di layar penuh dimunculkan sebentar, supaya kabarnya terlihat.
+    unsafe fn peek(&self, hwnd: HWND, ms: u32) {
+        if !self.is_full() { return; }
+        unsafe {
+            if !self.shown.replace(true) { self.layout(hwnd); }
+            SetTimer(Some(hwnd), HIDE_TIMER, ms, None);
+        }
+    }
+
+    unsafe fn file_menu(&self, hwnd: HWND) {
+        let r = self.hits.get()[Hit::File as usize];
+        unsafe {
+            let Ok(m) = CreatePopupMenu() else { return };
+            let add = |id, s: PCWSTR| { let _ = AppendMenuW(m, MF_STRING, id, s); };
+            add(1, w!("Kirim file..."));
+            add(2, w!("Kirim folder..."));
+            let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+            add(3, w!("Ambil file dari PC itu..."));
+            add(4, w!("Ambil folder dari PC itu..."));
+            let mut p = POINT { x: r.left, y: r.bottom };
+            let _ = ClientToScreen(hwnd, &mut p);
+            let picked = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, None, hwnd, None).0;
+            let _ = DestroyMenu(m);
+            let click = self.click.clone();
+            match picked {
+                1 | 2 => crate::pick::choose_then(hwnd.0 as isize, picked == 2, "Kirim ke PC tujuan", move |p| click(Click::Wish(Wish::Send(p)))),
+                3 | 4 => click(Click::Wish(Wish::Fetch { folder: picked == 4 })),
+                _ => {}
+            }
+            let _ = SetFocus(Some(self.video));
+        }
     }
 
     unsafe fn toggle_full(&self, hwnd: HWND) {
@@ -263,26 +303,27 @@ impl Frame {
             fill(dc, RECT { left: 0, top: 0, right: w, bottom: h }, BACK);
 
             // Kanan: tombol. Di jendela sempit cukup ikonnya.
+            let i = self.bar.0.lock().unwrap();
             let wide = w >= p(620);
             let labels = [
                 (Hit::End, "\u{E711}", "Putuskan"),
                 (Hit::Full, if self.is_full() { "\u{E73F}" } else { "\u{E740}" }, if self.is_full() { "Keluar layar penuh" } else { "Layar penuh" }),
+                (Hit::File, "\u{E8A5}", "File"),
             ];
-            let (mut right, mut hits) = (w - p(8), [RECT::default(); 2]);
+            let (mut right, mut hits) = (w - p(8), [RECT::default(); 4]);
             for (hit, icon, label) in labels {
+                if hit == Hit::File && !i.files { continue; }
                 let tw = if wide { width(dc, f.text, label) + p(8) } else { 0 };
                 let r = RECT { left: right - tw - p(37), top: p(6), right, bottom: h - p(6) };
                 let (hot, down) = (self.hover.get() == Some(hit), self.pressed.get() == Some(hit));
                 if hot || down { round(dc, r, p(6), if hit == Hit::End { END } else if down { DOWN } else { HOVER }); }
                 text(dc, f.icon, icon, r.left + p(12), r, TEXT);
                 if wide { text(dc, f.text, label, r.left + p(33), r, TEXT); }
-                hits[if hit == Hit::Full { 0 } else { 1 }] = r;
+                hits[hit as usize] = r;
                 right = r.left - p(4);
             }
-            self.hits.set(hits);
 
             // Kiri: titik status, nama, jalur. Dipotong sebelum menabrak tombol.
-            let i = self.bar.0.lock().unwrap();
             let line = RECT { left: 0, top: 0, right: right - p(8), bottom: h };
             let (r, y) = (p(4), h / 2);
             round(dc, RECT { left: p(16), top: y - r, right: p(16) + 2 * r, bottom: y + r }, 2 * r, if i.tone == Tone::Good { GOOD } else { WARN });
@@ -292,10 +333,44 @@ impl Frame {
                 text(dc, f.bold, &i.name, x, line, TEXT);
                 x += width(dc, f.bold, &i.name) + p(14);
             }
-            text(dc, f.text, &i.status, x, line, if i.tone == Tone::Good { DIM } else { WARN });
-            x += width(dc, f.text, &i.status) + p(14);
-            if i.view_only && x < line.right { text(dc, f.text, "Hanya melihat", x, line, DIM); }
+            // Kabar transfer lebih penting daripada jalurnya, bila tidak muat keduanya.
+            let moving = i.moving.as_ref().map(|m| {
+                let act = m.act.map_or(0, |a| p(8) + if a == Act::Stop { p(30) } else { width(dc, f.text, SHOW) + p(20) });
+                (m, width(dc, f.text, &m.text), act)
+            });
+            let status = width(dc, f.text, &i.status) + p(14);
+            if moving.is_none_or(|(_, tw, act)| x + status + tw + act <= line.right) {
+                text(dc, f.text, &i.status, x, line, if i.tone == Tone::Good { DIM } else { WARN });
+                x += status;
+            }
+            if let Some((m, tw, act)) = moving {
+                let end = (x + tw).min(line.right - act);
+                text(dc, f.text, &m.text, x, RECT { right: end, ..line }, if m.tone == Tone::Good { TEXT } else { WARN });
+                if let Some(a) = m.act {
+                    let r = RECT { left: end + p(8), top: p(7), right: end + act, bottom: h - p(7) };
+                    if self.hover.get() == Some(Hit::Act) { round(dc, r, p(6), if self.pressed.get() == Some(Hit::Act) { DOWN } else { HOVER }); }
+                    if a == Act::Stop { text(dc, f.icon, "\u{E711}", r.left + p(9), r, DIM); } else { text(dc, f.text, SHOW, r.left + p(10), r, GOOD); }
+                    hits[Hit::Act as usize] = r;
+                }
+                if let Some(part) = m.part { fill(dc, RECT { left: 0, top: h - p(2), right: (w as f32 * part) as i32, bottom: h }, GOOD); }
+            } else if i.view_only && x < line.right { text(dc, f.text, "Hanya melihat", x, line, DIM); }
+            self.hits.set(hits);
         }
+    }
+}
+
+/// Tombol di samping kiriman yang sudah selesai.
+const SHOW: &str = "Tunjukkan";
+
+unsafe fn dropped(drop: HDROP) -> Vec<PathBuf> {
+    unsafe {
+        let all = (0..DragQueryFileW(drop, u32::MAX, None)).map(|i| {
+            let mut b = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
+            let n = DragQueryFileW(drop, i, Some(&mut b)) as usize;
+            PathBuf::from(HSTRING::from_wide(&b[..n]).to_os_string())
+        }).collect();
+        DragFinish(drop);
+        all
     }
 }
 
@@ -363,7 +438,18 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE => f.layout(hwnd),
             WM_SETFOCUS => { let _ = SetFocus(Some(f.video)); }
-            REFRESH => f.redraw(hwnd),
+            REFRESH => {
+                // Kursor "dilarang" muncul sendiri bila PC tujuan tidak menerima file.
+                let (on, busy) = { let i = f.bar.0.lock().unwrap(); (i.files, i.moving.as_ref().is_some_and(|m| m.act == Some(Act::Stop))) };
+                for w in [hwnd, f.video] { DragAcceptFiles(w, on); }
+                f.redraw(hwnd);
+                // Hasilnya juga harus terlihat di layar penuh.
+                if f.busy.replace(busy) && !busy { f.peek(hwnd, 4000); }
+            }
+            WM_DROPFILES => {
+                (f.click)(Click::Wish(Wish::Send(dropped(HDROP(wp.0 as *mut _)))));
+                f.peek(hwnd, 4000);
+            }
             WM_MOUSEMOVE => {
                 let h = f.hit(x, y);
                 if f.hover.replace(h) != h { f.redraw(hwnd); }
@@ -378,6 +464,12 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 match hit {
                     Some(Hit::Full) => f.toggle_full(hwnd),
                     Some(Hit::End) => { let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+                    Some(Hit::File) => { f.hover.set(None); f.file_menu(hwnd); f.redraw(hwnd); }
+                    Some(Hit::Act) => {
+                        let act = f.bar.0.lock().unwrap().moving.as_ref().and_then(|m| m.act);
+                        if let Some(a) = act { (f.click)(Click::Act(a)); }
+                        let _ = SetFocus(Some(f.video));
+                    }
                     None => { let _ = SetFocus(Some(f.video)); }
                 }
             }
@@ -399,6 +491,9 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 let m = &mut *(lp.0 as *mut MINMAXINFO);
                 m.ptMinTrackSize = POINT { x: px(420, f.dpi.get()), y: px(300, f.dpi.get()) };
             }
+            // Setelah bertanya, `f` mungkin sudah dilepas bersama jendelanya.
+            WM_CLOSE => if !f.busy.get() || MessageBoxW(Some(hwnd), w!("Transfer file belum selesai dan akan dibatalkan."), w!("Putuskan sesi?"), MB_OKCANCEL | MB_ICONWARNING) == IDOK { let _ = DestroyWindow(hwnd); },
+            ENDED => { let _ = DestroyWindow(hwnd); }
             WM_DESTROY => PostQuitMessage(0),
             WM_NCDESTROY => {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -449,6 +544,7 @@ unsafe extern "system" fn video_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 let (scancode, extended) = ((lp.0 >> 16 & 0xff) as u16, lp.0 >> 24 & 1 == 1);
                 if scancode != 0 { (s.send)(Input::Key { scancode, extended, down: msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN }); }
             }
+            WM_DROPFILES => if let Ok(p) = GetParent(hwnd) { SendMessageW(p, msg, Some(wp), Some(lp)); },
             WM_KILLFOCUS => { s.buttons.set(0); (s.send)(Input::ReleaseAll); }
             WM_NCDESTROY => {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);

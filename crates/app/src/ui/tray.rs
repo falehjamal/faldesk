@@ -42,6 +42,6 @@ fn scene(core: &Core) -> Scene {
         let from = match r.route { Some(Route::Lan) => ", dari jaringan yang sama", Some(_) => ", lewat internet", None => "" };
         Ask { no: r.no, name: r.name, what: format!("{what}{from}. Izinkan hanya bila Anda mengenalnya."), left: r.until.saturating_duration_since(Instant::now()) }
     });
-    let guest = guest.map(|g| Guest { since: g.at, detail: g.detail(), note: if g.saved { "Bisa masuk lagi tanpa PIN.".into() } else { String::new() }, name: g.name });
+    let guest = guest.map(|g| Guest { since: g.at, detail: g.detail(), note: if !g.files.is_empty() { g.files.clone() } else if g.saved { "Bisa masuk lagi tanpa PIN.".into() } else { String::new() }, name: g.name });
     Scene { tip, accepting: core.accepting(), ask, guest }
 }

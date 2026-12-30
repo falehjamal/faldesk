@@ -22,6 +22,7 @@ Kendalikan PC Windows dari Windows, Mac, atau HP Android. Ditulis dengan Rust.
 - **Satu berkas.** Bisa dipasang atau langsung dipakai, tanpa akun.
 - **Tanpa server di jaringan lokal.** PC lain di jaringan yang sama ditemukan otomatis.
 - **Lewat internet** dengan P2P, atau relay di [server milik sendiri](docs/server.md) bila P2P tidak bisa.
+- **Transfer file dan folder.** Seret ke jendela sesi untuk mengirim, dan layar tetap lancar selama file berjalan.
 - **Teks tetap tajam** di jaringan lambat; yang dikurangi fps, bukan ketajaman.
 - **Tetap siap di latar belakang.** Jendela yang ditutup menyisakan ikon di dekat jam, dan PC tetap bisa dikendalikan.
 - **PIN, izin, atau login tersimpan.** Orang di PC tujuan bisa mengizinkan dengan satu klik.
@@ -58,6 +59,11 @@ FalDesk menawarkan versi baru sendiri saat dibuka (mulai versi 0.2.0). Untuk men
 | ![Kotak untuk memasukkan PIN PC tujuan](docs/gambar/pin.png) | ![Nama yang tersambung tampil di kiri, dengan tombol Putuskan](docs/gambar/dikendalikan.png) |
 
 Bila Windows Firewall bertanya, izinkan. Di layar penuh, bilah kontrol muncul saat kursor menyentuh tepi atas.
+
+**Transfer file (Windows ke Windows).** Seret file atau folder ke jendela sesi untuk mengirimnya. Untuk mengambil, pilih
+**File**, lalu **Ambil file dari PC itu**, dan pilih filenya di layar PC tujuan. Semuanya masuk ke folder Downloads, tidak
+ada yang ditimpa, dan kiriman yang terputus dilanjutkan sendiri. Kedua PC perlu versi yang sudah mengenal fitur ini, dan
+PC tujuan harus mengizinkan **Mengendalikan**.
 
 **Masuk tanpa PIN.** Nyalakan **Simpan login** saat mengisi PIN, atau centang **Selalu izinkan PC ini** di kartu izin.
 Berikutnya cukup klik nama PC-nya. Daftar yang boleh masuk ada di Pengaturan PC tujuan, dan bisa dihapus kapan saja.
@@ -120,7 +126,7 @@ kodenya di Pengaturan.
 FalDesk masih prototipe. Yang perlu diketahui:
 
 - Mac dan Android baru bisa mengendalikan, belum bisa dikendalikan. Versi Mac belum diuji di Mac sungguhan.
-- Belum ada clipboard, transfer file, dan audio.
+- Belum ada clipboard dan audio. Transfer file baru ada di Windows.
 - Layar UAC dan layar login Windows belum bisa dikendalikan.
 
 Daftar lengkapnya ada di [batasan saat ini](docs/pengembangan.md#batasan-saat-ini).

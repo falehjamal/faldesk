@@ -11,6 +11,8 @@ const MAX_FRAGS: usize = 8192;
 /// Tertinggal lebih jauh dari ini, mengejar lebih mahal daripada keyframe baru.
 const HORIZON: u32 = 120;
 const KEY_RETRY: Duration = Duration::from_millis(250);
+/// Frame lama yang disimpan untuk dikirim ulang, di luar yang terbaru.
+const MAX_HISTORY: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header { pub frame: u32, pub idx: u16, pub count: u16, pub key: bool, pub ts_us: u64 }
@@ -39,10 +41,10 @@ impl Header {
 }
 
 /// Sisi host. Menyimpan beberapa frame terakhir untuk dikirim ulang.
-pub struct Packetizer { next: u32, keep: usize, history: VecDeque<(u32, Vec<Bytes>)> }
+pub struct Packetizer { next: u32, keep: usize, history: VecDeque<(u32, Vec<Bytes>)>, held: usize }
 
 impl Packetizer {
-    pub fn new(keep: usize) -> Self { Self { next: 0, keep: keep.max(1), history: VecDeque::new() } }
+    pub fn new(keep: usize) -> Self { Self { next: 0, keep: keep.max(1), history: VecDeque::new(), held: 0 } }
 
     pub fn head(&self) -> Option<u32> { self.next.checked_sub(1) }
 
@@ -52,15 +54,19 @@ impl Packetizer {
         let count = data.len().div_ceil(room);
         if count == 0 || count > MAX_FRAGS { return None; }
         let frame = self.next;
-        let packets = data.chunks(room).enumerate().map(|(i, chunk)| {
-            let mut b = BytesMut::with_capacity(HEADER_LEN + chunk.len());
-            Header { frame, idx: i as u16, count: count as u16, key, ts_us }.write(&mut b);
-            b.extend_from_slice(chunk);
-            b.freeze()
+        // Satu alokasi untuk seluruh frame; paketnya hanya potongan darinya.
+        let mut all = BytesMut::with_capacity(data.len() + count * HEADER_LEN);
+        let packets: Vec<Bytes> = data.chunks(room).enumerate().map(|(i, chunk)| {
+            Header { frame, idx: i as u16, count: count as u16, key, ts_us }.write(&mut all);
+            all.extend_from_slice(chunk);
+            all.split().freeze()
         }).collect();
         self.next += 1;
-        while self.history.len() >= self.keep { self.history.pop_front(); }
+        self.held += size(&packets);
         self.history.push_back((frame, packets));
+        while self.history.len() > self.keep || (self.held > MAX_HISTORY && self.history.len() > 1) {
+            if let Some((_, old)) = self.history.pop_front() { self.held -= size(&old); }
+        }
         self.history.back().map(|(_, p)| p.as_slice())
     }
 
@@ -70,6 +76,8 @@ impl Packetizer {
         missing.iter().filter_map(|i| p.get(*i as usize).cloned()).collect()
     }
 }
+
+fn size(packets: &[Bytes]) -> usize { packets.iter().map(Bytes::len).sum() }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame { pub id: u32, pub key: bool, pub ts_us: u64, pub data: Vec<u8> }
@@ -136,6 +144,11 @@ impl Reassembler {
         Self { next: 0, seen: None, head: None, waiting_key: true, last_key_req: now, frames: BTreeMap::new(), received: 0, lost: 0 }
     }
 
+    /// Tidak ada frame yang sedang ditunggu, jadi `poll` belum perlu dipanggil.
+    pub fn is_idle(&self) -> bool {
+        !self.waiting_key && self.frames.is_empty() && self.seen.max(self.head.map(|(f, _)| f)).is_none_or(|h| h < self.next)
+    }
+
     /// Diterima dan hilang sejak panggilan terakhir, untuk pengatur bitrate host.
     pub fn take_stats(&mut self) -> (u32, u32) {
         (std::mem::take(&mut self.received), std::mem::take(&mut self.lost))
@@ -176,7 +189,8 @@ impl Reassembler {
         let p = self.frames.remove(&id)?;
         self.next = id + 1;
         self.waiting_key = false;
-        let data = p.got.iter().flatten().flat_map(|b| b.iter().copied()).collect();
+        let mut data = Vec::with_capacity(p.got.iter().flatten().map(Bytes::len).sum());
+        for b in p.got.iter().flatten() { data.extend_from_slice(b); }
         Some(Frame { id, key: p.key, ts_us: p.ts_us, data })
     }
 
@@ -249,6 +263,34 @@ mod tests {
         assert!(!rx.insert(Bytes::from_static(b"x"), t));
         assert!(!rx.insert(Bytes::from(vec![1u8; HEADER_LEN]), t) || rx.pop().is_none());
         assert!(Packetizer::new(1).packetize(&[1], true, 0, HEADER_LEN).is_none());
+    }
+
+    #[test]
+    fn history_is_bounded_by_size_but_always_keeps_the_newest() {
+        let mut tx = Packetizer::new(120);
+        for i in 0..30 { tx.packetize(&vec![i; 1_000_000], false, 0, 1200).unwrap(); }
+        assert!(tx.held <= MAX_HISTORY && tx.held == tx.history.iter().map(|(_, p)| size(p)).sum::<usize>());
+        assert!(tx.resend(0, &[]).is_empty() && !tx.resend(29, &[]).is_empty());
+        tx.packetize(&vec![1; MAX_HISTORY], true, 0, 1200).unwrap();
+        assert!(tx.history.len() == 1 && !tx.resend(30, &[]).is_empty());
+    }
+
+    /// Viewer yang menganggur tidak bekerja, tapi harus bangun untuk setiap kabar.
+    #[test]
+    fn idle_only_when_nothing_is_missing() {
+        let (t, mut tx) = (Instant::now(), Packetizer::new(8));
+        let mut rx = Reassembler::new(t);
+        assert!(!rx.is_idle(), "masih menunggu keyframe pertama");
+        let p = tx.packetize(&body(0), true, 0, 1200).unwrap().to_vec();
+        rx.insert(p[0].clone(), t);
+        assert!(!rx.is_idle());
+        for p in &p[1..] { rx.insert(p.clone(), t); }
+        rx.pop().unwrap();
+        assert!(rx.is_idle());
+        rx.note_head(0, t);
+        assert!(rx.is_idle(), "sudah ditampilkan");
+        rx.note_head(1, t);
+        assert!(!rx.is_idle(), "frame 1 hilang seluruhnya");
     }
 
     struct Net { loss: u64, delay: u64, kbps: u64, blackout: std::ops::Range<u64>, key_size: usize, delta_size: usize, fps_ms: u64 }

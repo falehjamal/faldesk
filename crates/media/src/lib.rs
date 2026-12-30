@@ -23,6 +23,8 @@ pub mod gpu;
 #[cfg(windows)]
 pub mod input;
 #[cfg(windows)]
+pub mod pick;
+#[cfg(windows)]
 pub mod pipeline;
 #[cfg(windows)]
 pub mod render;

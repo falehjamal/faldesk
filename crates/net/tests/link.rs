@@ -32,7 +32,7 @@ async fn traffic_stays_on_the_emulated_link() {
     assert_eq!(&conn.read_datagram().await.unwrap()[..], b"halo");
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let p = path(&conn).unwrap();
-    assert!(p.remote.contains(&link.addr.port().to_string()), "pindah jalur ke {}", p.remote);
+    assert_eq!(p.remote, iroh::TransportAddr::Ip(link.addr), "pindah jalur");
     assert!((55..120).contains(&p.rtt.as_millis()), "rtt {:?}", p.rtt);
     conn.close(0u32.into(), b"");
     assert_eq!(server.await.unwrap(), ToHost::RequestKeyframe);

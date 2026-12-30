@@ -2,20 +2,23 @@
 use crate::control::{ASK_TIME, CLOSE_KICKED, CLOSE_REPLACED};
 use crate::words::{TOO_OLD, WRONG_PIN};
 use anyhow::{Context, Result, anyhow, bail};
-use rf_net::{Connection, EndpointAddr, Node, Route, can_enter, pair, path, read_msg, write_msg};
+use rf_net::{AbortOnDrop, Connection, EndpointAddr, Node, Route, can_enter, pair, path, read_msg, write_msg};
 use rf_proto::msg::{Input, ToHost, ToViewer};
 use rf_proto::video::{Feedback, Frame, Reassembler};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 
 pub enum Show { Size(u32, u32), Frame(Frame) }
 
+/// Antrean ke penampil, dua detik video. Penampil yang macet tidak boleh menghabiskan RAM.
+pub const SHOW_QUEUE: usize = 120;
+
 #[derive(Debug, Clone)]
-pub enum Status { Connecting, Connected { size: (u32, u32), /** Login tersimpan di host. */ saved: bool }, Access { input: bool, text: bool }, Live { rtt: Duration, route: Route }, Lost(String) }
+pub enum Status { Connecting, Connected { size: (u32, u32), /** Login tersimpan di host. */ saved: bool }, Access { input: bool, text: bool, files: bool }, Live { rtt: Duration, route: Route }, Lost(String) }
 
 /// Penolakan yang tidak akan berubah dengan mencoba lagi, misalnya PIN salah.
 #[derive(Debug)]
@@ -28,6 +31,9 @@ pub struct Shared {
     /// Decoder gagal dan butuh keyframe.
     pub need_key: Arc<AtomicBool>,
     pub key_requests: Arc<AtomicU32>,
+    /// Sambungan yang sedang hidup, bila host mengenal transfer file.
+    #[cfg(not(target_os = "android"))]
+    pub link: tokio::sync::watch::Sender<Option<crate::files::Line>>,
 }
 
 /// Cara masuk ke PC tujuan.
@@ -45,7 +51,7 @@ pub enum Pass {
 pub struct Target { pub addr: EndpointAddr, pub pass: Pass, pub me: String }
 
 /// Berjalan sampai jendela ditutup (`input` habis) atau ditolak host.
-pub async fn run(node: &Node, to: &Target, show: Sender<Show>, shared: Shared,
+pub async fn run(node: &Node, to: &Target, show: SyncSender<Show>, shared: Shared,
                  mut input: UnboundedReceiver<Input>, status: impl Fn(Status)) -> Result<()> {
     let _timer = rf_media::FineTimer::start();
     let mut to = to.clone();
@@ -64,13 +70,15 @@ pub async fn run(node: &Node, to: &Target, show: Sender<Show>, shared: Shared,
     }
 }
 
-async fn session(node: &Node, to: &mut Target, show: &Sender<Show>, shared: &Shared,
+async fn session(node: &Node, to: &mut Target, show: &SyncSender<Show>, shared: &Shared,
                  input: &mut UnboundedReceiver<Input>, status: &impl Fn(Status)) -> Result<()> {
     let conn = timeout(Duration::from_secs(6), node.connect(to.addr.clone())).await.context("host tidak menjawab")??;
     let r = stream(node, &conn, to, show, shared, input, status).await;
     // Dibaca sebelum menutup: penutupan dari sini menimpa alasan dari host.
     let why = conn.close_reason();
     conn.close(0u32.into(), b"selesai");
+    #[cfg(not(target_os = "android"))]
+    shared.link.send_replace(None);
     if let Some(rf_net::ConnectionError::ApplicationClosed(c)) = why {
         if c.error_code == CLOSE_REPLACED.into() { return Err(Refused("Sesi diambil alih PC lain.".into()).into()); }
         if c.error_code == CLOSE_KICKED.into() { return Err(Refused("Sesi diakhiri oleh PC tujuan.".into()).into()); }
@@ -78,7 +86,7 @@ async fn session(node: &Node, to: &mut Target, show: &Sender<Show>, shared: &Sha
     r
 }
 
-async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &Sender<Show>, shared: &Shared,
+async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &SyncSender<Show>, shared: &Shared,
                 input: &mut UnboundedReceiver<Input>, status: &impl Fn(Status)) -> Result<()> {
     let (mut tx, mut rx) = conn.open_bi().await?;
     // Orang di sana butuh waktu untuk menjawab.
@@ -107,7 +115,7 @@ async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &Sender<S
     // Menyambung ulang tidak boleh bertanya atau menyimpan lagi.
     match &mut to.pass { Pass::Pin { save, .. } => *save = false, p => *p = Pass::Saved }
     let gone = || anyhow!("penampil berhenti");
-    show.send(Show::Size(width, height)).map_err(|_| gone())?;
+    show.try_send(Show::Size(width, height)).map_err(|_| gone())?;
     status(Status::Connected { size: (width, height), saved });
 
     let mut keys = conn.open_uni().await?;
@@ -121,15 +129,26 @@ async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &Sender<S
     let (mut tick, mut report) = (interval(Duration::from_millis(5)), interval(Duration::from_millis(200)));
     for t in [&mut tick, &mut report] { t.set_missed_tick_behavior(MissedTickBehavior::Delay); }
     let (mut last_need, mut reported, mut bytes) = (Instant::now(), Instant::now(), 0usize);
+    // Ada frame yang dibuang, jadi berikutnya harus mulai dari keyframe.
+    let mut skipping = false;
     loop {
         tokio::select! {
             d = conn.read_datagram() => {
                 let d = d?;
                 bytes += d.len();
                 asm.insert(d, Instant::now());
-                while let Some(f) = asm.pop() { show.send(Show::Frame(f)).map_err(|_| gone())?; }
+                while let Some(f) = asm.pop() {
+                    skipping &= !f.key;
+                    if skipping { continue; }
+                    match show.try_send(Show::Frame(f)) {
+                        Ok(()) => {}
+                        Err(TrySendError::Full(_)) => { skipping = true; shared.need_key.store(true, Relaxed); }
+                        Err(TrySendError::Disconnected(_)) => return Err(gone()),
+                    }
+                }
             }
-            _ = tick.tick() => {
+            // Layar diam: tidak ada yang ditunggu, jadi tidak perlu bangun 200 kali per detik.
+            _ = tick.tick(), if !asm.is_idle() || shared.need_key.load(Relaxed) => {
                 let rtt = path(conn).map_or(Duration::from_millis(50), |p| p.rtt);
                 let mut fb = asm.poll(Instant::now(), rtt);
                 if last_need.elapsed() > Duration::from_millis(500) && shared.need_key.swap(false, Relaxed) {
@@ -153,8 +172,12 @@ async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &Sender<S
             }
             m = ctl.recv() => match m {
                 Some(ToViewer::Head { frame }) => asm.note_head(frame, Instant::now()),
-                Some(ToViewer::Resized { width, height }) => show.send(Show::Size(width, height)).map_err(|_| gone())?,
-                Some(ToViewer::Access { input, text }) => status(Status::Access { input, text }),
+                Some(ToViewer::Resized { width, height }) => show.try_send(Show::Size(width, height)).map_err(|_| gone())?,
+                Some(ToViewer::Access { input, text, files }) => {
+                    #[cfg(not(target_os = "android"))]
+                    if files && shared.link.borrow().is_none() { shared.link.send_replace(Some(crate::files::Line { conn: conn.clone(), budget: node.budget.clone() })); }
+                    status(Status::Access { input, text, files });
+                }
                 Some(m) => tracing::debug!("pesan diabaikan: {m:?}"),
                 None => return Err(conn.close_reason().map_or_else(|| anyhow!("host berhenti mengirim"), Into::into)),
             },
@@ -179,6 +202,3 @@ async fn accepted(rx: &mut rf_net::RecvStream) -> Result<(u32, u32, bool)> {
         m => bail!("balasan pairing tak terduga: {m:?}"),
     }
 }
-
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-impl Drop for AbortOnDrop { fn drop(&mut self) { self.0.abort(); } }

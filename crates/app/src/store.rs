@@ -20,6 +20,23 @@ pub fn data_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Folder Unduhan pengguna, juga bila sudah dipindah ke drive lain.
+/// `FALDESK_DOWNLOADS` menggantinya, misalnya untuk mencoba.
+#[cfg(windows)]
+pub fn downloads() -> Result<PathBuf> {
+    if let Some(d) = std::env::var_os("FALDESK_DOWNLOADS") { return Ok(d.into()); }
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_Downloads, KF_FLAG_CREATE, SHGetKnownFolderPath}};
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_CREATE, None).context("folder Unduhan tidak ditemukan")?;
+        let dir = PathBuf::from(p.to_hstring().to_os_string());
+        CoTaskMemFree(Some(p.0 as *const _));
+        Ok(dir)
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn downloads() -> Result<PathBuf> { Ok(PathBuf::from(std::env::var_os("HOME").context("HOME tidak ada")?).join("Downloads")) }
+
 /// Kunci identitas tetap per PC. Host dan viewer dipisah supaya satu PC bisa
 /// menjalankan keduanya sekaligus.
 pub fn identity(role: &str) -> Result<SecretKey> {

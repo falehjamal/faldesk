@@ -42,6 +42,19 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   dipasang bila ukuran dan SHA-256-nya cocok. Windows memakai pemasang yang sama dengan pemasangan biasa, Mac menukar
   paket aplikasinya (`mac.rs`), dan Android menyerahkannya ke pemasang sistem. Kepercayaannya sama dengan unduhan
   pertama: HTTPS ke GitHub.
+- **File hanya memakai sisa jaringan** (`Spare` di `rate.rs`). Ia mundur di antrean 15 ms, sebelum video terganggu, dan
+  menunggu selama masih ada video yang antre di host. Di jaringan yang penuh oleh video, file tetap maju sekitar 20 KB
+  per detik.
+- **Tiap kiriman file punya aliran QUIC sendiri di sambungan sesi** (`files.rs`), jadi ikut jalur P2P, enkripsi, dan
+  izinnya. Yang boleh mengendalikan boleh memindahkan file; yang hanya melihat tidak.
+- **Kiriman dilanjutkan dari byte terakhir** setelah sesinya tersambung lagi. Penerima mengingat bagian yang sudah tiba,
+  dan nama aslinya baru dipakai setelah filenya lengkap.
+- **File diambil lewat pemilih file di layar host**, bukan daftar folder jarak jauh. Viewer hanya menerima yang ia minta,
+  dan hasilnya ditandai sebagai unduhan supaya Windows memeriksanya.
+- **Nama file dari PC lain selalu dibersihkan** (`safe_name`), jadi tidak bisa menunjuk ke luar folder tujuannya.
+- **Antrean ke penampil dibatasi dua detik video**, dan frame untuk kirim ulang 8 MB. Bila penampil macet, frame dibuang
+  dan keyframe diminta.
+- **Huruf memakai milik sistem**, tanpa bawaan `egui`, supaya exe lebih kecil.
 - **CRT ditautkan statis** (`.cargo/config.toml`), supaya exe tidak butuh VCRUNTIME140.dll.
 - **PIN tidak pernah dikirim** (SPAKE2). Lima tebakan salah mengunci pairing, makin lama tiap kali.
 - **Login tersimpan bukan kata sandi** (`trust.rs`). Host mencatat kunci publik viewer, yang kepemilikannya sudah
@@ -97,7 +110,11 @@ Host dan viewer lengkap lewat jaringan buruk buatan:
 
 ```powershell
 faldesk-cli bench --kbps 1500 --delay 20 --loss 1
+faldesk-cli bench --kbps 8000 --file 5
 ```
+
+`--file` mengambil file dari host selama layar bergulir, dan `--back` mengirimnya ke arah sebaliknya. Folder tujuan bisa
+diganti dengan `FALDESK_DOWNLOADS`.
 
 Potret semua keadaan antarmuka dengan data contoh, hanya di build pengembangan:
 
@@ -111,7 +128,7 @@ Kode Mac bisa diperiksa dari Windows, tanpa hasil yang bisa dijalankan, dengan
 
 ## Hasil ukur
 
-Versi rilis (`FalDesk.exe` 17 MB), Intel UHD 620 dengan daya baterai, 1920x1080. Isinya halaman teks yang digulir terus, lalu diam.
+Versi rilis (`FalDesk.exe` 16,8 MB), Intel UHD 620 dengan daya baterai, 1920x1080. Isinya halaman teks yang digulir terus, lalu diam.
 Ketajaman dalam dB terhadap gambar asli; di atas 35 teks sulit dibedakan. Delay dihitung dari capture sampai
 selesai decode.
 
@@ -124,6 +141,14 @@ selesai decode.
 
 Jaringan putus 3 detik: gambar kembali 0,3 detik setelah pulih. Putus 10 detik: 2,3 detik, tanpa memasukkan PIN lagi.
 LAN mati di tengah sesi: gambar berhenti sekitar 2 detik, lalu lanjut lewat relay tanpa menyambung ulang.
+
+Menggulir sambil mengambil file dari host:
+
+| Jaringan | Gulir tanpa file | Gulir sambil transfer | Laju file |
+|---|---|---|---|
+| Satu PC, tanpa batas | 58 fps | 57 fps | 50 MB per detik |
+| 8 Mbps, 1% paket hilang | 58 fps | 54 fps | 0,5 MB per detik |
+| 1,5 Mbps, RTT 40 ms | 27 fps | 23 fps | di bawah 0,1 MB per detik |
 
 ## Batasan saat ini
 
@@ -147,7 +172,8 @@ LAN mati di tengah sesi: gambar berhenti sekitar 2 detik, lalu lanjut lewat rela
 - Tombol Windows, Alt+Tab, dan Ctrl+Alt+Del masih ditangkap PC pengendali.
 - Bentuk kursor mengikuti PC pengendali, bukan host.
 - Warna dikirim 4:2:0, jadi teks kecil berwarna bisa sedikit pudar di tepinya.
-- Belum ada clipboard, transfer file, audio, dan monitor yang diputar.
+- Belum ada clipboard, audio, dan monitor yang diputar.
+- Transfer file baru ada di Windows. Dari Mac dan Android belum bisa, dan tautan simbolik di dalam folder dilewati.
 - PIN acak tiap kali aplikasi dibuka. Kunci identitas disimpan di `%LOCALAPPDATA%\FalDesk` tanpa enkripsi tambahan, jadi
   siapa pun yang bisa menyalin `viewer.key` dari akun Windows itu bisa memakai login yang tersimpan.
 - APK ditandatangani dengan kunci sendiri, tapi pengembangnya belum terdaftar di Google.

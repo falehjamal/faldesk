@@ -128,6 +128,11 @@ impl Core {
     pub fn set_accepting(&self, on: bool) { self.inner.control.set_open(on); }
     pub fn input_allowed(&self) -> bool { self.inner.control.input() }
     pub fn guest(&self) -> Option<Guest> { self.inner.control.guest() }
+    /// File yang sedang atau terakhir dipindahkan tamu; kosong bila belum ada.
+    #[cfg(windows)]
+    pub fn files(&self, g: &Guest) -> String { self.inner.control.files.line(g.conn.remote_id()) }
+    #[cfg(not(windows))]
+    pub fn files(&self, _: &Guest) -> String { String::new() }
     pub fn kick(&self) { self.inner.control.kick(); }
     pub fn request(&self) -> Option<Request> { self.inner.control.request() }
     pub fn answer(&self, no: u64, a: Answer) { self.inner.control.answer(no, a); }

@@ -63,14 +63,14 @@ const HERE: &str = if cfg!(target_os = "macos") { "Mac ini" } else { "PC ini" };
 #[derive(Clone)]
 struct Face { can_host: bool, view: View, pin: String, open: bool, input: bool, guest: Option<Visitor>, known: Vec<Known> }
 
-/// `at`: sejak kapan; `saved`: bisa masuk lagi tanpa PIN.
+/// `at`: sejak kapan; `saved`: bisa masuk lagi tanpa PIN; `files`: file yang dipindahkannya.
 #[derive(Clone)]
-struct Visitor { name: String, at: Instant, link: String, saved: bool }
+struct Visitor { name: String, at: Instant, link: String, saved: bool, files: String }
 
 impl Visitor {
     fn of(core: &Core) -> Option<Self> {
         core.guest().map(|g| Self {
-            at: g.since, saved: core.knows(&g),
+            at: g.since, saved: core.knows(&g), files: core.files(&g),
             link: g.path().map_or_else(|| "...".into(), |p| format!("{}, {} ms", p.route, p.rtt.as_millis().max(1))),
             name: g.name,
         })
@@ -259,10 +259,11 @@ impl App {
         ui.add_space(6.0);
         ui.add(egui::Label::new(egui::RichText::new(&g.name).font(semi(24.0)).color(i.text)).truncate());
         ui.add_space(4.0);
-        dim(ui, if f.input { "Bisa memakai mouse dan keyboard PC ini." } else { "Hanya melihat layar PC ini." });
+        dim(ui, if f.input { "Bisa memakai mouse dan keyboard, serta mengirim dan mengambil file." } else { "Hanya melihat layar PC ini." });
         ui.add_space(2.0);
         dim(ui, g.detail());
         if g.saved { ui.add_space(2.0); dim(ui, "Bisa masuk lagi tanpa PIN."); }
+        if !g.files.is_empty() { ui.add_space(8.0); ui.add(egui::Label::new(egui::RichText::new(&g.files).font(regular(13.0)).color(i.text)).truncate()); }
         ui.add_space(16.0);
         if button(ui, "Putuskan", None, Kind::Danger, vec2(ui.available_width(), 40.0), true).clicked() { self.tell(Core::kick); }
         ui.ctx().request_repaint_after(Duration::from_secs(1));

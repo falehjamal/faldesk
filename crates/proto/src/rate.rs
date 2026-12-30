@@ -70,6 +70,54 @@ impl RateController {
     }
 }
 
+/// Laju transfer file, dalam byte per detik. Mengalah lebih dulu daripada
+/// `RateController`: ia mundur di antrean 15 ms, saat video masih naik, jadi file
+/// hanya memakai sisa jaringan.
+#[derive(Debug)]
+pub struct Spare {
+    rate: f64,
+    min_rtt: Option<Duration>,
+    /// Kapasitas yang terakhir terbukti. Di bawahnya boleh naik cepat.
+    knee: f64,
+    last_cut: Option<Instant>,
+}
+
+const SPARE_MIN: f64 = 8_000.0;
+const SPARE_MAX: f64 = 120_000_000.0;
+
+impl Spare {
+    pub fn new(rtt: Duration) -> Self {
+        Self { rate: if rtt < Duration::from_millis(10) { 1_000_000.0 } else { 100_000.0 }, min_rtt: None, knee: f64::INFINITY, last_cut: None }
+    }
+
+    pub fn rate(&self) -> f64 { self.rate }
+
+    /// Byte yang boleh berada di jalan. Dibatasi supaya jaringan yang putus tidak
+    /// meninggalkan tumpukan yang harus dikirim ulang.
+    pub fn room(&self, rtt: Duration) -> f64 { (self.rate * (rtt.as_secs_f64() + 0.15)).clamp(32_000.0, 4_000_000.0) }
+
+    pub fn path_changed(&mut self) { (self.min_rtt, self.knee, self.last_cut) = (None, f64::INFINITY, None); }
+
+    /// `got`: laju yang benar-benar tersimpan di penerima. Panggil tiap ~100 ms.
+    pub fn update(&mut self, rtt: Duration, got: f64, now: Instant) {
+        let base = self.min_rtt.map_or(rtt, |m| m.mul_f64(1.001).min(rtt));
+        self.min_rtt = Some(base);
+        let queue = rtt.saturating_sub(base);
+        if queue > Duration::from_millis(15) {
+            if self.last_cut.is_none_or(|t| now - t >= rtt.max(Duration::from_millis(200))) {
+                // Jaringan yang sempat putus tidak membuktikan kapasitasnya kecil.
+                self.knee = got.max(if self.knee.is_finite() { self.knee * 0.7 } else { self.rate * 0.5 });
+                self.rate = self.rate.min(got) * 0.8;
+                self.last_cut = Some(now);
+            }
+        } else if queue < Duration::from_millis(8) && got > self.rate * 0.6 {
+            // Naik hanya bila laju sekarang terpakai; bisa jadi disknya yang lambat.
+            self.rate *= if self.rate < self.knee * 0.7 { 1.25 } else { 1.05 };
+        }
+        self.rate = self.rate.clamp(SPARE_MIN, SPARE_MAX);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +185,49 @@ mod tests {
             let avg = sum / n as f64;
             assert!((600_000.0..1_300_000.0).contains(&avg), "start {start}: rata-rata {avg}");
         }
+    }
+
+    /// Video dan file di satu link, dengan antrean. `need`: bitrate yang dibutuhkan
+    /// video. Menghasilkan bagian video dan file, serta antrean terlama setelah mantap.
+    fn share(cap: f64, need: f64) -> (f64, f64, Duration) {
+        let (t0, base) = (Instant::now(), MS(20));
+        let (mut video, mut file) = (RateController::new(1_000_000), Spare::new(base));
+        let (mut queue, mut worst, mut sums) = (0f64, Duration::ZERO, (0f64, 0f64));
+        for i in 0..900u64 {
+            let (v, f) = ((video.bps() as f64).min(need), file.rate() * 8.0);
+            let part = (cap / (v + f)).min(1.0);
+            queue = (queue + (v + f - cap) * 0.1).clamp(0.0, cap * 0.25);
+            let (rtt, now) = (base + Duration::from_secs_f64(queue / cap), t0 + MS(100 * i));
+            file.update(rtt, f * part / 8.0, now);
+            if i % 2 == 0 { video.update(Sample { loss: 0.0, rtt, sent_bps: v as u32, received_bps: (v * part) as u32 }, now); }
+            if i >= 300 { sums = (sums.0 + v, sums.1 + f * part); worst = worst.max(rtt - base); }
+        }
+        (sums.0 / 600.0 / cap, sums.1 / 600.0 / cap, worst)
+    }
+
+    #[test]
+    fn files_only_take_what_video_leaves() {
+        for cap in [2e6, 10e6, 50e6] {
+            let (_, file, worst) = share(cap, 0.0);
+            assert!(file > 0.7, "layar diam di {cap}: file hanya memakai {file:.2}");
+            assert!(worst < MS(40), "antrean {worst:?}");
+            let (video, file, _) = share(cap, cap * 0.4);
+            assert!(video > 0.37 && file > 0.3, "di {cap}: video {video:.2}, file {file:.2}");
+        }
+        let (video, file, _) = share(4e6, 20e6);
+        assert!(video > 3.0 * file, "video butuh semuanya: video {video:.2}, file {file:.2}");
+    }
+
+    #[test]
+    fn files_recover_quickly_after_a_blackout() {
+        let (t, mut s) = (Instant::now(), Spare::new(MS(2)));
+        for i in 0..40 { let r = s.rate(); s.update(MS(2), r.min(5e6), t + MS(100 * i)); }
+        let before = s.rate();
+        for i in 40..60 { s.update(MS(3000), 0.0, t + MS(100 * i)); }
+        assert!(s.rate() < 10_000.0);
+        let mut n = 60;
+        while s.rate() < before * 0.2 { let r = s.rate(); s.update(MS(2), r, t + MS(100 * n)); n += 1; }
+        assert!(n < 100, "perlu {} detik", (n - 60) / 10);
     }
 
     #[test]

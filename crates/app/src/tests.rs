@@ -1,41 +1,167 @@
 use crate::control::{Answer, Control, Source};
+use crate::files::{self, News};
 use crate::host;
 use crate::viewer::{self, Pass, Refused, Shared, Show, Status, Target};
 use crate::words::{FORGOTTEN, TOO_OLD};
+use rf_media::bar::Wish;
 use rf_media::input::{Injector, cursor, is_down};
 use rf_net::emulate::{HOST_BIND, VIEWER_BIND, free_port};
 use rf_net::{EndpointAddr, Node, Options, Route, SecretKey, ServerCode, emulate::{Link, Spec}};
 use rf_proto::msg::Input;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::Notify;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
 /// Kode virtual dan scancode tombol yang tidak dipakai program lain.
 const F24: (u16, u16) = (0x87, 0x76);
 
-struct Rig { frames: mpsc::Receiver<Show>, input: UnboundedSender<Input>, client: JoinHandle<anyhow::Result<()>>, status: mpsc::Receiver<Status>, control: Arc<Control>, link: Link, _host: JoinHandle<()> }
+struct Rig { frames: mpsc::Receiver<Show>, input: UnboundedSender<Input>, client: JoinHandle<anyhow::Result<()>>, status: mpsc::Receiver<Status>, control: Arc<Control>, link: Link, shared: Shared, _host: JoinHandle<()> }
 
 fn host_with(input: bool) -> Arc<Control> { Control::new("123456".into(), input, Default::default(), || {}) }
 fn pin(p: &str) -> Pass { Pass::Pin { pin: p.into(), save: false } }
 
-async fn rig(source: Source, control: Arc<Control>, pass: Pass, server: Option<ServerCode>) -> Rig {
+async fn rig(source: Source, control: Arc<Control>, pass: Pass, server: Option<ServerCode>) -> Rig { rig_on(Spec::default(), source, control, pass, server).await }
+
+async fn rig_on(spec: Spec, source: Source, control: Arc<Control>, pass: Pass, server: Option<ServerCode>) -> Rig {
     let node = async |host: bool| {
         let bind = Some(if host { HOST_BIND } else { VIEWER_BIND }.parse().unwrap());
         Node::start(Options { secret: SecretKey::generate(), host_name: host.then(|| "uji".into()), mdns: false, bind, server: server.clone(), web: None }).await.unwrap()
     };
     let (h, v) = (node(true).await, node(false).await);
-    let link = Link::start(h.endpoint.bound_sockets()[0], Spec::default()).unwrap();
+    let link = Link::start(h.endpoint.bound_sockets()[0], spec).unwrap();
     let mut addr = EndpointAddr::new(h.endpoint.id()).with_ip_addr(link.addr);
     if let Some(s) = &server { addr = addr.with_relay_url(s.relay_url().unwrap()); }
     let c = control.clone();
     let _host = tokio::spawn(async move { let _ = host::serve(&h, source, c).await; });
-    let (show, frames) = mpsc::channel();
+    let (show, frames) = mpsc::sync_channel(100_000);
     let (input, rx) = unbounded_channel();
     let (tell, status) = mpsc::channel();
-    let client = tokio::spawn(async move { viewer::run(&v, &Target { addr, pass, me: "PC Penguji".into() }, show, Shared::default(), rx, move |s| { let _ = tell.send(s); }).await });
-    Rig { frames, input, client, status, control, link, _host }
+    let shared = Shared::default();
+    let s = shared.clone();
+    let client = tokio::spawn(async move { viewer::run(&v, &Target { addr, pass, me: "PC Penguji".into() }, show, s, rx, move |s| { let _ = tell.send(s); }).await });
+    Rig { frames, input, client, status, control, link, shared, _host }
+}
+
+/// Transfer file di atas `Rig`: `here` milik viewer, `there` folder unduhan host.
+struct Mover { rig: Rig, here: PathBuf, there: PathBuf, wish: UnboundedSender<Wish>, stop: Arc<Notify>, news: UnboundedReceiver<News> }
+
+impl Mover {
+    async fn new(spec: Spec, preset: Vec<PathBuf>) -> Self {
+        let (here, there) = (files::tests::folder(), files::tests::folder());
+        let control = host_with(true);
+        let _ = (control.files.dir.set(there.clone()), control.files.preset.set(preset));
+        let rig = rig_on(spec, Source::Synthetic(Duration::ZERO), control, pin("123456"), None).await;
+        let ((wish, wishes), (tell, news), stop) = (unbounded_channel(), unbounded_channel(), Arc::<Notify>::default());
+        tokio::spawn(files::run(rig.shared.link.subscribe(), wishes, stop.clone(), here.clone(), move |n| { let _ = tell.send(n); }));
+        Self { rig, here, there, wish, stop, news }
+    }
+
+    /// Kabar berikutnya yang cocok; semua yang dilewati ikut dikembalikan.
+    async fn until(&mut self, ok: impl Fn(&News) -> bool) -> Vec<News> {
+        let mut seen = vec![];
+        loop {
+            match tokio::time::timeout(Duration::from_secs(30), self.news.recv()).await { Ok(Some(n)) => seen.push(n), _ => panic!("tidak ada kabar yang cocok: {seen:?}") }
+            if ok(&seen[seen.len() - 1]) { return seen; }
+        }
+    }
+
+    fn line(&self) -> String { self.rig.control.guest().map(|g| self.rig.control.files.line(g.conn.remote_id())).unwrap_or_default() }
+
+    async fn end(&mut self) -> News { self.until(|n| matches!(n, News::Done { .. } | News::Failed(_) | News::Idle)).await.pop().unwrap() }
+}
+
+impl Drop for Mover { fn drop(&mut self) { for d in [&self.here, &self.there] { let _ = std::fs::remove_dir_all(d); } } }
+
+fn noise(len: usize) -> Vec<u8> { let mut s = 1u32; (0..len).map(|_| { s ^= s << 13; s ^= s >> 17; s ^= s << 5; s as u8 }).collect() }
+fn names(d: &Path) -> Vec<String> { let mut v: Vec<_> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); v.sort(); v }
+
+/// Folder berisi folder, file kosong, dan file yang namanya sudah ada di sana.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_and_folders_arrive_whole_without_replacing_anything() {
+    let mut m = Mover::new(Spec::default(), vec![]).await;
+    let (src, big) = (files::tests::folder(), noise(3_000_000));
+    std::fs::create_dir_all(src.join("kerja/dalam/kosong")).unwrap();
+    std::fs::write(src.join("kerja/dalam/nol.txt"), "").unwrap();
+    for n in 0..200 { std::fs::write(src.join(format!("kerja/{n}.txt")), format!("isi {n}")).unwrap(); }
+    std::fs::write(src.join("besar.bin"), &big).unwrap();
+    std::fs::write(m.there.join("besar.bin"), "milik orang di sana").unwrap();
+    m.wish.send(Wish::Send(vec![src.join("besar.bin"), src.join("kerja")])).unwrap();
+    assert_eq!(m.end().await, News::Done { what: "besar.bin dan 1 lainnya".into(), skipped: 0, place: None });
+    assert_eq!(names(&m.there), ["besar (2).bin", "besar.bin", "kerja"]);
+    assert_eq!(std::fs::read(m.there.join("besar.bin")).unwrap(), b"milik orang di sana");
+    assert!(std::fs::read(m.there.join("besar (2).bin")).unwrap() == big);
+    assert_eq!(names(&m.there.join("kerja")).len(), 201);
+    assert_eq!(std::fs::read(m.there.join("kerja/199.txt")).unwrap(), b"isi 199");
+    assert_eq!(names(&m.there.join("kerja/dalam")), ["kosong", "nol.txt"]);
+    assert_eq!(m.line(), "Diterima: besar (2).bin dan 1 lainnya");
+
+    m.wish.send(Wish::Send(vec![src.join("tidak-ada.txt")])).unwrap();
+    assert_eq!(m.end().await, News::Failed("Tidak menemukan tidak-ada.txt.".into()));
+    std::fs::remove_dir_all(src).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_picked_at_the_host_come_here_and_can_be_cancelled() {
+    let src = files::tests::folder();
+    std::fs::write(src.join("a.bin"), noise(6_000_000)).unwrap();
+    let mut m = Mover::new(Spec { kbps: 30_000, ..Default::default() }, vec![src.join("a.bin")]).await;
+    let moving = |n: &News| matches!(n, News::Moving { done, .. } if *done > 200_000);
+    m.wish.send(Wish::Fetch { folder: false }).unwrap();
+    assert_eq!(m.until(moving).await[0], News::Choosing);
+    m.stop.notify_waiters();
+    assert_eq!(m.end().await, News::Idle);
+    until("sisa di viewer dihapus", || names(&m.here).is_empty()).await;
+    until("host berhenti mengirim", || m.line().is_empty()).await;
+
+    m.wish.send(Wish::Fetch { folder: false }).unwrap();
+    assert_eq!(m.end().await, News::Done { what: "a.bin".into(), skipped: 0, place: Some(m.here.join("a.bin")) });
+    assert!(std::fs::read(m.here.join("a.bin")).unwrap() == noise(6_000_000));
+    assert!(m.rig.frames.try_iter().count() > 0);
+    std::fs::remove_dir_all(src).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_who_may_only_watch_cannot_move_files() {
+    let src = files::tests::folder();
+    std::fs::write(src.join("a.bin"), noise(20_000_000)).unwrap();
+    let mut m = Mover::new(Spec { kbps: 20_000, ..Default::default() }, vec![src.join("a.bin")]).await;
+    let denied = News::Failed("PC tujuan hanya mengizinkan melihat.".into());
+    m.wish.send(Wish::Fetch { folder: false }).unwrap();
+    m.until(|n| matches!(n, News::Moving { .. })).await;
+    m.rig.control.set_input(false);
+    assert!(matches!(m.end().await, News::Failed(_)), "izin yang dicabut tidak menghentikan kiriman");
+    until("sisa dihapus", || names(&m.here).is_empty()).await;
+    m.wish.send(Wish::Fetch { folder: false }).unwrap();
+    assert_eq!(m.end().await, denied);
+    m.wish.send(Wish::Send(vec![src.join("a.bin")])).unwrap();
+    assert_eq!(m.end().await, denied);
+    assert!(names(&m.there).is_empty() && names(&m.here).is_empty());
+    std::fs::remove_dir_all(src).unwrap();
+}
+
+/// Jaringan putus sampai sesinya mati: kiriman lanjut dari byte terakhir.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_continues_after_the_session_reconnects() {
+    let src = files::tests::folder();
+    std::fs::write(src.join("a.bin"), noise(8_000_000)).unwrap();
+    let mut m = Mover::new(Spec { kbps: 16_000, ..Default::default() }, vec![src.join("a.bin")]).await;
+    let at = |n: &News| if let News::Moving { done, .. } = n { *done } else { 0 };
+    m.wish.send(Wish::Fetch { folder: false }).unwrap();
+    m.until(|n| at(n) > 3_000_000).await;
+    m.rig.link.down.store(true, Relaxed);
+    let before = m.until(|n| *n == News::Paused).await.iter().map(at).max().unwrap().max(3_000_000);
+    m.rig.link.down.store(false, Relaxed);
+    let after = m.until(|n| at(n) > 0).await;
+    assert!(at(&after[after.len() - 1]) >= before, "mulai lagi dari awal: {after:?}");
+    assert!(!after.contains(&News::Choosing), "bertanya lagi di layar PC tujuan");
+    assert_eq!(m.end().await, News::Done { what: "a.bin".into(), skipped: 0, place: Some(m.here.join("a.bin")) });
+    assert!(std::fs::read(m.here.join("a.bin")).unwrap() == noise(8_000_000), "isi rusak setelah disambung");
+    assert_eq!(names(&m.here), ["a.bin"]);
+    std::fs::remove_dir_all(src).unwrap();
 }
 
 async fn until(what: &str, ok: impl Fn() -> bool) {
@@ -208,7 +334,7 @@ impl Two {
 
     async fn enter(&self, pass: Pass) -> Result<Entered, String> {
         let addr = EndpointAddr::new(self.host.endpoint.id()).with_ip_addr(self.host.endpoint.bound_sockets()[0]);
-        let ((_input, rx), (show, _frames), (tell, mut told)) = (unbounded_channel(), mpsc::channel(), unbounded_channel());
+        let ((_input, rx), (show, _frames), (tell, mut told)) = (unbounded_channel(), mpsc::sync_channel(100_000), unbounded_channel());
         let v = self.viewer.clone();
         let run = tokio::spawn(async move { viewer::run(&v, &Target { addr, pass, me: "PC\u{202E} Penguji\n".into() }, show, Shared::default(), rx, move |s| if let Status::Connected { saved, .. } = s { let _ = tell.send(saved); }).await });
         match tokio::time::timeout(Duration::from_secs(15), told.recv()).await.expect("tidak ada jawaban") {

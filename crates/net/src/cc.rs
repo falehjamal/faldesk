@@ -4,22 +4,34 @@
 use iroh::endpoint::{Controller, ControllerFactory, RttEstimator};
 use std::any::Any;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 const FLOOR: u64 = 256 * 1024;
 
+/// Yang boleh berada di jalan. File punya jatah sendiri, jadi tidak pernah
+/// menghabiskan jendela yang dibutuhkan video.
+#[derive(Debug, Default)]
+pub struct Budget {
+    /// Bitrate target video, dalam bit per detik.
+    pub video: AtomicU32,
+    /// Byte video yang masih antre di host. Selama ada, file menunggu.
+    pub backlog: AtomicU32,
+    /// Byte transfer file yang boleh belum dikonfirmasi; nol bila tidak ada.
+    pub files: AtomicU32,
+}
+
 #[derive(Debug)]
-pub struct MediaCcFactory(pub Arc<AtomicU32>);
+pub struct MediaCcFactory(pub Arc<Budget>);
 
 impl ControllerFactory for MediaCcFactory {
     fn build(self: Arc<Self>, _now: Instant, _mtu: u16) -> Box<dyn Controller> {
-        Box::new(MediaCc { target: self.0.clone(), rtt: Duration::from_millis(50) })
+        Box::new(MediaCc { budget: self.0.clone(), rtt: Duration::from_millis(50) })
     }
 }
 
 #[derive(Debug, Clone)]
-struct MediaCc { target: Arc<AtomicU32>, rtt: Duration }
+struct MediaCc { budget: Arc<Budget>, rtt: Duration }
 
 impl Controller for MediaCc {
     fn on_ack(&mut self, _now: Instant, _sent: Instant, _bytes: u64, _pn: u64, _app_limited: bool, rtt: &RttEstimator) {
@@ -32,8 +44,8 @@ impl Controller for MediaCc {
     fn window(&self) -> u64 {
         // Harus cukup untuk semua yang terkirim sebelum host sadar viewer hilang.
         // Bila penuh, QUIC bungkam sampai beberapa detik setelah jaringan pulih.
-        let bytes_per_sec = self.target.load(Ordering::Relaxed) as f64 / 8.0;
-        FLOOR + (2.0 * bytes_per_sec * (self.rtt.as_secs_f64() + 1.0)) as u64
+        let bytes_per_sec = self.budget.video.load(Relaxed) as f64 / 8.0;
+        FLOOR + (2.0 * bytes_per_sec * (self.rtt.as_secs_f64() + 1.0)) as u64 + self.budget.files.load(Relaxed) as u64
     }
 
     fn clone_box(&self) -> Box<dyn Controller> { Box::new(self.clone()) }

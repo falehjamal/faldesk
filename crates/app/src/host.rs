@@ -1,5 +1,6 @@
 //! Sisi yang dikendalikan: menerima viewer, mengirim layar, menjalankan input.
 use crate::control::{Control, Guest, Source, now_us};
+use crate::files::{self, Line};
 use crate::words::{FORGOTTEN, WRONG_PIN};
 use anyhow::{Context, Result, bail, ensure};
 use rf_media::capture::{Capture, Grab};
@@ -8,12 +9,13 @@ use rf_media::input::Injector;
 use rf_media::pipeline::Pipeline;
 use rf_media::synth::Synth;
 use rf_media::{RECT, Texture};
-use rf_net::{Connection, Node, pair, path, read_msg, write_msg};
+use rf_net::{AbortOnDrop, Budget, Connection, ConnectionError, Node, pair, path, read_msg, write_msg};
+use rf_proto::files::hidden;
 use rf_proto::msg::{Input, ToHost, ToViewer};
 use rf_proto::pacer::Pacer;
 use rf_proto::rate::{RateController, Sample};
 use rf_proto::video::Packetizer;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,13 +35,15 @@ struct Guards { pin: Mutex<pair::Guard>, ask: Mutex<pair::Guard> }
 pub async fn serve(node: &Node, source: Source, control: Arc<Control>) -> Result<()> {
     let guard = Arc::new(Guards::default());
     while let Some(incoming) = node.endpoint.accept().await {
-        let (source, control, guard, bps) = (source.clone(), control.clone(), guard.clone(), node.target_bps.clone());
+        let (source, control, guard, budget) = (source.clone(), control.clone(), guard.clone(), node.budget.clone());
         let me = *node.endpoint.id().as_bytes();
         tokio::spawn(async move {
             let conn = match incoming.await { Ok(c) => c, Err(e) => return tracing::debug!("koneksi gagal: {e}") };
             let who = conn.remote_id().fmt_short().to_string();
-            let r = session(conn.clone(), me, source, &control, &guard, bps).await;
+            let r = session(conn.clone(), me, source, &control, &guard, budget).await;
             control.leave(&conn);
+            // Yang jaringannya putus mungkin kembali untuk melanjutkan kirimannya.
+            if control.guest().is_none() && !matches!(conn.close_reason(), Some(ConnectionError::TimedOut | ConnectionError::Reset)) { control.files.clear().await; }
             match r {
                 Ok(()) => tracing::info!("viewer {who} selesai"),
                 Err(e) => tracing::info!("viewer {who} terputus: {e:#}"),
@@ -57,7 +61,7 @@ struct Live {
     out: Mutex<Out>,
     wake: Condvar,
     want_key: AtomicBool,
-    bps: Arc<AtomicU32>,
+    budget: Arc<Budget>,
     sent: AtomicU64,
     stop: AtomicBool,
     screen: Mutex<RECT>,
@@ -67,6 +71,7 @@ struct Live {
 impl Live {
     fn silent(&self) -> bool { now_us().saturating_sub(self.heard_us.load(Relaxed)) > SILENCE_US }
     fn stopped(&self) -> bool { self.stop.load(Relaxed) }
+    fn bps(&self) -> u32 { self.budget.video.load(Relaxed) }
 }
 
 /// Menghentikan thread video dan pengirim, apa pun sebab sesi berakhir.
@@ -78,10 +83,7 @@ impl Drop for StopOnDrop {
     }
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-impl Drop for AbortOnDrop { fn drop(&mut self) { self.0.abort(); } }
-
-async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<Control>, guard: &Guards, bps: Arc<AtomicU32>) -> Result<()> {
+async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<Control>, guard: &Guards, budget: Arc<Budget>) -> Result<()> {
     let (mut tx, mut rx) = timeout(Duration::from_secs(10), conn.accept_bi()).await.context("viewer diam")??;
     let name = match authenticate(&conn, &mut tx, &mut rx, me, control, guard).await {
         Ok(name) => name,
@@ -95,14 +97,14 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
     };
     let _timer = rf_media::FineTimer::start();
     let saved = control.saved(conn.remote_id());
-    control.enter(Guest { name, since: Instant::now(), conn: conn.clone() });
+    control.enter(Guest { name: name.clone(), since: Instant::now(), conn: conn.clone() });
 
     let rtt = path(&conn).map_or(Duration::from_millis(50), |p| p.rtt);
     let start_bps = if rtt < Duration::from_millis(10) { 8_000_000 } else { 1_000_000 };
-    bps.store(start_bps, Relaxed);
+    budget.video.store(start_bps, Relaxed);
     let (to_viewer, mut messages) = mpsc::unbounded_channel();
     let live = Arc::new(Live {
-        conn: conn.clone(), to_viewer, wake: Condvar::new(), want_key: AtomicBool::new(true), bps,
+        conn: conn.clone(), to_viewer, wake: Condvar::new(), want_key: AtomicBool::new(true), budget: budget.clone(),
         out: Mutex::new(Out { packets: Packetizer::new(120), pacer: Pacer::new(Instant::now()) }),
         sent: AtomicU64::new(0), stop: AtomicBool::new(false), screen: Mutex::new(RECT::default()), heard_us: AtomicU64::new(now_us()),
     });
@@ -126,6 +128,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
     }));
     let (l, c) = (live.clone(), control.clone());
     let _input = AbortOnDrop(tokio::spawn(async move { let _ = inputs(&l, &c).await; }));
+    let _files = AbortOnDrop(tokio::spawn(files::serve(Line { conn: conn.clone(), budget }, control.clone(), name)));
     let mut told_access = None;
 
     let mut rate = RateController::new(start_bps);
@@ -136,7 +139,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
         if live.silent() { live.want_key.store(true, Relaxed); }
         live.heard_us.store(now_us(), Relaxed);
         let access = Some(control.input());
-        if told_access != access { told_access = access; let _ = live.to_viewer.send(ToViewer::Access { input: control.input(), text: true }); }
+        if told_access != access { told_access = access; let _ = live.to_viewer.send(ToViewer::Access { input: control.input(), text: true, files: true }); }
         match m {
             ToHost::Nack { frame, missing } => {
                 let mut o = live.out.lock().unwrap();
@@ -162,7 +165,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
                 };
                 (last, last_sent) = (Instant::now(), sent);
                 let new = rate.update(sample, last);
-                live.bps.store(new, Relaxed);
+                live.budget.video.store(new, Relaxed);
                 tracing::debug!("laju {} kbps, terkirim {} kbps, tiba {} kbps, rtt {:?}, loss {:.1}%", new / 1000, sample.sent_bps / 1000, received_bps / 1000, sample.rtt, sample.loss * 100.0);
             }
             ToHost::PairStart { .. } | ToHost::PairConfirm { .. } | ToHost::Enter { .. } => bail!("pesan pairing di tengah sesi"),
@@ -209,8 +212,7 @@ async fn with_pin(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut rf_ne
 /// Nama datang dari PC lain: batasi panjangnya dan buang karakter kontrol, juga
 /// yang bisa membalik arah tulisan di kartu izin.
 fn tidy(name: String) -> String {
-    let odd = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
-    let name: String = name.chars().filter(|c| !odd(*c)).take(40).collect();
+    let name: String = name.chars().filter(|c| !hidden(*c)).take(40).collect();
     if name.trim().is_empty() { "PC tanpa nama".into() } else { name.trim().into() }
 }
 
@@ -250,8 +252,9 @@ fn sender(live: &Live) {
     while !live.stopped() {
         let mut o = live.out.lock().unwrap();
         if live.silent() { o.pacer.clear(); told = o.packets.head(); }
-        let batch = o.pacer.take(Instant::now(), live.bps.load(Relaxed));
+        let batch = o.pacer.take(Instant::now(), live.bps());
         let (empty, head) = (o.pacer.is_empty(), o.packets.head());
+        live.budget.backlog.store(o.pacer.queued_bytes() as u32, Relaxed);
         if batch.is_empty() && empty && told == head {
             drop(live.wake.wait_timeout(o, Duration::from_millis(100)));
             continue;
@@ -267,6 +270,7 @@ fn sender(live: &Live) {
         }
         thread::sleep(Duration::from_millis(1));
     }
+    live.budget.backlog.store(0, Relaxed);
 }
 
 enum Open { Screen(Capture), Synth(Synth) }
@@ -300,7 +304,7 @@ fn video(live: &Live, source: &Source, ready: oneshot::Sender<(u32, u32)>) -> Re
 
 fn stream(live: &Live, source: &Source, ready: &mut Option<oneshot::Sender<(u32, u32)>>) -> Result<()> {
     let (gpu, mut src) = Open::new(source)?;
-    let mut pipe = Pipeline::new(&gpu, src.size(), live.bps.load(Relaxed))?;
+    let mut pipe = Pipeline::new(&gpu, src.size(), live.bps())?;
     tracing::info!("encoder {}", pipe.describe());
     let mut announce = |size: (u32, u32), area: RECT| {
         *live.screen.lock().unwrap() = area;
@@ -316,7 +320,7 @@ fn stream(live: &Live, source: &Source, ready: &mut Option<oneshot::Sender<(u32,
     let (mut dirty, mut next, mut opening, mut blank) = (false, Instant::now(), true, true);
     while !live.stopped() {
         if live.silent() { thread::sleep(Duration::from_millis(10)); continue; }
-        let bps = live.bps.load(Relaxed);
+        let bps = live.bps();
         let fps = pipe.fps(bps);
         if let Some(d) = next.checked_duration_since(Instant::now()) { thread::sleep(d); }
         let idle = blank || (!dirty && pipe.sharp());
@@ -344,8 +348,8 @@ fn stream(live: &Live, source: &Source, ready: &mut Option<oneshot::Sender<(u32,
         let max = live.conn.max_datagram_size().context("jaringan tidak mendukung datagram")?;
         for e in &out {
             let mut o = live.out.lock().unwrap();
-            let packets = o.packets.packetize(&e.data, e.key, ts, max).context("frame terlalu besar")?.to_vec();
-            o.pacer.push_frame(&packets, e.key);
+            let Out { packets, pacer } = &mut *o;
+            pacer.push_frame(packets.packetize(&e.data, e.key, ts, max).context("frame terlalu besar")?, e.key);
             live.wake.notify_all();
         }
         next = began + Duration::from_secs(1) / fps;

@@ -13,7 +13,7 @@ use jni::{JNIEnv, JavaVM};
 use ndk::native_window::NativeWindow;
 use rf_app::store::{self, Prefs, Recent};
 use rf_app::update::{self, Offer};
-use rf_app::viewer::{self, Pass, Refused, Shared, Show, Status, Target};
+use rf_app::viewer::{self, Pass, Refused, SHOW_QUEUE, Shared, Show, Status, Target};
 use rf_app::words::{FORGOTTEN, explain, pasted};
 use rf_media::android::Player;
 use rf_media::keys::typed;
@@ -341,7 +341,7 @@ async fn session(app: &'static App, to: &str, pass: Pass, shared: Shared, live: 
     if by_login && !app.prefs.lock().unwrap().has_login(key) { return Err(Refused(FORGOTTEN.into()).into()); }
     let recent = Recent { target: peer.id.map_or_else(|| peer.name.clone(), id::show), label: peer.name, key: Some(key) };
     let target = Target { addr: peer.addr, pass, me: app.me.clone() };
-    let (show, frames) = mpsc::channel();
+    let (show, frames) = mpsc::sync_channel(SHOW_QUEUE);
     let s = shared.clone();
     std::thread::Builder::new().name("tampil".into()).spawn(move || paint(app, frames, &s))?;
 
@@ -355,7 +355,7 @@ async fn session(app: &'static App, to: &str, pass: Pass, shared: Shared, live: 
             live.store(true, Relaxed);
             app.tell(Event::Connected, "");
         }
-        Status::Access { input, text } => { knows_text.store(text, Relaxed); app.tell(Event::Access, if input { "kendali" } else { "lihat" }); }
+        Status::Access { input, text, .. } => { knows_text.store(text, Relaxed); app.tell(Event::Access, if input { "kendali" } else { "lihat" }); }
         Status::Live { rtt, route } => app.tell(Event::Live, &format!("{route}  {} ms", rtt.as_millis().max(1))),
         Status::Lost(e) => {
             tracing::warn!("koneksi terputus: {e}");

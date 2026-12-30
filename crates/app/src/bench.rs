@@ -1,8 +1,9 @@
 //! Host dan viewer lengkap di satu proses, lewat jaringan buruk buatan.
 use crate::control::{Control, Source, now_us};
+use crate::files::{self, News};
 use crate::host;
 use crate::paint::{Paint, decode_loop};
-use crate::viewer::{self, Pass, Shared, Show, Status, Target};
+use crate::viewer::{self, Pass, SHOW_QUEUE, Shared, Show, Status, Target};
 use anyhow::{Context, Result, ensure};
 use rf_media::convert::{Converter, Direction, rect};
 use rf_media::synth::{SIZE, Synth, page, psnr, view};
@@ -14,7 +15,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
-pub struct Plan { pub spec: Spec, pub secs: u64, pub cut_secs: u64 }
+pub struct Plan { pub spec: Spec, pub secs: u64, pub cut_secs: u64, /** Transfer sebesar ini selama layar bergulir. */ pub file_mb: u64, /** Dari viewer ke host. */ pub back: bool }
 
 struct Seen { shots: Vec<(u64, u64)>, sharpness: f64 }
 
@@ -29,11 +30,18 @@ pub async fn run(plan: Plan) -> Result<()> {
     let link = Link::start(*h.endpoint.bound_sockets().first().context("host tanpa port")?, plan.spec)?;
     let addr = EndpointAddr::new(h.endpoint.id()).with_ip_addr(link.addr);
     let pin = rf_net::pair::random_pin()?;
-    let control = Control::new(pin.clone(), false, Default::default(), || {});
+    let control = Control::new(pin.clone(), plan.file_mb > 0, Default::default(), || {});
+    let dir = std::env::temp_dir().join(format!("faldesk-bench-{}", std::process::id()));
+    let file = dir.join("contoh.bin");
+    if plan.file_mb > 0 {
+        std::fs::create_dir_all(dir.join("tiba"))?;
+        std::fs::File::create(&file)?.set_len(plan.file_mb * 1_000_000)?;
+        let _ = (control.files.dir.set(dir.join("tiba")), control.files.preset.set(vec![file.clone()]));
+    }
     let host_end = h.endpoint.clone();
     let server = tokio::spawn(async move { host::serve(&h, Source::Synthetic(active), control).await });
 
-    let (show, frames) = mpsc::channel::<Show>();
+    let (show, frames) = mpsc::sync_channel::<Show>(SHOW_QUEUE);
     let shared = Shared::default();
     let s = shared.clone();
     let painter = std::thread::spawn(move || paint(frames, &s, active));
@@ -50,6 +58,16 @@ pub async fn run(plan: Plan) -> Result<()> {
         r
     });
 
+    let (wish, wishes) = tokio::sync::mpsc::unbounded_channel();
+    let moved = Arc::new(std::sync::Mutex::new(None));
+    let (m, asked) = (moved.clone(), Instant::now());
+    let mover = tokio::spawn(files::run(shared.link.subscribe(), wishes, Default::default(), dir.join("tiba"), move |n| match n {
+        News::Done { .. } => *m.lock().unwrap() = Some(asked.elapsed()),
+        News::Failed(e) => println!("  transfer gagal: {e}"),
+        _ => {}
+    }));
+    if plan.file_mb > 0 { wish.send(if plan.back { rf_media::bar::Wish::Send(vec![file]) } else { rf_media::bar::Wish::Fetch { folder: false } })?; }
+
     let t = Instant::now();
     let mut peak = 0;
     let mut prev = 0;
@@ -64,10 +82,12 @@ pub async fn run(plan: Plan) -> Result<()> {
         let down = plan.cut_secs > 0 && (cut_at..cut_at + plan.cut_secs).contains(&now);
         if link.down.swap(down, Relaxed) && !down { up_at = Some(now_us()); }
     }
+    mover.abort();
     drop(input);
     client.await??;
     host_end.close().await;
     server.abort();
+    if plan.file_mb > 0 { let _ = std::fs::remove_dir_all(&dir); }
     let seen = painter.join().map_err(|_| anyhow::anyhow!("thread decode panik"))??;
     ensure!(!seen.shots.is_empty(), "tidak ada gambar yang sampai");
 
@@ -84,6 +104,10 @@ pub async fn run(plan: Plan) -> Result<()> {
         plan.spec.loss_pct, plan.spec.delay_ms, plan.spec.kbps, plan.cut_secs, (seen.shots[0].1 - began) / 1000, pick(0.5), pick(0.95), freeze / 1000,
         prev * 8 / 1000 / plan.secs, peak * 8 / 1000, shared.key_requests.load(Relaxed), connects.load(Relaxed), back.unwrap_or_else(|| "-".into()), seen.sharpness,
     );
+    if plan.file_mb > 0 {
+        let took = *moved.lock().unwrap();
+        println!("  file {} MB: {}", plan.file_mb, took.map_or("belum selesai".into(), |t| format!("{:.1} dtk, rata-rata {:.1} MB/dtk", t.as_secs_f64(), plan.file_mb as f64 / t.as_secs_f64())));
+    }
     Ok(())
 }
 

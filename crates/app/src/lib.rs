@@ -5,6 +5,8 @@ pub mod bench;
 pub mod control;
 #[cfg(not(target_os = "android"))]
 pub mod core;
+#[cfg(not(target_os = "android"))]
+pub mod files;
 #[cfg(windows)]
 pub mod host;
 #[cfg(windows)]

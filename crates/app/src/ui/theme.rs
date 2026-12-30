@@ -35,18 +35,16 @@ pub fn set_look(ctx: &egui::Context, look: Look) {
 
 /// Memakai huruf bawaan sistem, jadi menyatu dengan sekitarnya dan exe tetap kecil.
 pub fn install(ctx: &egui::Context) {
-    let mut f = FontDefinitions::default();
-    let fallback = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let mut f = FontDefinitions::empty();
     // Berkas pertama yang ada, dan ketebalannya bila hurufnya variabel.
     let mut family = |family: FontFamily, name: &str, files: &[(&str, f32)]| {
         let found = files.iter().find_map(|(n, w)| std::fs::read(n).ok().map(|b| (b, *w)));
-        let mut list = fallback.clone();
         if let Some((bytes, weight)) = found {
             let mut data = FontData::from_owned(bytes);
             if weight > 0.0 { data.tweak.coords.push(b"wght", weight); }
             f.font_data.insert(name.into(), Arc::new(data));
-            list.insert(0, name.into());
         }
+        let list = if f.font_data.contains_key(name) { vec![name.into()] } else { vec![] };
         f.families.insert(family, list);
     };
     let semi = FontFamily::Name("semi".into());
@@ -55,11 +53,13 @@ pub fn install(ctx: &egui::Context) {
         family(FontFamily::Proportional, "sf", &[(SF, 400.0)]);
         family(semi, "sf-semi", &[(SF, 600.0)]);
     } else {
-        family(FontFamily::Proportional, "segoe", &[(r"C:\Windows\Fonts\segoeui.ttf", 0.0)]);
-        family(semi, "segoe-semi", &[(r"C:\Windows\Fonts\seguisb.ttf", 0.0), (r"C:\Windows\Fonts\segoeuib.ttf", 0.0)]);
+        family(FontFamily::Proportional, "segoe", &[(r"C:\Windows\Fonts\segoeui.ttf", 0.0), (r"C:\Windows\Fonts\tahoma.ttf", 0.0), (r"C:\Windows\Fonts\arial.ttf", 0.0)]);
+        family(semi, "segoe-semi", &[(r"C:\Windows\Fonts\seguisb.ttf", 0.0), (r"C:\Windows\Fonts\segoeuib.ttf", 0.0), (r"C:\Windows\Fonts\tahomabd.ttf", 0.0), (r"C:\Windows\Fonts\arialbd.ttf", 0.0)]);
         // Windows 11 lalu Windows 10; kode ikonnya sama.
         family(FontFamily::Name("icon".into()), "segoe-icon", &[(r"C:\Windows\Fonts\SegoeIcons.ttf", 0.0), (r"C:\Windows\Fonts\segmdl2.ttf", 0.0)]);
     }
+    let main = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    f.families.insert(FontFamily::Monospace, main);
     ctx.set_fonts(f);
 
     for (theme, i, mut v) in [(Theme::Light, LIGHT, Visuals::light()), (Theme::Dark, DARK, Visuals::dark())] {

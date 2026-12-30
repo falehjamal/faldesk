@@ -1,5 +1,6 @@
 //! Protokol FalDesk: murni logika, tanpa I/O dan tanpa Windows, supaya
 //! perilaku di jaringan buruk bisa diuji cepat dan deterministik.
+pub mod files;
 pub mod id;
 pub mod msg;
 pub mod pacer;

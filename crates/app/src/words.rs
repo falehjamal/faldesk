@@ -46,7 +46,7 @@ pub fn explain(e: &anyhow::Error) -> String {
     }
 }
 
-fn capital(s: &str) -> String {
+pub fn capital(s: &str) -> String {
     let mut c = s.chars();
     let mut t = c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default();
     if !t.ends_with('.') { t.push('.'); }

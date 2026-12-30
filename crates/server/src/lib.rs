@@ -4,7 +4,7 @@ use anyhow::{Context, Result, anyhow};
 use iroh::endpoint::{Connection, presets};
 use iroh::{Endpoint, EndpointId, RelayMode, SecretKey, TransportAddr};
 use iroh_relay::server::{self as relay, Access, AccessControl, CertConfig, ClientRateLimit, ClientRequest, QuicConfig, RelayConfig, TlsConfig};
-use rf_net::{ServerCode, read_msg, write_msg};
+use rf_net::{AbortOnDrop, ServerCode, read_msg, write_msg};
 use rf_proto::ID_ALPN;
 use rf_proto::id;
 use rf_proto::msg::{FromServer, ToServer};
@@ -33,9 +33,6 @@ pub struct Config {
 const RELAY_BYTES_PER_SEC: u32 = 25_000_000 / 8;
 
 pub struct Server { pub code: ServerCode, endpoint: Endpoint, _relay: relay::Server, _task: AbortOnDrop }
-
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-impl Drop for AbortOnDrop { fn drop(&mut self) { self.0.abort(); } }
 
 impl Server {
     pub async fn start(c: Config) -> Result<Self> {
