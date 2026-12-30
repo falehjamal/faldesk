@@ -30,7 +30,15 @@ jobs:
       - name: Tes, termasuk lewat nginx
         env:
           RF_NGINX: /usr/sbin/nginx
-        run: cargo test -p rf-proto -p rf-server
+        shell: bash
+        # Galatnya ditaruh di ringkasan, yang bisa dibaca tanpa login; log lengkapnya tidak.
+        run: |
+          cargo test --no-fail-fast -p rf-proto -p rf-server 2>&1 | tee uji.log || {
+            text=$(grep -vE '^ *(Compiling|Downloaded|Downloading|Updating)|[.]{3} ok$|^$' uji.log | tail -c 3500)
+            text=${text//'%'/%25}
+            echo "::error title=Tes gagal::${text//$'\n'/%0A}"
+            exit 1
+          }
       - name: Buat paket
         run: |
           cargo build --release -p rf-server --target x86_64-unknown-linux-musl
