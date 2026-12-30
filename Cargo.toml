@@ -41,7 +41,34 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 1
 debug = false
+# Dioptimalkan untuk ukuran, kecuali yang dilewati setiap frame dan setiap paket.
+# panic tetap unwind: satu tugas yang gagal tidak boleh menutup seluruh aplikasi.
 [profile.release]
-lto = "thin"
-codegen-units = 4
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
 strip = true
+[profile.release.package.rf-proto]
+opt-level = 3
+[profile.release.package.rf-media]
+opt-level = 3
+[profile.release.package.rf-net]
+opt-level = 3
+[profile.release.package.bytes]
+opt-level = 3
+[profile.release.package.iroh]
+opt-level = 3
+[profile.release.package.iroh-relay]
+opt-level = 3
+[profile.release.package.noq]
+opt-level = 3
+[profile.release.package.noq-proto]
+opt-level = 3
+[profile.release.package.noq-udp]
+opt-level = 3
+[profile.release.package.ring]
+opt-level = 3
+[profile.release.package.rustls]
+opt-level = 3
+[profile.release.package.tokio]
+opt-level = 3

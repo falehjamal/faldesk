@@ -167,7 +167,7 @@ cargo run -p faldesk --bin FalDesk -- --setup
 
 ## Hasil ukur
 
-Versi rilis (`FalDesk.exe` 22 MB), Intel UHD 620 dengan daya baterai, 1920x1080. Isinya halaman teks yang digulir terus, lalu diam.
+Versi rilis (`FalDesk.exe` 17 MB), Intel UHD 620 dengan daya baterai, 1920x1080. Isinya halaman teks yang digulir terus, lalu diam.
 Ketajaman dalam dB terhadap gambar asli; di atas 35 teks sulit dibedakan. Delay dihitung dari capture sampai
 selesai decode.
 
