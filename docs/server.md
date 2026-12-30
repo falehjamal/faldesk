@@ -1,0 +1,57 @@
+# Server internet
+
+Hanya perlu bila FalDesk dipakai di luar satu jaringan lokal.
+
+Satu VPS kecil dengan IP publik. Server hanya memasangkan ID dengan PC dan meneruskan data terenkripsi; ia tidak bisa
+melihat layar atau PIN.
+
+## Di belakang nginx (Ubuntu atau Debian, x86_64)
+
+1. Arahkan domain ke VPS dengan A record. Jangan lewat proxy seperti Cloudflare, karena UDP tidak bisa lewat sana.
+2. Buka di firewall panel VPS: TCP 80, TCP 443, UDP 443, dan UDP 444.
+3. Di VPS:
+
+```sh
+curl -fL https://github.com/falehjamal/faldesk/releases/download/server/faldesk-server.tar.gz | tar xz
+sudo ./faldesk-server/install.sh domain-kamu.com email@kamu.com
+```
+
+Skrip itu memasang nginx dan certbot bila belum ada, server sebagai layanan systemd `faldesk`, halaman unduhan di
+domain itu, dan HTTPS. Situs nginx lain tidak disentuh. Memperbarui: jalankan dua baris yang sama lagi. Di akhir ia
+mencetak **kode server**, yang bisa dilihat lagi dengan `sudo cat /var/lib/faldesk/kode.txt`.
+
+Cadangkan `/var/lib/faldesk/server.key` dan `ids.txt`. Kunci itu ada di semua aplikasi yang sudah dibagikan, jadi bila
+hilang semuanya harus diganti.
+
+| Keperluan | Perintah |
+|---|---|
+| Keadaan | `systemctl status faldesk` |
+| Catatan | `journalctl -u faldesk -n 50` |
+| Mulai ulang | `sudo systemctl restart faldesk` |
+
+Setiap PC yang membuka FalDesk memakai dua sambungan nginx selama terbuka. Bawaan Ubuntu 768 per inti CPU, jadi
+naikkan `worker_connections` di `/etc/nginx/nginx.conf` sebelum ada ratusan PC yang terbuka bersamaan.
+
+## Tanpa nginx dan tanpa domain
+
+```sh
+cargo build --release -p rf-server
+sudo ./target/release/faldesk-server --public IP_PUBLIK --data /var/lib/faldesk
+```
+
+TCP dan UDP di 443, serta UDP 444. Kode server dicetak saat mulai, dan bisa ditempel di Pengaturan aplikasi yang tidak
+membawa kode bawaan.
+
+## Merilis
+
+1. Sekali saja: simpan kode server sebagai secret `FALDESK_SERVER` di GitHub (Settings, Secrets and variables, Actions).
+2. Naikkan `version` di `Cargo.toml`, lalu kirim tag dengan nomor yang sama:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+[`release.yml`](../.github/workflows/release.yml) membuat `FalDesk.exe` dan `FalDesk.dmg` yang sudah membawa
+kode server, lalu menerbitkannya. Tautan di halaman unduhan selalu menuju rilis terbaru. Untuk mencoba tanpa menerbitkan, jalankan
+workflow **Rilis** dari tab Actions. Server punya workflow sendiri, `server.yml`, yang jalan saat kodenya berubah.

@@ -1,41 +1,60 @@
+<div align="center">
+
 <img src="crates/app/assets/icon.svg" width="96" alt="">
 
 # FalDesk
 
-**Lightweight. Fast. Reliable.**
+**Remote desktop yang ringan, cepat, dan open source.**
 
-Mengendalikan PC Windows dari Windows atau Mac, ditulis dengan Rust. Di LAN bekerja tanpa server dan tanpa internet.
-Di luar LAN memakai P2P, atau relay milik sendiri bila P2P tidak bisa. Jalurnya dipilih otomatis dan
-berpindah tanpa memutus sesi. Ini masih prototipe.
+Kendalikan PC Windows dari Windows atau Mac. Ditulis dengan Rust.
+
+[Unduh](https://github.com/falehjamal/faldesk/releases/latest) · [Situs](https://faldesk.faleh.id) · [Laporkan masalah](https://github.com/falehjamal/faldesk/issues)
+
+<picture>
+  <source srcset="packaging/server/web/app-dark.png" media="(prefers-color-scheme: dark)">
+  <img src="packaging/server/web/app-light.png" width="760" alt="Jendela utama FalDesk: ID dan PIN PC ini di kiri, daftar PC lain di kanan">
+</picture>
+
+</div>
+
+## Fitur
+
+- **Satu berkas.** Bisa dipasang atau langsung dipakai, tanpa akun.
+- **Tanpa server di jaringan lokal.** PC lain di jaringan yang sama ditemukan otomatis.
+- **Lewat internet** dengan P2P, atau relay di [server milik sendiri](docs/server.md) bila P2P tidak bisa.
+- **Teks tetap tajam** di jaringan lambat; yang dikurangi fps, bukan ketajaman.
+- **Terenkripsi.** Relay tidak bisa melihat layar, dan PIN tidak pernah dikirim.
+
+## Instalasi
+
+Unduh dari [halaman rilis](https://github.com/falehjamal/faldesk/releases/latest):
+
+| Sistem | Berkas | Cara |
+|---|---|---|
+| Windows | `FalDesk.exe` | Buka, lalu pilih **Pasang** atau **Pakai tanpa memasang** |
+| Mac (macOS 12 ke atas) | `FalDesk.dmg` | Buka, lalu seret FalDesk ke Applications |
+
+Aplikasinya belum ditandatangani, jadi sistem akan memberi peringatan saat pertama dibuka:
+
+- **Windows:** pilih **More info**, lalu **Run anyway**.
+- **Mac:** buka **System Settings > Privacy & Security**, lalu pilih **Open Anyway**. Izinkan juga akses jaringan lokal.
+
+Untuk memperbarui di Windows, buka exe versi baru. Untuk menghapus, lewat Setelan Windows, Aplikasi.
 
 ## Memakai
 
-Buka `FalDesk.exe`. Saat pertama kali, pilih **Pasang**, atau **Pakai tanpa memasang** untuk sekali pakai. Pemasangan
-butuh izin administrator sekali, untuk menaruhnya di Program Files dan membuka Windows Firewall. Exe versi baru
-menawarkan **Perbarui**; menghapusnya lewat Setelan Windows, Aplikasi. ID dan pengaturan tidak ikut terhapus.
+1. Buka FalDesk di kedua komputer.
+2. Pilih PC tujuan dari daftar, atau ketik ID atau namanya.
+3. Masukkan PIN yang tampil di PC tujuan.
 
-Bagian kiri menampilkan ID dan PIN PC ini, bagian kanan PC lain yang bisa dikendalikan. Pilih PC dari daftar, atau
-ketik ID atau namanya, lalu masukkan PIN yang tampil di PC itu.
+| Memasukkan PIN | PC yang sedang dikendalikan |
+|---|---|
+| ![Kotak untuk memasukkan PIN PC tujuan](docs/gambar/pin.png) | ![Nama yang tersambung tampil di kiri, dengan tombol Putuskan](docs/gambar/dikendalikan.png) |
 
-- **Mengendalikan / Melihat saja** dan **Terima koneksi** berlaku seketika, juga saat sesi sedang berjalan.
-- Saat ada yang tersambung, namanya tampil di kiri dengan tombol **Putuskan**.
-- Di layar penuh, bilah kontrol muncul saat kursor menyentuh tepi atas.
-- Bila dipakai tanpa memasang dan Windows Firewall bertanya, izinkan untuk jenis jaringan yang dipakai.
+Bila Windows Firewall bertanya, izinkan. Di layar penuh, bilah kontrol muncul saat kursor menyentuh tepi atas.
 
-`faldesk-cli.exe` melakukan hal yang sama tanpa jendela utama; lihat `faldesk-cli help`.
-
-## Mac
-
-Mac bisa mengendalikan PC Windows; Mac yang dikendalikan belum ada. Perlu macOS 12 ke atas, Apple Silicon atau
-Intel. Salin folder proyek ini (tanpa `target`) ke Mac, lalu dengan Xcode Command Line Tools (`xcode-select --install`) dan Rust terpasang:
-
-```sh
-bash packaging/macos/build.sh
-```
-
-Hasilnya `target/macos/FalDesk.app` dan `FalDesk.dmg`. Saat pertama dibuka, izinkan akses jaringan lokal, kalau tidak
-PC lain tidak akan terlihat. Tanpa sertifikat Developer ID, aplikasinya hanya untuk Mac tempat ia dibuat; cara
-menandatanganinya ada di awal skrip.
+<details>
+<summary>Tombol keyboard di Mac</summary>
 
 | Di Mac | Di Windows |
 |---|---|
@@ -44,157 +63,47 @@ menandatanganinya ada di awal skrip.
 | Option, Control, Shift | Alt, Ctrl, Shift |
 | Control+Command+F | tidak dikirim; layar penuh di Mac |
 
-Kode Mac bisa diperiksa dari Windows, tanpa hasil yang bisa dijalankan, dengan
-`bash packaging/macos/check-from-windows.sh` di Git Bash.
+</details>
 
-## Server internet
+## Build dari kode
 
-Satu VPS kecil dengan IP publik. Server hanya memasangkan ID dengan PC dan meneruskan data terenkripsi; ia tidak bisa
-melihat layar atau PIN.
-
-### Di belakang nginx (Ubuntu atau Debian, x86_64)
-
-1. Arahkan domain ke VPS dengan A record. Jangan lewat proxy seperti Cloudflare, karena UDP tidak bisa lewat sana.
-2. Buka di firewall panel VPS: TCP 80, TCP 443, UDP 443, dan UDP 444.
-3. Di VPS:
+Perlu [Rust](https://rustup.rs) versi stabil, ditambah Visual Studio Build Tools (C++) di Windows atau Xcode Command
+Line Tools di Mac.
 
 ```sh
-curl -fL https://github.com/falehjamal/faldesk/releases/download/server/faldesk-server.tar.gz | tar xz
-sudo ./faldesk-server/install.sh faldesk.faleh.id email@kamu.com
+git clone https://github.com/falehjamal/faldesk.git
+cd faldesk
 ```
 
-Skrip itu memasang nginx dan certbot bila belum ada, server sebagai layanan systemd `faldesk`, halaman unduhan di
-domain itu, dan HTTPS. Situs nginx lain tidak disentuh. Memperbarui: jalankan dua baris yang sama lagi. Di akhir ia
-mencetak **kode server**, yang bisa dilihat lagi dengan `sudo cat /var/lib/faldesk/kode.txt`.
+| Sistem | Perintah | Hasil |
+|---|---|---|
+| Windows | `cargo build --release -p faldesk` | `target/release/FalDesk.exe` |
+| Mac | `bash packaging/macos/build.sh` | `target/macos/FalDesk.dmg` |
 
-Cadangkan `/var/lib/faldesk/server.key` dan `ids.txt`. Kunci itu ada di semua aplikasi yang sudah dibagikan, jadi bila
-hilang semuanya harus diganti.
+Hasil build sendiri bekerja di jaringan lokal. Untuk internet, pasang [server sendiri](docs/server.md) lalu tempel
+kodenya di Pengaturan.
 
-| Keperluan | Perintah |
-|---|---|
-| Keadaan | `systemctl status faldesk` |
-| Catatan | `journalctl -u faldesk -n 50` |
-| Mulai ulang | `sudo systemctl restart faldesk` |
+## Status
 
-Setiap PC yang membuka FalDesk memakai dua sambungan nginx selama terbuka. Bawaan Ubuntu 768 per inti CPU, jadi
-naikkan `worker_connections` di `/etc/nginx/nginx.conf` sebelum ada ratusan PC yang terbuka bersamaan.
+FalDesk masih prototipe. Yang perlu diketahui:
 
-### Tanpa nginx dan tanpa domain
+- Mac baru bisa mengendalikan, belum bisa dikendalikan, dan belum diuji di Mac sungguhan.
+- Belum ada clipboard, transfer file, dan audio.
+- Layar UAC dan layar login Windows belum bisa dikendalikan.
+
+Daftar lengkapnya ada di [batasan saat ini](docs/pengembangan.md#batasan-saat-ini).
+
+## Berkontribusi
+
+Laporan masalah dan pull request diterima. Untuk perubahan besar, buka issue dulu supaya bisa dibahas. Sebelum
+mengirim, jalankan:
 
 ```sh
-cargo build --release -p rf-server
-sudo ./target/release/faldesk-server --public IP_PUBLIK --data /var/lib/faldesk
-```
-
-TCP dan UDP di 443, serta UDP 444. Kode server dicetak saat mulai, dan bisa ditempel di Pengaturan aplikasi yang tidak
-membawa kode bawaan.
-
-## Merilis
-
-1. Sekali saja: simpan kode server sebagai secret `FALDESK_SERVER` di GitHub (Settings, Secrets and variables, Actions).
-2. Naikkan `version` di `Cargo.toml`, lalu kirim tag dengan nomor yang sama:
-
-```sh
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-`.github/workflows/release.yml` membuat `FalDesk.exe` dan `FalDesk.dmg` yang sudah membawa kode server, lalu
-menerbitkannya. Tautan di halaman unduhan selalu menuju rilis terbaru. Untuk mencoba tanpa menerbitkan, jalankan
-workflow **Rilis** dari tab Actions. Server punya workflow sendiri, `server.yml`, yang jalan saat kodenya berubah.
-
-## Cara kerja
-
-| Crate | Isi |
-|---|---|
-| `crates/proto` | Pesan, pemecahan frame, kirim ulang, laju, kualitas. Logika murni tanpa I/O, jadi mudah diuji. |
-| `crates/media` | Yang bergantung pada sistem. Windows: capture DXGI, H.264 di GPU, tampilan D3D11, input. Mac: `mac.rs`, jendela dan decode lewat AVFoundation. |
-| `crates/net` | QUIC lewat `iroh`, penemuan mDNS, pencarian ID, pairing PIN, dan peniru jaringan buruk. |
-| `crates/server` | Server internet: relay dan daftar ID. Tidak bergantung pada Windows. |
-| `crates/app` | Host, viewer, dan aplikasinya: `core.rs` menggerakkan, `ui/` menggambar dengan `egui`, `cli.rs` baris perintah. |
-
-Keputusan yang tidak terlihat langsung dari kodenya:
-
-- **Ketajaman didahulukan, fps mengalah.** QP dipilih sendiri per frame (`quality.rs`). Pengatur bitrate bawaan
-  encoder membuat teks buram beberapa detik di bandwidth rendah.
-- **Di bawah 5 Mbps, layar diam ditajamkan per pita** (`pipeline.rs`). Tiap pita langsung tajam, bukan seluruh
-  layar sedikit demi sedikit, yang butuh hampir dua kali lebih banyak data.
-- **Tidak ada keyframe berkala.** Paket hilang diminta ulang; keyframe hanya bila itu gagal.
-- **Laju diatur dari delay, bukan dari paket hilang.** Paket hilang tanpa antrean adalah gangguan WiFi biasa.
-- **Relay selalu disiapkan sebagai cadangan**, juga saat sesi berjalan di LAN. Jalur langsung yang diam 2 detik
-  ditinggalkan.
-- **Host berhenti mengirim bila viewer diam 0,7 detik**, dan melepas semua tombol yang sedang ditahan.
-- **Kode server memuat kunci server**, dan sambungan diperiksa langsung terhadap kunci itu (`server_code.rs`). Di
-  belakang nginx, TCP memakai sertifikat domain seperti situs biasa, tapi pencarian ID dan isi sesi tetap diperiksa
-  terhadap kunci, bukan terhadap CA.
-- **TCP lewat nginx, UDP langsung.** nginx tidak perlu tahu soal UDP, dan jaringan yang hanya mengizinkan HTTPS tetap
-  bisa memakai relay.
-- **CRT ditautkan statis** (`.cargo/config.toml`), supaya exe tidak butuh VCRUNTIME140.dll.
-- **PIN tidak pernah dikirim** (SPAKE2). Lima tebakan salah mengunci pairing, makin lama tiap kali.
-
-## Menguji
-
-```powershell
 cargo test --workspace
 ```
 
-Ikon dibuat ulang dari `crates/app/assets/icon.svg` dengan `python crates/app/assets/make-icons.py`.
+Susunan kode dan alasan di baliknya ada di [docs/pengembangan.md](docs/pengembangan.md).
 
-Tes yang membaca layar atau menggerakkan mouse sungguhan harus diminta:
+## Lisensi
 
-```powershell
-cargo test --workspace -- --ignored --test-threads 1
-```
-
-Server di belakang nginx sungguhan, dengan konfigurasi yang dipasang di VPS:
-
-```powershell
-$env:RF_NGINX = "C:/laragon/bin/nginx/nginx-1.30.4/nginx.exe"; cargo test -p rf-server
-```
-
-Host dan viewer lengkap lewat jaringan buruk buatan:
-
-```powershell
-faldesk-cli bench --kbps 1500 --delay 20 --loss 1
-```
-
-Potret semua keadaan antarmuka dengan data contoh, hanya di build pengembangan:
-
-```powershell
-$env:RF_SHOTS = "folder"; cargo run -p faldesk --bin FalDesk
-cargo run -p faldesk --bin FalDesk -- --setup
-```
-
-## Hasil ukur
-
-Versi rilis (`FalDesk.exe` 17 MB), Intel UHD 620 dengan daya baterai, 1920x1080. Isinya halaman teks yang digulir terus, lalu diam.
-Ketajaman dalam dB terhadap gambar asli; di atas 35 teks sulit dibedakan. Delay dihitung dari capture sampai
-selesai decode.
-
-| Jaringan | Gulir | Delay (median) | Tajam saat diam |
-|---|---|---|---|
-| LAN | 58 fps | 18 ms | 42 dB |
-| 8 Mbps, 5% paket hilang | 39 fps | 30 ms | 42 dB |
-| 1,5 Mbps, RTT 40 ms, 1% hilang | 27 fps | 87 ms | 37 dB |
-| 500 kbps, RTT 80 ms, 1% hilang | 5 fps | 141 ms | 31-36 dB |
-
-Jaringan putus 3 detik: gambar kembali 0,3 detik setelah pulih. Putus 10 detik: 2,3 detik, tanpa memasukkan PIN lagi.
-LAN mati di tengah sesi: gambar berhenti sekitar 2 detik, lalu lanjut lewat relay tanpa menyambung ulang.
-
-## Batasan saat ini
-
-- Versi Mac sudah lolos pemeriksaan kompilator dan tes logikanya, tapi belum pernah dijalankan di Mac sungguhan.
-- Mac belum bisa dikendalikan. Itu perlu ScreenCaptureKit, encoder VideoToolbox, dan CGEvent, serta izin Perekaman
-  Layar dan Aksesibilitas dari pengguna.
-- Baru diuji di satu PC (host, viewer, dan server di mesin yang sama) dengan GPU Intel. NVIDIA, AMD, dan dua PC fisik belum.
-- P2P menembus NAT di internet sungguhan belum diuji.
-- Izin mengendalikan atau melihat saja berlaku untuk siapa pun yang tersambung, belum bisa dibedakan per viewer.
-- Menutup jendela utama menghentikan host; belum ada ikon di area notifikasi atau mulai otomatis bersama Windows.
-- Orang yang tahu ID host bisa mengunci pairing sementara dengan sengaja memasukkan PIN salah.
-- Layar UAC dan layar login tidak bisa dikendalikan; itu butuh Windows service.
-- Tombol Windows, Alt+Tab, dan Ctrl+Alt+Del masih ditangkap PC pengendali.
-- Bentuk kursor mengikuti PC pengendali, bukan host.
-- Warna dikirim 4:2:0, jadi teks kecil berwarna bisa sedikit pudar di tepinya.
-- Belum ada clipboard, transfer file, audio, dan monitor yang diputar.
-- PIN acak tiap kali aplikasi dibuka. Kunci identitas disimpan di `%LOCALAPPDATA%\FalDesk` tanpa enkripsi tambahan.
-- Exe dan dmg belum ditandatangani. Windows memberi peringatan, dan Mac menolak sampai diizinkan di Privacy & Security.
+[MIT](LICENSE)

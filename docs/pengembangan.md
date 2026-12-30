@@ -1,0 +1,106 @@
+# Pengembangan
+
+Cara membuild ada di [README](../README.md#build-dari-kode).
+
+## Cara kerja
+
+| Crate | Isi |
+|---|---|
+| `crates/proto` | Pesan, pemecahan frame, kirim ulang, laju, kualitas. Logika murni tanpa I/O, jadi mudah diuji. |
+| `crates/media` | Yang bergantung pada sistem. Windows: capture DXGI, H.264 di GPU, tampilan D3D11, input. Mac: `mac.rs`, jendela dan decode lewat AVFoundation. |
+| `crates/net` | QUIC lewat `iroh`, penemuan mDNS, pencarian ID, pairing PIN, dan peniru jaringan buruk. |
+| `crates/server` | Server internet: relay dan daftar ID. Tidak bergantung pada Windows. |
+| `crates/app` | Host, viewer, dan aplikasinya: `core.rs` menggerakkan, `ui/` menggambar dengan `egui`, `cli.rs` baris perintah. |
+
+Keputusan yang tidak terlihat langsung dari kodenya:
+
+- **Ketajaman didahulukan, fps mengalah.** QP dipilih sendiri per frame (`quality.rs`). Pengatur bitrate bawaan
+  encoder membuat teks buram beberapa detik di bandwidth rendah.
+- **Di bawah 5 Mbps, layar diam ditajamkan per pita** (`pipeline.rs`). Tiap pita langsung tajam, bukan seluruh
+  layar sedikit demi sedikit, yang butuh hampir dua kali lebih banyak data.
+- **Tidak ada keyframe berkala.** Paket hilang diminta ulang; keyframe hanya bila itu gagal.
+- **Laju diatur dari delay, bukan dari paket hilang.** Paket hilang tanpa antrean adalah gangguan WiFi biasa.
+- **Relay selalu disiapkan sebagai cadangan**, juga saat sesi berjalan di LAN. Jalur langsung yang diam 2 detik
+  ditinggalkan.
+- **Host berhenti mengirim bila viewer diam 0,7 detik**, dan melepas semua tombol yang sedang ditahan.
+- **Kode server memuat kunci server**, dan sambungan diperiksa langsung terhadap kunci itu (`server_code.rs`). Di
+  belakang nginx, TCP memakai sertifikat domain seperti situs biasa, tapi pencarian ID dan isi sesi tetap diperiksa
+  terhadap kunci, bukan terhadap CA.
+- **TCP lewat nginx, UDP langsung.** nginx tidak perlu tahu soal UDP, dan jaringan yang hanya mengizinkan HTTPS tetap
+  bisa memakai relay.
+- **CRT ditautkan statis** (`.cargo/config.toml`), supaya exe tidak butuh VCRUNTIME140.dll.
+- **PIN tidak pernah dikirim** (SPAKE2). Lima tebakan salah mengunci pairing, makin lama tiap kali.
+
+## Baris perintah
+
+`faldesk-cli.exe` melakukan hal yang sama dengan aplikasinya, tanpa jendela utama; lihat `faldesk-cli help`.
+
+## Menguji
+
+```powershell
+cargo test --workspace
+```
+
+Ikon dibuat ulang dari `crates/app/assets/icon.svg` dengan `python crates/app/assets/make-icons.py`.
+
+Tes yang membaca layar atau menggerakkan mouse sungguhan harus diminta:
+
+```powershell
+cargo test --workspace -- --ignored --test-threads 1
+```
+
+Server di belakang nginx sungguhan, dengan konfigurasi yang dipasang di VPS:
+
+```powershell
+$env:RF_NGINX = "C:/laragon/bin/nginx/nginx-1.30.4/nginx.exe"; cargo test -p rf-server
+```
+
+Host dan viewer lengkap lewat jaringan buruk buatan:
+
+```powershell
+faldesk-cli bench --kbps 1500 --delay 20 --loss 1
+```
+
+Potret semua keadaan antarmuka dengan data contoh, hanya di build pengembangan:
+
+```powershell
+$env:RF_SHOTS = "folder"; cargo run -p faldesk --bin FalDesk
+cargo run -p faldesk --bin FalDesk -- --setup
+```
+
+Kode Mac bisa diperiksa dari Windows, tanpa hasil yang bisa dijalankan, dengan
+`bash packaging/macos/check-from-windows.sh` di Git Bash.
+
+## Hasil ukur
+
+Versi rilis (`FalDesk.exe` 17 MB), Intel UHD 620 dengan daya baterai, 1920x1080. Isinya halaman teks yang digulir terus, lalu diam.
+Ketajaman dalam dB terhadap gambar asli; di atas 35 teks sulit dibedakan. Delay dihitung dari capture sampai
+selesai decode.
+
+| Jaringan | Gulir | Delay (median) | Tajam saat diam |
+|---|---|---|---|
+| LAN | 58 fps | 18 ms | 42 dB |
+| 8 Mbps, 5% paket hilang | 39 fps | 30 ms | 42 dB |
+| 1,5 Mbps, RTT 40 ms, 1% hilang | 27 fps | 87 ms | 37 dB |
+| 500 kbps, RTT 80 ms, 1% hilang | 5 fps | 141 ms | 31-36 dB |
+
+Jaringan putus 3 detik: gambar kembali 0,3 detik setelah pulih. Putus 10 detik: 2,3 detik, tanpa memasukkan PIN lagi.
+LAN mati di tengah sesi: gambar berhenti sekitar 2 detik, lalu lanjut lewat relay tanpa menyambung ulang.
+
+## Batasan saat ini
+
+- Versi Mac sudah lolos pemeriksaan kompilator dan tes logikanya, tapi belum pernah dijalankan di Mac sungguhan.
+- Mac belum bisa dikendalikan. Itu perlu ScreenCaptureKit, encoder VideoToolbox, dan CGEvent, serta izin Perekaman
+  Layar dan Aksesibilitas dari pengguna.
+- Baru diuji di satu PC (host, viewer, dan server di mesin yang sama) dengan GPU Intel. NVIDIA, AMD, dan dua PC fisik belum.
+- P2P menembus NAT di internet sungguhan belum diuji.
+- Izin mengendalikan atau melihat saja berlaku untuk siapa pun yang tersambung, belum bisa dibedakan per viewer.
+- Menutup jendela utama menghentikan host; belum ada ikon di area notifikasi atau mulai otomatis bersama Windows.
+- Orang yang tahu ID host bisa mengunci pairing sementara dengan sengaja memasukkan PIN salah.
+- Layar UAC dan layar login tidak bisa dikendalikan; itu butuh Windows service.
+- Tombol Windows, Alt+Tab, dan Ctrl+Alt+Del masih ditangkap PC pengendali.
+- Bentuk kursor mengikuti PC pengendali, bukan host.
+- Warna dikirim 4:2:0, jadi teks kecil berwarna bisa sedikit pudar di tepinya.
+- Belum ada clipboard, transfer file, audio, dan monitor yang diputar.
+- PIN acak tiap kali aplikasi dibuka. Kunci identitas disimpan di `%LOCALAPPDATA%\FalDesk` tanpa enkripsi tambahan.
+- Exe dan dmg belum ditandatangani. Windows memberi peringatan, dan Mac menolak sampai diizinkan di Privacy & Security.
