@@ -144,14 +144,14 @@ mod paper {
 #[cfg(target_os = "macos")]
 mod paper {
     use super::{SIZE, view};
-    use crate::gpu::{Gpu, Texture, upload_bgra};
+    use crate::gpu::{Gpu, Texture, upload_gray};
     use anyhow::Result;
 
     pub struct Paper { tall: Vec<u8>, shown: Texture }
 
     impl Paper {
-        pub fn open(tall: Vec<u8>) -> Result<(Gpu, Self)> { let shown = upload_bgra(SIZE, view(&tall, 0))?; Ok((Gpu, Self { tall, shown })) }
-        pub fn scroll(&mut self, _: &Gpu, pos: u32) -> Result<()> { self.shown = upload_bgra(SIZE, view(&self.tall, pos))?; Ok(()) }
+        pub fn open(tall: Vec<u8>) -> Result<(Gpu, Self)> { let shown = upload_gray(SIZE, view(&tall, 0))?; Ok((Gpu, Self { tall, shown })) }
+        pub fn scroll(&mut self, _: &Gpu, pos: u32) -> Result<()> { self.shown = upload_gray(SIZE, view(&self.tall, pos))?; Ok(()) }
         pub fn shown(&self) -> &Texture { &self.shown }
     }
 

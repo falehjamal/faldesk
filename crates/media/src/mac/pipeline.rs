@@ -186,7 +186,7 @@ mod tests {
         let (mut sizes, mut worst, mut last, mut slowest) = (vec![], 99f64, 0.0, Duration::ZERO);
         for n in 0..240u32 {
             let px = view(&tall, n.min(120) * 6);
-            let src = crate::gpu::upload_bgra(SIZE, px).unwrap();
+            let src = crate::gpu::upload_gray(SIZE, px).unwrap();
             let t = Instant::now();
             let all = p.encode(&src, n as u64 * 16_667, n == 0, 8_000_000, 60, n <= 120).unwrap();
             slowest = slowest.max(t.elapsed());

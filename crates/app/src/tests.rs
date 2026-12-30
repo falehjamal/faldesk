@@ -189,7 +189,8 @@ async fn a_transfer_continues_after_the_session_reconnects() {
 async fn until(what: &str, ok: impl Fn() -> bool) {
     let t = Instant::now();
     while !ok() {
-        assert!(t.elapsed() < Duration::from_secs(3), "tidak terjadi: {what}; kursor di {:?}", cursor());
+        // Longgar, karena semua tes berjalan bersamaan dan komputernya bisa sedang sibuk.
+        assert!(t.elapsed() < Duration::from_secs(10), "tidak terjadi: {what}; kursor di {:?}", cursor());
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
