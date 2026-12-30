@@ -1,13 +1,14 @@
 //! Otak aplikasi jendela: menjalankan host dan mencari PC lain di latar
 //! belakang. Antarmuka hanya membaca [`Core::view`] dan memanggil perintah.
-use crate::control::{Control, Guest, Source};
+use crate::control::{Answer, Control, Guest, Request, Source};
 use crate::session;
 use crate::store::{self, Look, Prefs, Recent};
-use crate::viewer::{Refused, Target};
+use crate::trust::{Known, Trust};
+use crate::viewer::{Pass, Refused, Target};
 use crate::update::{self, Offer};
-use crate::words::explain;
+use crate::words::{FORGOTTEN, TOO_OLD, explain};
 use anyhow::{Context, Result, bail};
-use rf_net::{Missing, Node, Options, Peer, ServerCode, pair};
+use rf_net::{EndpointId, Missing, Node, Options, Peer, ServerCode, pair};
 use rf_proto::id;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -30,7 +31,7 @@ pub enum Net {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Join { Idle, Busy, Failed(String) }
+pub enum Join { Idle, Busy, Failed(String), /** Tidak bisa masuk tanpa PIN, dan sebabnya. */ NeedPin(String) }
 
 /// Tujuan sambungan: dipilih dari daftar LAN, atau diketik.
 #[derive(Debug, Clone)]
@@ -82,6 +83,7 @@ struct Inner {
     joining: Mutex<Option<AbortHandle>>,
     endpoints: Mutex<Vec<rf_net::Endpoint>>,
     offer: Mutex<Option<Offer>>,
+    shows: AtomicBool,
     /// Aplikasi sedang ditutup: jangan menyalakan host lagi.
     stopping: AtomicBool,
 }
@@ -103,9 +105,9 @@ impl Core {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let (prefs, server) = (Prefs::load(), store::server_code().unwrap_or_else(|e| { tracing::warn!("kode server tersimpan rusak, memakai bawaan: {e:#}"); store::built_in() }));
         let w = wake.clone();
-        let control = Control::new(pair::random_pin()?, !prefs.view_only, move || w());
+        let control = Control::new(pair::random_pin()?, !prefs.view_only, Trust::open()?, move || w());
         let view = View { prefs, server, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, note: None, broken: None, sessions: 0, update: None };
-        let inner = Arc::new(Inner { view: Mutex::new(view), control, wake, viewer: Mutex::new(None), joining: Mutex::new(None), endpoints: Mutex::default(), offer: Mutex::new(None), stopping: AtomicBool::new(false) });
+        let inner = Arc::new(Inner { view: Mutex::new(view), control, wake, viewer: Mutex::new(None), joining: Mutex::new(None), endpoints: Mutex::default(), offer: Mutex::new(None), shows: AtomicBool::new(false), stopping: AtomicBool::new(false) });
         let (restart, restarts) = mpsc::unbounded_channel();
         rt.spawn(engine(inner.clone(), source, restarts));
         let i = inner.clone();
@@ -127,6 +129,24 @@ impl Core {
     pub fn input_allowed(&self) -> bool { self.inner.control.input() }
     pub fn guest(&self) -> Option<Guest> { self.inner.control.guest() }
     pub fn kick(&self) { self.inner.control.kick(); }
+    pub fn request(&self) -> Option<Request> { self.inner.control.request() }
+    pub fn answer(&self, no: u64, a: Answer) { self.inner.control.answer(no, a); }
+
+    /// Ada yang menampilkan permintaan izin, jadi host boleh menerimanya.
+    pub fn can_show_requests(&self) { self.inner.shows.store(true, Relaxed); self.inner.control.set_askable(!self.view().prefs.pin_only); }
+
+    pub fn set_pin_only(&self, on: bool) {
+        self.save(|p| p.pin_only = on);
+        self.inner.control.set_askable(!on && self.inner.shows.load(Relaxed));
+    }
+
+    /// PC lain yang loginnya tersimpan di sini.
+    pub fn known(&self) -> Vec<Known> { self.inner.control.known() }
+    pub fn knows(&self, g: &Guest) -> bool { self.inner.control.saved(g.conn.remote_id()) }
+    pub fn forget_guest(&self, key: EndpointId) { self.inner.control.forget(key); }
+    /// Kebalikannya: login PC ini di PC lain. Di sana tetap tercatat.
+    pub fn forget_login(&self, key: EndpointId) { self.save(|p| p.forget_login(key)); }
+    pub fn told_tray(&self) { self.save(|p| p.told_tray = true); }
 
     pub fn set_input_allowed(&self, on: bool) {
         self.inner.control.set_input(on);
@@ -181,14 +201,15 @@ impl Core {
         Ok(())
     }
 
-    pub fn connect(&self, to: To, pin: String) {
+    pub fn connect(&self, to: To, pass: Pass) {
         self.cancel();
         self.inner.edit(|v| (v.join, v.note) = (Join::Busy, None));
         let i = self.inner.clone();
         let task = self.rt.spawn(async move {
-            if let Err(e) = join(&i, to, pin).await {
+            if let Err(e) = join(&i, to, pass).await {
                 tracing::info!("sambungan berakhir: {e:#}");
-                i.edit(|v| if v.join == Join::Busy { v.join = Join::Failed(explain(&e)) } else if let Some(r) = e.downcast_ref::<Refused>() { v.note = Some(r.0.clone()) });
+                let need_pin = e.downcast_ref::<Refused>().is_some_and(|r| r.0 == FORGOTTEN || r.0 == TOO_OLD);
+                i.edit(|v| if v.join == Join::Busy { v.join = if need_pin { Join::NeedPin(explain(&e)) } else { Join::Failed(explain(&e)) } } else if let Some(r) = e.downcast_ref::<Refused>() { v.note = Some(r.0.clone()) });
             }
         });
         *self.inner.joining.lock().unwrap() = Some(task.abort_handle());
@@ -216,7 +237,7 @@ use crate::mac::update as put_update;
 
 fn keep(v: &View) { if let Err(e) = v.prefs.save() { tracing::warn!("menyimpan pengaturan: {e:#}"); } }
 
-async fn join(i: &Arc<Inner>, to: To, pin: String) -> Result<()> {
+async fn join(i: &Arc<Inner>, to: To, pass: Pass) -> Result<()> {
     let node = i.viewer.lock().unwrap().clone().context("jaringan belum siap")?;
     let label = to.label();
     let peer = match to {
@@ -228,15 +249,23 @@ async fn join(i: &Arc<Inner>, to: To, pin: String) -> Result<()> {
     };
     // Nama dari LAN lebih enak dibaca daripada ID yang diketik.
     let title = if peer.id.is_some_and(|n| id::show(n) == peer.name) { label } else { peer.name.clone() };
-    let recent = Recent { label: title.clone(), target: peer.id.map_or_else(|| peer.name.clone(), id::show) };
+    let key = peer.addr.id;
+    // PC lain yang memakai nama atau ID yang sama tidak boleh menerima ketikan.
+    if matches!(pass, Pass::Saved) && !i.view.lock().unwrap().prefs.has_login(key) { return Err(Refused(FORGOTTEN.into()).into()); }
+    let mut recent = Recent { label: title.clone(), target: peer.id.map_or_else(|| peer.name.clone(), id::show), key: None };
+    let (keep_login, by_login) = (!matches!(pass, Pass::Pin { save: false, .. }), matches!(pass, Pass::Saved));
     let me = i.view.lock().unwrap().prefs.name.clone();
     let (o, open) = (i.clone(), Arc::new(OnceLock::new()));
     let _counted = Counted(i.clone(), open.clone());
-    session::run(&node, Target { addr: peer.addr, pin, me }, title, move || {
+    let r = session::run(&node, Target { addr: peer.addr, pass, me }, title, move |saved| {
+        recent.key = (saved && keep_login).then_some(key);
         o.joining.lock().unwrap().take();
         let _ = open.set(());
         o.edit(|v| { v.sessions += 1; v.join = Join::Idle; v.prefs.remember(recent); keep(v); });
-    }).await
+    }).await;
+    // Dihapus di PC tujuan: lain kali langsung minta PIN.
+    if by_login && r.as_ref().is_err_and(|e| e.downcast_ref::<Refused>().is_some_and(|r| r.0 == FORGOTTEN)) { i.edit(|v| { v.prefs.forget_login(key); keep(v); }); }
+    r
 }
 
 /// Mengurangi hitungan sesi saat selesai, apa pun sebabnya.

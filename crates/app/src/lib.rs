@@ -16,6 +16,7 @@ pub mod session;
 #[cfg(target_os = "macos")]
 mod mac;
 pub mod store;
+pub mod trust;
 #[cfg(not(target_os = "android"))]
 pub mod ui;
 pub mod update;

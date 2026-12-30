@@ -4,7 +4,8 @@ use rf_app::core::stay_online;
 use rf_app::control::{Control, Source, now_us};
 use rf_app::host;
 use rf_app::store::{IdFile, identity, pc_name, save_server_code, server_code};
-use rf_app::viewer::Target;
+use rf_app::trust::Trust;
+use rf_app::viewer::{Pass, Target};
 use rf_app::{bench, session};
 use rf_net::emulate::Spec;
 use rf_net::{Node, Options, Peer, ServerCode, pair};
@@ -24,6 +25,8 @@ const HELP: &str = "FalDesk: remote desktop LAN dan internet
   faldesk-cli list                cari host di LAN
   faldesk-cli view [ID|NAMA]      kendalikan host, misalnya: view 123 456 789
       --pin 123456
+      --save                     simpan login di sana, lain kali cukup --ask
+      --ask                      tanpa PIN: minta izin orang di sana
   faldesk-cli server KODE         simpan kode server untuk mode internet
       (tanpa kode server, aplikasi hanya bekerja di LAN)
   faldesk-cli bench               uji di jaringan buruk buatan
@@ -86,7 +89,7 @@ async fn run_host(mut args: Args) -> Result<()> {
     // Layar contoh, untuk memeriksa tampilan tanpa menampilkan layar asli.
     #[cfg(debug_assertions)]
     let source = if args.flag("--sample-screen") { Source::Synthetic(Duration::from_secs(5)) } else { source };
-    let control = Control::new(pin.clone(), !args.flag("--view-only"), || {});
+    let control = Control::new(pin.clone(), !args.flag("--view-only"), Trust::open()?, || {});
     let server = pick_server(&mut args)?;
     args.done()?;
     let (mut id, server_set) = (IdFile::open(server.as_ref())?, server.is_some());
@@ -121,11 +124,12 @@ async fn viewer_node(server: Option<ServerCode>) -> Result<Node> {
 
 fn run_view(rt: &tokio::runtime::Runtime, mut args: Args) -> Result<()> {
     let (pin, server) = (args.value("--pin")?, pick_server(&mut args)?);
+    let (ask_there, save) = (args.flag("--ask"), args.flag("--save"));
     let mut words = vec![];
     while let Some(w) = args.word() { words.push(w); }
     args.done()?;
     let mut want = words.join(" ");
-    if want.is_empty() && pin.is_none() { want = ask("ID atau nama PC (kosong = cari di LAN): ")?; }
+    if want.is_empty() && pin.is_none() && !ask_there { want = ask("ID atau nama PC (kosong = cari di LAN): ")?; }
     let node = rt.block_on(viewer_node(server))?;
     let peer = if let Some(id) = id::parse(&want) {
         println!("Mencari {}...", id::show(id));
@@ -134,9 +138,9 @@ fn run_view(rt: &tokio::runtime::Runtime, mut args: Args) -> Result<()> {
         println!("Mencari host di LAN...");
         choose(rt.block_on(node.discover(Duration::from_secs(3))), Some(want).filter(|w| !w.is_empty()))?
     };
-    let pin = match pin { Some(p) => p, None => ask(&format!("PIN untuk {}: ", peer.name))? };
+    let pass = match pin { _ if ask_there => Pass::Ask, Some(pin) => Pass::Pin { pin, save }, None => Pass::Pin { pin: ask(&format!("PIN untuk {}: ", peer.name))?, save } };
     println!("Menyambungkan ke {}...", peer.name);
-    rt.block_on(session::run(&node, Target { addr: peer.addr, pin, me: pc_name() }, peer.name, || {}))
+    rt.block_on(session::run(&node, Target { addr: peer.addr, pass, me: pc_name() }, peer.name, |_| {}))
 }
 
 fn choose(mut peers: Vec<Peer>, want: Option<String>) -> Result<Peer> {

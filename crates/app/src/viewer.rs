@@ -1,7 +1,8 @@
 //! Sisi pengendali: menyambung (dan menyambung ulang), menyusun frame, menampilkan.
-use crate::control::{CLOSE_KICKED, CLOSE_REPLACED};
+use crate::control::{ASK_TIME, CLOSE_KICKED, CLOSE_REPLACED};
+use crate::words::{TOO_OLD, WRONG_PIN};
 use anyhow::{Context, Result, anyhow, bail};
-use rf_net::{Connection, EndpointAddr, Node, Route, pair, path, read_msg, write_msg};
+use rf_net::{Connection, EndpointAddr, Node, Route, can_enter, pair, path, read_msg, write_msg};
 use rf_proto::msg::{Input, ToHost, ToViewer};
 use rf_proto::video::{Feedback, Frame, Reassembler};
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 pub enum Show { Size(u32, u32), Frame(Frame) }
 
 #[derive(Debug, Clone)]
-pub enum Status { Connecting, Connected { size: (u32, u32) }, Access { input: bool, text: bool }, Live { rtt: Duration, route: Route }, Lost(String) }
+pub enum Status { Connecting, Connected { size: (u32, u32), /** Login tersimpan di host. */ saved: bool }, Access { input: bool, text: bool }, Live { rtt: Duration, route: Route }, Lost(String) }
 
 /// Penolakan yang tidak akan berubah dengan mencoba lagi, misalnya PIN salah.
 #[derive(Debug)]
@@ -29,17 +30,28 @@ pub struct Shared {
     pub key_requests: Arc<AtomicU32>,
 }
 
+/// Cara masuk ke PC tujuan.
+#[derive(Clone)]
+pub enum Pass {
+    /// `save`: minta login disimpan di sana, supaya berikutnya cukup `Saved`.
+    Pin { pin: String, save: bool },
+    /// Orang di sana yang mengizinkan.
+    Ask,
+    Saved,
+}
+
 /// Yang dituju, dan nama PC ini untuk ditampilkan di sana.
 #[derive(Clone)]
-pub struct Target { pub addr: EndpointAddr, pub pin: String, pub me: String }
+pub struct Target { pub addr: EndpointAddr, pub pass: Pass, pub me: String }
 
 /// Berjalan sampai jendela ditutup (`input` habis) atau ditolak host.
 pub async fn run(node: &Node, to: &Target, show: Sender<Show>, shared: Shared,
                  mut input: UnboundedReceiver<Input>, status: impl Fn(Status)) -> Result<()> {
     let _timer = rf_media::FineTimer::start();
+    let mut to = to.clone();
     loop {
         status(Status::Connecting);
-        let e = match session(node, to, &show, &shared, &mut input, &status).await {
+        let e = match session(node, &mut to, &show, &shared, &mut input, &status).await {
             Ok(()) => return Ok(()),
             Err(e) if e.is::<Refused>() => return Err(e),
             Err(e) => e,
@@ -52,7 +64,7 @@ pub async fn run(node: &Node, to: &Target, show: Sender<Show>, shared: Shared,
     }
 }
 
-async fn session(node: &Node, to: &Target, show: &Sender<Show>, shared: &Shared,
+async fn session(node: &Node, to: &mut Target, show: &Sender<Show>, shared: &Shared,
                  input: &mut UnboundedReceiver<Input>, status: &impl Fn(Status)) -> Result<()> {
     let conn = timeout(Duration::from_secs(6), node.connect(to.addr.clone())).await.context("host tidak menjawab")??;
     let r = stream(node, &conn, to, show, shared, input, status).await;
@@ -66,32 +78,37 @@ async fn session(node: &Node, to: &Target, show: &Sender<Show>, shared: &Shared,
     r
 }
 
-async fn stream(node: &Node, conn: &Connection, to: &Target, show: &Sender<Show>, shared: &Shared,
+async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &Sender<Show>, shared: &Shared,
                 input: &mut UnboundedReceiver<Input>, status: &impl Fn(Status)) -> Result<()> {
     let (mut tx, mut rx) = conn.open_bi().await?;
-    let (width, height) = timeout(Duration::from_secs(20), async {
-        let (s, spake) = pair::start(&to.pin, *node.endpoint.id().as_bytes(), *conn.remote_id().as_bytes(), false);
+    // Orang di sana butuh waktu untuk menjawab.
+    let patience = Duration::from_secs(20) + if matches!(to.pass, Pass::Ask) { ASK_TIME } else { Duration::ZERO };
+    let (width, height, saved) = timeout(patience, async {
+        let Pass::Pin { pin, save } = &to.pass else {
+            if !can_enter(conn) { return Err(Refused(TOO_OLD.into()).into()); }
+            write_msg(&mut tx, &ToHost::Enter { name: to.me.clone(), ask: matches!(to.pass, Pass::Ask) }).await?;
+            return accepted(&mut rx).await;
+        };
+        let (s, spake) = pair::start(pin, *node.endpoint.id().as_bytes(), *conn.remote_id().as_bytes(), false);
         write_msg(&mut tx, &ToHost::PairStart { spake }).await?;
         let proof = match read_msg(&mut rx).await? {
             ToViewer::PairReply { spake, mac } => {
                 let p = s.finish(&spake)?;
                 // Host palsu tidak tahu PIN, jadi berhenti sebelum mengirim apa pun.
-                if !p.verify(&mac, true) { return Err(Refused("PIN salah".into()).into()); }
+                if !p.verify(&mac, true) { return Err(Refused(WRONG_PIN.into()).into()); }
                 p
             }
             ToViewer::Rejected { reason } => return Err(Refused(reason).into()),
             m => bail!("balasan pairing tak terduga: {m:?}"),
         };
-        write_msg(&mut tx, &ToHost::PairConfirm { mac: proof.mac(false), name: to.me.clone() }).await?;
-        match read_msg(&mut rx).await? {
-            ToViewer::Accepted { width, height } => Ok((width, height)),
-            ToViewer::Rejected { reason } => Err(anyhow!(Refused(reason))),
-            m => bail!("balasan pairing tak terduga: {m:?}"),
-        }
+        write_msg(&mut tx, &ToHost::PairConfirm { mac: proof.mac(false), name: to.me.clone(), save: *save }).await?;
+        accepted(&mut rx).await
     }).await.context("pairing terlalu lama")??;
+    // Menyambung ulang tidak boleh bertanya atau menyimpan lagi.
+    match &mut to.pass { Pass::Pin { save, .. } => *save = false, p => *p = Pass::Saved }
     let gone = || anyhow!("penampil berhenti");
     show.send(Show::Size(width, height)).map_err(|_| gone())?;
-    status(Status::Connected { size: (width, height) });
+    status(Status::Connected { size: (width, height), saved });
 
     let mut keys = conn.open_uni().await?;
     keys.set_priority(10)?;
@@ -152,6 +169,14 @@ async fn stream(node: &Node, conn: &Connection, to: &Target, show: &Sender<Show>
                 for n in batch { write_msg(&mut keys, &n).await?; }
             }
         }
+    }
+}
+
+async fn accepted(rx: &mut rf_net::RecvStream) -> Result<(u32, u32, bool)> {
+    match read_msg(rx).await? {
+        ToViewer::Accepted { width, height, saved } => Ok((width, height, saved)),
+        ToViewer::Rejected { reason } => Err(anyhow!(Refused(reason))),
+        m => bail!("balasan pairing tak terduga: {m:?}"),
     }
 }
 

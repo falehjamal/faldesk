@@ -23,6 +23,8 @@ Kendalikan PC Windows dari Windows, Mac, atau HP Android. Ditulis dengan Rust.
 - **Tanpa server di jaringan lokal.** PC lain di jaringan yang sama ditemukan otomatis.
 - **Lewat internet** dengan P2P, atau relay di [server milik sendiri](docs/server.md) bila P2P tidak bisa.
 - **Teks tetap tajam** di jaringan lambat; yang dikurangi fps, bukan ketajaman.
+- **Tetap siap di latar belakang.** Jendela yang ditutup menyisakan ikon di dekat jam, dan PC tetap bisa dikendalikan.
+- **PIN, izin, atau login tersimpan.** Orang di PC tujuan bisa mengizinkan dengan satu klik.
 - **Terenkripsi.** Relay tidak bisa melihat layar, dan PIN tidak pernah dikirim.
 
 ## Instalasi
@@ -48,13 +50,21 @@ FalDesk menawarkan versi baru sendiri saat dibuka (mulai versi 0.2.0). Untuk men
 
 1. Buka FalDesk di kedua komputer.
 2. Pilih PC tujuan dari daftar, atau ketik ID atau namanya.
-3. Masukkan PIN yang tampil di PC tujuan.
+3. Masukkan PIN yang tampil di PC tujuan, atau pilih **Minta izin tanpa PIN** dan tunggu orang di sana memilih
+   **Izinkan**.
 
 | Memasukkan PIN | PC yang sedang dikendalikan |
 |---|---|
 | ![Kotak untuk memasukkan PIN PC tujuan](docs/gambar/pin.png) | ![Nama yang tersambung tampil di kiri, dengan tombol Putuskan](docs/gambar/dikendalikan.png) |
 
 Bila Windows Firewall bertanya, izinkan. Di layar penuh, bilah kontrol muncul saat kursor menyentuh tepi atas.
+
+**Masuk tanpa PIN.** Nyalakan **Simpan login** saat mengisi PIN, atau centang **Selalu izinkan PC ini** di kartu izin.
+Berikutnya cukup klik nama PC-nya. Daftar yang boleh masuk ada di Pengaturan PC tujuan, dan bisa dihapus kapan saja.
+
+**Di latar belakang (Windows).** Menutup jendela tidak menghentikan FalDesk. Ikonnya ada di dekat jam, di balik panah
+kecil; klik untuk membuka, klik kanan untuk berhenti menerima koneksi atau **Keluar**. Selama ada yang tersambung, tombol
+kecil di tepi kanan layar menunjukkan siapa, dan bisa memutuskannya. Tombol itu bisa digeser naik turun.
 
 <details>
 <summary>Sentuhan di Android</summary>

@@ -44,6 +44,19 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   pertama: HTTPS ke GitHub.
 - **CRT ditautkan statis** (`.cargo/config.toml`), supaya exe tidak butuh VCRUNTIME140.dll.
 - **PIN tidak pernah dikirim** (SPAKE2). Lima tebakan salah mengunci pairing, makin lama tiap kali.
+- **Login tersimpan bukan kata sandi** (`trust.rs`). Host mencatat kunci publik viewer, yang kepemilikannya sudah
+  dibuktikan TLS di setiap sambungan. Viewer mencatat kunci publik host, jadi PC lain dengan nama atau ID yang sama
+  tidak bisa menyamar.
+- **Izin sekali pakai bertahan 5 menit setelah jaringan putus**, supaya gangguan sebentar tidak bertanya lagi. Viewer yang
+  pamit, diputuskan, atau digantikan langsung kehilangan izinnya.
+- **Permintaan izin dibatasi**: satu dalam satu waktu, hilang setelah 60 detik, dan terkunci makin lama setelah lima yang
+  tidak disetujui. Kartunya tidak pernah mengambil fokus, dan klik dalam 0,7 detik pertama diabaikan, supaya tidak
+  terjawab tanpa sengaja.
+- **Kemampuan masuk tanpa PIN diketahui dari ALPN.** Viewer menawarkan `faldesk/1` dan `faldesk/0`; host lama memilih yang
+  kedua, dan viewer langsung tahu bahwa di sana hanya bisa memakai PIN.
+- **Ikon baki, kartu izin, dan tombol tamu punya thread sendiri** (`desk.rs`), karena jendela utama tidak digambar selagi
+  tersembunyi. Keadaannya selalu dibaca ulang dari inti, bukan dikirim. FalDesk kedua dan pemasang menghubungi yang sedang
+  berjalan lewat jendela baki itu, bukan lewat jendela utama.
 
 ## Baris perintah
 
@@ -124,13 +137,18 @@ LAN mati di tengah sesi: gambar berhenti sekitar 2 detik, lalu lanjut lewat rela
 - PC di LAN tidak saling terlihat bila WiFi-nya mengisolasi klien, misalnya WiFi tamu. ID tetap bisa dipakai lewat
   internet.
 - Izin mengendalikan atau melihat saja berlaku untuk siapa pun yang tersambung, belum bisa dibedakan per viewer.
-- Menutup jendela utama menghentikan host; belum ada ikon di area notifikasi atau mulai otomatis bersama Windows.
+- Belum mulai otomatis bersama Windows; setelah PC dinyalakan, FalDesk harus dibuka sekali.
+- Siapa pun yang tahu PIN bisa menyimpan loginnya sendiri. Itu terlihat di kartu tamu dan di Pengaturan, tapi tidak
+  ditanyakan dulu.
+- Nama di kartu izin dikirim oleh PC yang meminta dan tidak bisa dipastikan kebenarannya.
+- Kartu izin belum bisa dijawab dengan keyboard atau dibaca pembaca layar.
 - Orang yang tahu ID host bisa mengunci pairing sementara dengan sengaja memasukkan PIN salah.
 - Layar UAC dan layar login tidak bisa dikendalikan; itu butuh Windows service.
 - Tombol Windows, Alt+Tab, dan Ctrl+Alt+Del masih ditangkap PC pengendali.
 - Bentuk kursor mengikuti PC pengendali, bukan host.
 - Warna dikirim 4:2:0, jadi teks kecil berwarna bisa sedikit pudar di tepinya.
 - Belum ada clipboard, transfer file, audio, dan monitor yang diputar.
-- PIN acak tiap kali aplikasi dibuka. Kunci identitas disimpan di `%LOCALAPPDATA%\FalDesk` tanpa enkripsi tambahan.
+- PIN acak tiap kali aplikasi dibuka. Kunci identitas disimpan di `%LOCALAPPDATA%\FalDesk` tanpa enkripsi tambahan, jadi
+  siapa pun yang bisa menyalin `viewer.key` dari akun Windows itu bisa memakai login yang tersimpan.
 - APK ditandatangani dengan kunci sendiri, tapi pengembangnya belum terdaftar di Google.
 - Exe dan dmg belum ditandatangani. Windows memberi peringatan, dan Mac menolak sampai diizinkan di Privacy & Security.

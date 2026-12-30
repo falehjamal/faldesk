@@ -22,6 +22,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -37,7 +38,10 @@ class MainActivity : Activity() {
     private lateinit var peers: LinearLayout
     private lateinit var to: EditText
     private lateinit var pin: EditText
+    private lateinit var save: CheckBox
     private lateinit var go: TextView
+    private lateinit var ask: TextView
+    private var connecting = false
     private lateinit var note: TextView
     private lateinit var multicast: WifiManager.MulticastLock
 
@@ -76,13 +80,13 @@ class MainActivity : Activity() {
     private fun on(event: Event, text: String) {
         when (event) {
             Event.Peers -> list(text)
-            Event.Connecting -> { note.text = "Menyambungkan..."; go.isEnabled = false }
+            Event.Connecting -> busy(true, if (text == "izin") "Menunggu persetujuan. Minta orang di PC itu memilih Izinkan." else "Menyambungkan...")
             Event.Size -> { size = text.split('x').let { (w, h) -> w.toInt() to h.toInt() }; session?.resize(size) }
-            Event.Connected -> { if (session == null) open(); session?.say("Terhubung") }
+            Event.Connected -> { busy(false, ""); if (session == null) open(); session?.say("Terhubung") }
             Event.Live -> session?.say(text)
             Event.Access -> session?.access(text == "kendali")
             Event.Lost -> session?.say("Terputus, menyambung ulang...")
-            Event.Ended -> { close(); go.isEnabled = true; note.text = text }
+            Event.Ended -> { close(); busy(false, text) }
             Event.Update -> updater.on(text)
             Event.Broken -> note.text = "Jaringan bermasalah: $text"
         }
@@ -108,9 +112,11 @@ class MainActivity : Activity() {
         to = field("ID atau nama PC", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
         pin = field("PIN", InputType.TYPE_CLASS_NUMBER).apply {
             imeOptions = imeOptions or EditorInfo.IME_ACTION_GO
-            setOnEditorActionListener { _, _, _ -> connect(); true }
+            setOnEditorActionListener { _, _, _ -> if (!connecting) connectWithPin(); true }
         }
-        go = action("Sambungkan", R.color.solid, R.color.on_solid).apply { setOnClickListener { connect() } }
+        save = CheckBox(this).apply { this.text = "Simpan login, lain kali tanpa PIN"; textSize = 15f; setTextColor(getColor(R.color.text)) }
+        go = action("Sambungkan", R.color.solid, R.color.on_solid).apply { setOnClickListener { if (connecting) cancel() else connectWithPin() } }
+        ask = action("Minta izin tanpa PIN", R.color.page, R.color.text, R.color.line).apply { setOnClickListener { connect(to.text.toString(), "", Way.Ask) } }
         note = text("", 15f, R.color.dim)
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -120,9 +126,11 @@ class MainActivity : Activity() {
             put(text("Kendalikan PC Windows dari HP ini.", 15f, R.color.dim), 2)
             put(to, 24, dp(52))
             put(pin, 10, dp(52))
-            put(go, 10, dp(52))
+            put(save, 6, dp(48))
+            put(go, 6, dp(52))
+            put(ask, 8, dp(52))
             put(note, 12)
-            put(text("PC di WiFi ini", 15f, R.color.dim), 24)
+            put(text("PC di WiFi ini, dan yang loginnya tersimpan", 15f, R.color.dim), 24)
             put(peers, 4)
             put(text("Pengaturan", 15f, R.color.dim).apply { setPadding(0, dp(14), 0, dp(14)); setOnClickListener { settings() } }, 20)
         }
@@ -131,7 +139,7 @@ class MainActivity : Activity() {
         list("")
     }
 
-    /** Satu PC per baris: kunci, tab, nama. */
+    /** Satu PC per baris: tujuan, tab, nama, tab, lalu `login` bila bisa langsung masuk. */
     private fun list(text: String) {
         peers.removeAllViews()
         val found = text.lines().filter { '\t' in it }
@@ -141,10 +149,13 @@ class MainActivity : Activity() {
             setTextColor(getColor(R.color.dim))
         })
         for (line in found) {
-            val name = line.substringAfter('\t')
-            peers.addView(action(name, R.color.page, R.color.text, R.color.line).apply {
+            val (target, name, login) = line.split('\t')
+            peers.addView(action(if (login.isEmpty()) name else "$name  (login tersimpan)", R.color.page, R.color.text, R.color.line).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                setOnClickListener { to.setText(name); pin.setText(""); pin.requestFocus(); getSystemService(InputMethodManager::class.java).showSoftInput(pin, 0) }
+                if (login.isNotEmpty()) {
+                    setOnClickListener { if (!connecting) connect(target, "", Way.Login) }
+                    setOnLongClickListener { forget(target, name); true }
+                } else setOnClickListener { to.setText(name); pin.setText(""); pin.requestFocus(); getSystemService(InputMethodManager::class.java).showSoftInput(pin, 0) }
             }, LinearLayout.LayoutParams(MATCH_PARENT, dp(52)).apply { topMargin = dp(8) })
         }
     }
@@ -177,9 +188,31 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun connect() {
-        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(pin.windowToken, 0)
-        Core.connect(to.text.toString(), pin.text.toString())
+    private fun forget(target: String, name: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Lupakan login $name?")
+            .setMessage("Berikutnya HP ini perlu PIN atau izin lagi untuk masuk ke PC itu.")
+            .setPositiveButton("Lupakan") { _, _ -> Core.forget(target) }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun connectWithPin() = connect(to.text.toString(), pin.text.toString(), if (save.isChecked) Way.PinAndSave else Way.Pin)
+
+    private fun connect(target: String, pin: String, way: Way) {
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(this.pin.windowToken, 0)
+        Core.connect(target, pin, way)
+    }
+
+    /** Yang belum tersambung dihentikan tanpa kabar dari inti, jadi tampilannya dikembalikan di sini. */
+    private fun cancel() { Core.disconnect(); busy(false, "") }
+
+    private fun busy(on: Boolean, text: String) {
+        connecting = on
+        go.text = if (on) "Batal" else "Sambungkan"
+        ask.isEnabled = !on
+        ask.alpha = if (on) 0.4f else 1f
+        note.text = text
     }
 
     // ---------------------------------------------------------------- sesi

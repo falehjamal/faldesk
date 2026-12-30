@@ -27,7 +27,7 @@ pub struct Window { frame: isize, pub video: isize }
 const REFRESH: u32 = WM_APP + 1;
 /// Dikirim jendela video saat layar penuh; `lparam` posisi y kursor.
 const EDGE: u32 = WM_APP + 2;
-const WM_MOUSELEAVE: u32 = 0x02A3;
+pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
 const HIDE_TIMER: usize = 1;
 
 impl Window {
@@ -105,11 +105,12 @@ fn only(title: &str) -> HSTRING { format!("Local\\{title}-tunggal").into() }
 /// Kelas jendela `winit`; tanpa ini jendela Explorer berjudul sama ikut cocok.
 fn find(title: &str) -> windows::core::Result<HWND> { unsafe { FindWindowW(w!("Window Class"), &HSTRING::from(title)) } }
 
-/// Meminta jendela lain dengan judul itu ditutup. `false` bila ia tetap terbuka,
+/// Meminta FalDesk lain dengan judul itu berhenti. `false` bila ia tetap terbuka,
 /// misalnya karena pengguna memilih mempertahankan sesinya.
 pub fn close_other(title: &str) -> bool {
     unsafe {
-        if let Ok(w) = find(title) { let _ = PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+        // Versi sebelum ada ikon baki berhenti saat jendelanya ditutup.
+        if !crate::desk::tell_other(title, crate::desk::QUIT) && let Ok(w) = find(title) { let _ = PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0)); }
         for _ in 0..50 {
             match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &only(title)) { Ok(m) => { let _ = CloseHandle(m); } Err(_) => return true }
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -124,6 +125,8 @@ pub fn first_instance(title: &str) -> bool {
         // Sengaja tidak ditutup: penanda ini hidup selama prosesnya.
         let made = CreateMutexW(None, false, &only(title));
         if made.is_err() || GetLastError() != ERROR_ALREADY_EXISTS { return true; }
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        if crate::desk::tell_other(title, crate::desk::OPEN) { return false; }
         if let Ok(w) = find(title) {
             if IsIconic(w).as_bool() { let _ = ShowWindow(w, SW_RESTORE); }
             let _ = SetForegroundWindow(w);
@@ -141,35 +144,35 @@ pub fn confirm(title: &str, text: &str) -> bool { unsafe { MessageBoxW(None, &HS
 
 /// Tinggi bilah dalam piksel 96 dpi.
 const BAR: i32 = 44;
-const fn rgb(r: u32, g: u32, b: u32) -> COLORREF { COLORREF(r | g << 8 | b << 16) }
-const BACK: COLORREF = rgb(22, 24, 29);
-const HOVER: COLORREF = rgb(43, 47, 56);
-const DOWN: COLORREF = rgb(55, 60, 71);
-const TEXT: COLORREF = rgb(241, 242, 244);
-const DIM: COLORREF = rgb(163, 169, 181);
-const GOOD: COLORREF = rgb(60, 203, 127);
+pub(crate) const fn rgb(r: u32, g: u32, b: u32) -> COLORREF { COLORREF(r | g << 8 | b << 16) }
+pub(crate) const BACK: COLORREF = rgb(22, 24, 29);
+pub(crate) const HOVER: COLORREF = rgb(43, 47, 56);
+pub(crate) const DOWN: COLORREF = rgb(55, 60, 71);
+pub(crate) const TEXT: COLORREF = rgb(241, 242, 244);
+pub(crate) const DIM: COLORREF = rgb(163, 169, 181);
+pub(crate) const GOOD: COLORREF = rgb(60, 203, 127);
 const WARN: COLORREF = rgb(240, 162, 59);
-const END: COLORREF = rgb(196, 49, 46);
+pub(crate) const END: COLORREF = rgb(196, 49, 46);
 
-fn px(v: i32, dpi: u32) -> i32 { v * dpi as i32 / 96 }
+pub(crate) fn px(v: i32, dpi: u32) -> i32 { v * dpi as i32 / 96 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hit { Full, End }
 
 #[derive(Clone, Copy)]
-struct Fonts { text: HFONT, bold: HFONT, icon: HFONT }
+pub(crate) struct Fonts { pub text: HFONT, pub bold: HFONT, pub big: HFONT, pub icon: HFONT }
 
 impl Fonts {
-    fn new(dpi: u32) -> Self {
+    pub fn new(dpi: u32) -> Self {
         let make = |size, weight, face: PCWSTR| unsafe {
             CreateFontW(-px(size, dpi), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, face)
         };
         // Windows 11 memakai Fluent, Windows 10 masih MDL2; kode ikonnya sama.
         let icons = if std::path::Path::new(r"C:\Windows\Fonts\SegoeIcons.ttf").exists() { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") };
-        Self { text: make(13, 400, w!("Segoe UI")), bold: make(13, 600, w!("Segoe UI")), icon: make(13, 400, icons) }
+        Self { text: make(13, 400, w!("Segoe UI")), bold: make(13, 600, w!("Segoe UI")), big: make(18, 600, w!("Segoe UI")), icon: make(13, 400, icons) }
     }
 
-    fn free(self) { for f in [self.text, self.bold, self.icon] { unsafe { let _ = DeleteObject(f.into()); } } }
+    pub fn free(self) { for f in [self.text, self.bold, self.big, self.icon] { unsafe { let _ = DeleteObject(f.into()); } } }
 }
 
 struct Frame {
@@ -253,29 +256,6 @@ impl Frame {
         }
     }
 
-    unsafe fn paint(&self, hwnd: HWND) {
-        unsafe {
-            let mut ps = PAINTSTRUCT::default();
-            let dc = BeginPaint(hwnd, &mut ps);
-            let mut c = RECT::default();
-            let _ = GetClientRect(hwnd, &mut c);
-            let (w, h) = (c.right, self.height());
-            if w > 0 && h > 0 {
-                // Digambar di memori dulu supaya tidak berkedip.
-                let mem = CreateCompatibleDC(Some(dc));
-                let bmp = CreateCompatibleBitmap(dc, w, h);
-                let old = SelectObject(mem, bmp.into());
-                SetBkMode(mem, TRANSPARENT);
-                self.draw(mem, w, h);
-                let _ = BitBlt(dc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
-                SelectObject(mem, old);
-                let _ = DeleteObject(bmp.into());
-                let _ = DeleteDC(mem);
-            }
-            let _ = EndPaint(hwnd, &ps);
-        }
-    }
-
     unsafe fn draw(&self, dc: HDC, w: i32, h: i32) {
         unsafe {
             let (d, f) = (self.dpi.get(), self.fonts.get());
@@ -319,9 +299,33 @@ impl Frame {
     }
 }
 
-unsafe fn fill(dc: HDC, r: RECT, c: COLORREF) { unsafe { let b = CreateSolidBrush(c); FillRect(dc, &r, b); let _ = DeleteObject(b.into()); } }
+/// Menjawab `WM_PAINT` untuk bagian atas jendela setinggi `h`. Digambar di
+/// memori dulu supaya tidak berkedip.
+pub(crate) unsafe fn paint(hwnd: HWND, h: i32, draw: impl FnOnce(HDC, i32)) {
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let dc = BeginPaint(hwnd, &mut ps);
+        let mut c = RECT::default();
+        let _ = GetClientRect(hwnd, &mut c);
+        let w = c.right;
+        if w > 0 && h > 0 {
+            let mem = CreateCompatibleDC(Some(dc));
+            let bmp = CreateCompatibleBitmap(dc, w, h);
+            let old = SelectObject(mem, bmp.into());
+            SetBkMode(mem, TRANSPARENT);
+            draw(mem, w);
+            let _ = BitBlt(dc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(mem);
+        }
+        let _ = EndPaint(hwnd, &ps);
+    }
+}
 
-unsafe fn round(dc: HDC, r: RECT, radius: i32, c: COLORREF) {
+pub(crate) unsafe fn fill(dc: HDC, r: RECT, c: COLORREF) { unsafe { let b = CreateSolidBrush(c); FillRect(dc, &r, b); let _ = DeleteObject(b.into()); } }
+
+pub(crate) unsafe fn round(dc: HDC, r: RECT, radius: i32, c: COLORREF) {
     unsafe {
         let (b, pen) = (CreateSolidBrush(c), CreatePen(PS_SOLID, 1, c));
         let old = (SelectObject(dc, b.into()), SelectObject(dc, pen.into()));
@@ -332,13 +336,13 @@ unsafe fn round(dc: HDC, r: RECT, radius: i32, c: COLORREF) {
     }
 }
 
-unsafe fn width(dc: HDC, f: HFONT, s: &str) -> i32 {
+pub(crate) unsafe fn width(dc: HDC, f: HFONT, s: &str) -> i32 {
     let (mut size, t) = (SIZE::default(), s.encode_utf16().collect::<Vec<_>>());
     unsafe { SelectObject(dc, f.into()); let _ = GetTextExtentPoint32W(dc, &t, &mut size); }
     size.cx
 }
 
-unsafe fn text(dc: HDC, f: HFONT, s: &str, x: i32, line: RECT, c: COLORREF) {
+pub(crate) unsafe fn text(dc: HDC, f: HFONT, s: &str, x: i32, line: RECT, c: COLORREF) {
     let mut t: Vec<u16> = s.encode_utf16().collect();
     let mut r = RECT { left: x, ..line };
     if t.is_empty() || r.left >= r.right { return; }
@@ -355,7 +359,7 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         let Some(f) = ptr.as_ref() else { return DefWindowProcW(hwnd, msg, wp, lp) };
         let (x, y) = ((lp.0 & 0xffff) as i16 as i32, (lp.0 >> 16 & 0xffff) as i16 as i32);
         match msg {
-            WM_PAINT => f.paint(hwnd),
+            WM_PAINT => { let h = f.height(); paint(hwnd, h, |dc, w| f.draw(dc, w, h)); }
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE => f.layout(hwnd),
             WM_SETFOCUS => { let _ = SetFocus(Some(f.video)); }

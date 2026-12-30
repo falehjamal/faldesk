@@ -1,5 +1,6 @@
 //! Sisi yang dikendalikan: menerima viewer, mengirim layar, menjalankan input.
 use crate::control::{Control, Guest, Source, now_us};
+use crate::words::{FORGOTTEN, WRONG_PIN};
 use anyhow::{Context, Result, bail, ensure};
 use rf_media::capture::{Capture, Grab};
 use rf_media::gpu::Gpu;
@@ -25,8 +26,12 @@ const MAX_QUEUE: Duration = Duration::from_millis(50);
 /// berhenti mengirim, lalu lanjut dengan keyframe begitu ia terdengar lagi.
 const SILENCE_US: u64 = 700_000;
 
+/// Penjaga tebakan PIN, dan penjaga supaya orang di PC ini tidak dihujani permintaan.
+#[derive(Default)]
+struct Guards { pin: Mutex<pair::Guard>, ask: Mutex<pair::Guard> }
+
 pub async fn serve(node: &Node, source: Source, control: Arc<Control>) -> Result<()> {
-    let guard = Arc::new(Mutex::new(pair::Guard::default()));
+    let guard = Arc::new(Guards::default());
     while let Some(incoming) = node.endpoint.accept().await {
         let (source, control, guard, bps) = (source.clone(), control.clone(), guard.clone(), node.target_bps.clone());
         let me = *node.endpoint.id().as_bytes();
@@ -76,9 +81,9 @@ impl Drop for StopOnDrop {
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 impl Drop for AbortOnDrop { fn drop(&mut self) { self.0.abort(); } }
 
-async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<Control>, guard: &Mutex<pair::Guard>, bps: Arc<AtomicU32>) -> Result<()> {
+async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<Control>, guard: &Guards, bps: Arc<AtomicU32>) -> Result<()> {
     let (mut tx, mut rx) = timeout(Duration::from_secs(10), conn.accept_bi()).await.context("viewer diam")??;
-    let name = match timeout(Duration::from_secs(15), authenticate(&conn, &mut tx, &mut rx, me, control, guard)).await.context("pairing terlalu lama")? {
+    let name = match authenticate(&conn, &mut tx, &mut rx, me, control, guard).await {
         Ok(name) => name,
         Err(why) => {
             let _ = write_msg(&mut tx, &ToViewer::Rejected { reason: format!("{why:#}") }).await;
@@ -89,6 +94,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
         }
     };
     let _timer = rf_media::FineTimer::start();
+    let saved = control.saved(conn.remote_id());
     control.enter(Guest { name, since: Instant::now(), conn: conn.clone() });
 
     let rtt = path(&conn).map_or(Duration::from_millis(50), |p| p.rtt);
@@ -110,7 +116,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
         }
     })?;
     let (width, height) = ready_rx.await.context("layar host tidak bisa dibuka")?;
-    write_msg(&mut tx, &ToViewer::Accepted { width, height }).await?;
+    write_msg(&mut tx, &ToViewer::Accepted { width, height, saved }).await?;
     tracing::info!("terhubung, {width}x{height}, {}, {:.1} ms", path(&conn).map_or("?".into(), |p| p.route.to_string()), rtt.as_secs_f64() * 1000.0);
     let l = live.clone();
     thread::Builder::new().name("kirim".into()).spawn(move || sender(&l))?;
@@ -159,24 +165,53 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
                 live.bps.store(new, Relaxed);
                 tracing::debug!("laju {} kbps, terkirim {} kbps, tiba {} kbps, rtt {:?}, loss {:.1}%", new / 1000, sample.sent_bps / 1000, received_bps / 1000, sample.rtt, sample.loss * 100.0);
             }
-            ToHost::PairStart { .. } | ToHost::PairConfirm { .. } => bail!("pesan pairing di tengah sesi"),
+            ToHost::PairStart { .. } | ToHost::PairConfirm { .. } | ToHost::Enter { .. } => bail!("pesan pairing di tengah sesi"),
         }
     }
 }
 
-async fn authenticate(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut rf_net::RecvStream, me: [u8; 32], control: &Control, guard: &Mutex<pair::Guard>) -> Result<String> {
-    let ToHost::PairStart { spake } = read_msg(rx).await? else { bail!("urutan pairing salah") };
+async fn authenticate(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut rf_net::RecvStream, me: [u8; 32], control: &Control, guard: &Guards) -> Result<String> {
+    const SLOW: &str = "pairing terlalu lama";
+    const PATIENCE: Duration = Duration::from_secs(15);
+    let first = timeout(PATIENCE, read_msg(rx)).await.context(SLOW)??;
     ensure!(control.open(), "PC ini sedang tidak menerima koneksi");
-    if let Err(left) = guard.lock().unwrap().begin(Instant::now()) { bail!("terlalu banyak PIN salah, coba lagi dalam {} detik", left.as_secs() + 1); }
+    match first {
+        ToHost::PairStart { spake } => timeout(PATIENCE, with_pin(conn, tx, rx, me, control, guard, spake)).await.context(SLOW)?,
+        ToHost::Enter { name, ask } => without_pin(conn, control, guard, tidy(name), ask).await,
+        _ => bail!("urutan pairing salah"),
+    }
+}
+
+/// Kunci viewer sudah dibuktikan TLS, jadi cukup dicocokkan dengan yang dikenal.
+async fn without_pin(conn: &Connection, control: &Control, guard: &Guards, name: String, ask: bool) -> Result<String> {
+    if control.lets_in(conn.remote_id()) { return Ok(name); }
+    ensure!(ask, FORGOTTEN);
+    drop(control.can_ask()?);
+    if let Err(left) = guard.ask.lock().unwrap().begin(Instant::now()) { bail!("terlalu banyak permintaan, coba lagi dalam {} detik", left.as_secs() + 1); }
+    control.ask(&name, conn).await?;
+    guard.ask.lock().unwrap().success();
+    Ok(name)
+}
+
+async fn with_pin(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut rf_net::RecvStream, me: [u8; 32], control: &Control, guard: &Guards, spake: Vec<u8>) -> Result<String> {
+    if let Err(left) = guard.pin.lock().unwrap().begin(Instant::now()) { bail!("terlalu banyak PIN salah, coba lagi dalam {} detik", left.as_secs() + 1); }
     let (s, reply) = pair::start(&control.pin(), *conn.remote_id().as_bytes(), me, true);
     let proof = s.finish(&spake)?;
     write_msg(tx, &ToViewer::PairReply { spake: reply, mac: proof.mac(true) }).await?;
-    let ToHost::PairConfirm { mac, name } = read_msg(rx).await? else { bail!("urutan pairing salah") };
-    ensure!(proof.verify(&mac, false), "PIN salah");
-    guard.lock().unwrap().success();
-    // Nama datang dari PC lain: batasi panjangnya dan buang karakter kontrol.
-    let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
-    Ok(if name.trim().is_empty() { "PC tanpa nama".into() } else { name })
+    let ToHost::PairConfirm { mac, name, save } = read_msg(rx).await? else { bail!("urutan pairing salah") };
+    ensure!(proof.verify(&mac, false), WRONG_PIN);
+    guard.pin.lock().unwrap().success();
+    let name = tidy(name);
+    if save { control.save(&name, conn.remote_id()); }
+    Ok(name)
+}
+
+/// Nama datang dari PC lain: batasi panjangnya dan buang karakter kontrol, juga
+/// yang bisa membalik arah tulisan di kartu izin.
+fn tidy(name: String) -> String {
+    let odd = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
+    let name: String = name.chars().filter(|c| !odd(*c)).take(40).collect();
+    if name.trim().is_empty() { "PC tanpa nama".into() } else { name.trim().into() }
 }
 
 async fn inputs(live: &Live, control: &Control) -> Result<()> {

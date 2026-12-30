@@ -7,19 +7,24 @@ pub const MAX_MSG: usize = 64 * 1024;
 pub enum ToHost {
     /// Langkah pairing: pesan SPAKE2 dari viewer.
     PairStart { spake: Vec<u8> },
-    /// `name`: nama PC viewer, ditampilkan di host.
-    PairConfirm { mac: Vec<u8>, name: String },
+    /// `name`: nama PC viewer, ditampilkan di host. `save`: minta login ini
+    /// disimpan, supaya berikutnya masuk tanpa PIN.
+    PairConfirm { mac: Vec<u8>, name: String, save: bool },
     /// `missing` kosong berarti seluruh frame hilang.
     Nack { frame: u32, missing: Vec<u16> },
     RequestKeyframe,
     /// Tiap ~200 ms; sekaligus tanda bahwa viewer masih terhubung.
     Report { received: u32, lost: u32, bps: u32 },
+    /// Pengganti `PairStart`: masuk tanpa PIN, dengan login yang tersimpan di
+    /// host. Bila belum ada dan `ask`, orang di sana yang ditanya.
+    Enter { name: String, ask: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ToViewer {
     PairReply { spake: Vec<u8>, mac: Vec<u8> },
-    Accepted { width: u32, height: u32 },
+    /// `saved`: login viewer ini tersimpan di host.
+    Accepted { width: u32, height: u32, saved: bool },
     Rejected { reason: String },
     Resized { width: u32, height: u32 },
     /// Apakah host menerima input. Dikirim di awal dan tiap kali diubah.
@@ -99,5 +104,12 @@ mod tests {
         assert_eq!(decode::<Old>(&new[4..]).unwrap(), Old::Access { input: true });
         let old = encode(&Old::Access { input: true }).unwrap();
         assert_eq!(decode::<ToViewer>(&old[4..]).unwrap(), ToViewer::Access { input: true, text: false });
+        let old = encode(&Old::Accepted { width: 1920, height: 1080 }).unwrap();
+        assert_eq!(decode::<ToViewer>(&old[4..]).unwrap(), ToViewer::Accepted { width: 1920, height: 1080, saved: false });
+        // Pesan pairing dari viewer lama tidak boleh dibaca sebagai minta disimpan.
+        #[derive(Serialize)]
+        enum OldHost { #[allow(dead_code)] PairStart { spake: Vec<u8> }, PairConfirm { mac: Vec<u8>, name: String } }
+        let old = encode(&OldHost::PairConfirm { mac: vec![7; 32], name: "PC".into() }).unwrap();
+        assert_eq!(decode::<ToHost>(&old[4..]).unwrap(), ToHost::PairConfirm { mac: vec![7; 32], name: "PC".into(), save: false });
     }
 }

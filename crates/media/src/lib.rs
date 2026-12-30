@@ -15,6 +15,8 @@ pub mod convert;
 #[cfg(windows)]
 pub mod decoder;
 #[cfg(windows)]
+pub mod desk;
+#[cfg(windows)]
 pub mod encoder;
 #[cfg(windows)]
 pub mod gpu;

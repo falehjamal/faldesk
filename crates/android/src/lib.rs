@@ -11,13 +11,13 @@ use jni::objects::{GlobalRef, JObject, JString, JValue};
 use jni::sys::{jboolean, jint};
 use jni::{JNIEnv, JavaVM};
 use ndk::native_window::NativeWindow;
-use rf_app::store;
+use rf_app::store::{self, Prefs, Recent};
 use rf_app::update::{self, Offer};
-use rf_app::viewer::{self, Refused, Shared, Show, Status, Target};
-use rf_app::words::{explain, pasted};
+use rf_app::viewer::{self, Pass, Refused, Shared, Show, Status, Target};
+use rf_app::words::{FORGOTTEN, explain, pasted};
 use rf_media::android::Player;
 use rf_media::keys::typed;
-use rf_net::{EndpointAddr, Missing, Node, Options, Peer, ServerCode};
+use rf_net::{Missing, Node, Options, Peer, ServerCode};
 use rf_proto::id;
 use rf_proto::msg::{Button, Input};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -40,6 +40,8 @@ struct App {
     me: String,
     node: Mutex<Option<Arc<Node>>>,
     lan: Mutex<Vec<Peer>>,
+    /// Hanya daftar PC yang loginnya tersimpan yang dipakai di sini.
+    prefs: Mutex<Prefs>,
     player: Player,
     session: Mutex<Option<Session>>,
     offer: Mutex<Option<Offer>>,
@@ -61,9 +63,24 @@ impl App {
         if let Some(v) = version { self.tell(Event::Update, &format!("ada\t{v}")); }
     }
 
+    /// Satu PC per baris: tujuan, nama, dan `login` bila bisa masuk tanpa PIN.
+    /// Yang loginnya tersimpan ikut tampil walau sedang tidak terlihat di WiFi.
     fn tell_peers(&self) {
-        let lines: Vec<String> = self.lan.lock().unwrap().iter().map(|p| format!("{}\t{}", p.addr.id, p.name)).collect();
+        let (lan, prefs) = (self.lan.lock().unwrap(), self.prefs.lock().unwrap());
+        // Nama datang dari PC lain dan tidak boleh merusak susunan barisnya.
+        let name = |n: &str| n.replace(char::is_control, " ");
+        let mut lines: Vec<String> = lan.iter().map(|p| format!("{}\t{}\t{}", p.addr.id, name(&p.name), if prefs.has_login(p.addr.id) { "login" } else { "" })).collect();
+        lines.extend(prefs.recent.iter().filter(|r| r.key.is_some_and(|k| !lan.iter().any(|p| p.addr.id == k))).map(|r| format!("{}\t{}\tlogin", name(&r.target), name(&r.label))));
+        drop((lan, prefs));
         self.tell(Event::Peers, &lines.join("\n"));
+    }
+
+    fn edit_prefs(&self, f: impl FnOnce(&mut Prefs)) {
+        let mut p = self.prefs.lock().unwrap();
+        f(&mut p);
+        if let Err(e) = p.save() { tracing::warn!("menyimpan login: {e:#}"); }
+        drop(p);
+        self.tell_peers();
     }
 
     fn tell(&self, e: Event, text: &str) {
@@ -106,7 +123,7 @@ extern "system" fn Java_id_faleh_faldesk_Core_start(mut env: JNIEnv, core: JObje
         unsafe { rf_net::install_android_jni_context(vm.get_java_vm_pointer().cast(), context.as_obj().as_raw().cast()); }
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let core = env.new_global_ref(core)?;
-        let app = App { rt, vm, core, me, node: Mutex::default(), lan: Mutex::default(), player: Player::default(), session: Mutex::default(), offer: Mutex::default(), restart: Notify::new() };
+        let app = App { rt, vm, core, me, node: Mutex::default(), lan: Mutex::default(), prefs: Mutex::new(Prefs::load()), player: Player::default(), session: Mutex::default(), offer: Mutex::default(), restart: Notify::new() };
         ensure_first(APP.set(app))?;
         let app = self::app()?;
         app.rt.spawn(network(app));
@@ -122,26 +139,38 @@ extern "system" fn Java_id_faleh_faldesk_Core_start(mut env: JNIEnv, core: JObje
 fn ensure_first(r: Result<(), App>) -> Result<()> { r.map_err(|_| anyhow!("inti disiapkan dua kali")) }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_id_faleh_faldesk_Core_connect(mut env: JNIEnv, _: JObject, to: JString, pin: JString) {
+extern "system" fn Java_id_faleh_faldesk_Core_connect(mut env: JNIEnv, _: JObject, to: JString, pin: JString, way: jint) {
     guard("menyambung", || {
         let app = app()?;
         let (to, pin): (String, String) = (env.get_string(&to)?.into(), env.get_string(&pin)?.into());
         // Kiriman "Salin ID dan PIN" dari PC boleh ditempel utuh.
         let (to, with) = pasted(&to);
         let pin = with.unwrap_or_else(|| pin.chars().filter(char::is_ascii_digit).collect());
+        // Urutannya sama dengan `Way` di `Core.kt`.
+        let pass = match way { 2 => Pass::Ask, 3 => Pass::Saved, w => Pass::Pin { pin, save: w == 1 } };
         let mut slot = app.session.lock().unwrap();
         if let Some(old) = slot.take() { old.task.abort(); }
         let (input, keys) = unbounded_channel();
         let (shared, live, text) = (Shared::default(), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let (s, l, t) = (shared.clone(), live.clone(), text.clone());
         let task = app.rt.spawn(async move {
-            app.tell(Event::Connecting, "");
-            let r = session(app, &to, pin, s, l, t, keys).await;
+            app.tell(Event::Connecting, if matches!(pass, Pass::Ask) { "izin" } else { "" });
+            let r = session(app, &to, pass, s, l, t, keys).await;
             tracing::info!("sesi berakhir: {}", r.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default());
             let why = r.err().map(|e| explain(&e)).unwrap_or_default();
             app.tell(Event::Ended, &why);
         }).abort_handle();
         *slot = Some(Session { input, task, shared, live, text });
+        Ok(())
+    });
+}
+
+/// Melupakan login di HP ini. `to`: isian pertama di baris daftar PC.
+#[unsafe(no_mangle)]
+extern "system" fn Java_id_faleh_faldesk_Core_forget(mut env: JNIEnv, _: JObject, to: JString) {
+    guard("melupakan login", || {
+        let to: String = env.get_string(&to)?.into();
+        app()?.edit_prefs(|p| p.recent.retain(|r| r.target != to && r.key.is_none_or(|k| k.to_string() != to)));
         Ok(())
     });
 }
@@ -293,21 +322,25 @@ async fn network(app: &'static App) {
 }
 
 /// Tujuan: kunci dari daftar LAN, ID 9 angka, atau nama PC.
-async fn find(app: &App, node: &Node, to: &str) -> Result<EndpointAddr> {
+async fn find(app: &App, node: &Node, to: &str) -> Result<Peer> {
     let to = to.trim();
     let near = app.lan.lock().unwrap().iter().find(|p| p.addr.id.to_string() == to || p.name.eq_ignore_ascii_case(to)).cloned();
-    if let Some(p) = near { return Ok(p.addr); }
-    if let Some(n) = id::parse(to) { return Ok(node.find(n).await?.addr); }
+    if let Some(p) = near { return Ok(p); }
+    if let Some(n) = id::parse(to) { return node.find(n).await; }
     // Emulator tidak bisa melihat mDNS, jadi di build pengembangan boleh `kunci@ip:port`.
     #[cfg(debug_assertions)]
-    if let Some((key, at)) = to.split_once('@') { return Ok(EndpointAddr::new(key.parse()?).with_ip_addr(at.parse()?)); }
+    if let Some((key, at)) = to.split_once('@') { return Ok(Peer { name: to.into(), id: None, addr: rf_net::EndpointAddr::new(key.parse()?).with_ip_addr(at.parse()?) }); }
     Err(Missing::NotHere.into())
 }
 
-async fn session(app: &'static App, to: &str, pin: String, shared: Shared, live: Arc<AtomicBool>, knows_text: Arc<AtomicBool>, keys: tokio::sync::mpsc::UnboundedReceiver<Input>) -> Result<()> {
+async fn session(app: &'static App, to: &str, pass: Pass, shared: Shared, live: Arc<AtomicBool>, knows_text: Arc<AtomicBool>, keys: tokio::sync::mpsc::UnboundedReceiver<Input>) -> Result<()> {
     let node = app.node.lock().unwrap().clone().ok_or_else(|| Refused("Jaringan belum siap. Coba lagi sebentar.".into()))?;
-    if pin.is_empty() { return Err(Refused("Masukkan PIN yang tampil di PC tujuan.".into()).into()); }
-    let target = Target { addr: find(app, &node, to).await?, pin, me: app.me.clone() };
+    if matches!(&pass, Pass::Pin { pin, .. } if pin.is_empty()) { return Err(Refused("Masukkan PIN yang tampil di PC tujuan.".into()).into()); }
+    let peer = find(app, &node, to).await?;
+    let (key, keep_login, by_login) = (peer.addr.id, !matches!(pass, Pass::Pin { save: false, .. }), matches!(pass, Pass::Saved));
+    if by_login && !app.prefs.lock().unwrap().has_login(key) { return Err(Refused(FORGOTTEN.into()).into()); }
+    let recent = Recent { target: peer.id.map_or_else(|| peer.name.clone(), id::show), label: peer.name, key: Some(key) };
+    let target = Target { addr: peer.addr, pass, me: app.me.clone() };
     let (show, frames) = mpsc::channel();
     let s = shared.clone();
     std::thread::Builder::new().name("tampil".into()).spawn(move || paint(app, frames, &s))?;
@@ -317,7 +350,11 @@ async fn session(app: &'static App, to: &str, pin: String, shared: Shared, live:
     let fail = Mutex::new(Some(fail));
     let status = |st: Status| match st {
         Status::Connecting => {}
-        Status::Connected { .. } => { live.store(true, Relaxed); app.tell(Event::Connected, ""); }
+        Status::Connected { saved, .. } => {
+            if saved && keep_login && !live.swap(true, Relaxed) { app.edit_prefs(|p| p.remember(recent.clone())); }
+            live.store(true, Relaxed);
+            app.tell(Event::Connected, "");
+        }
         Status::Access { input, text } => { knows_text.store(text, Relaxed); app.tell(Event::Access, if input { "kendali" } else { "lihat" }); }
         Status::Live { rtt, route } => app.tell(Event::Live, &format!("{route}  {} ms", rtt.as_millis().max(1))),
         Status::Lost(e) => {
@@ -325,10 +362,13 @@ async fn session(app: &'static App, to: &str, pin: String, shared: Shared, live:
             if live.load(Relaxed) { app.tell(Event::Lost, &e); } else if let Some(f) = fail.lock().unwrap().take() { let _ = f.send(e); }
         }
     };
-    tokio::select! {
+    let r = tokio::select! {
         r = viewer::run(&node, &target, show, shared, keys, status) => r,
         Ok(e) = failed => Err(anyhow!(e)),
-    }
+    };
+    // Dihapus di PC tujuan: lain kali langsung minta PIN.
+    if by_login && r.as_ref().is_err_and(|e| e.downcast_ref::<Refused>().is_some_and(|r| r.0 == FORGOTTEN)) { app.edit_prefs(|p| p.forget_login(key)); }
+    r
 }
 
 /// Berjalan sampai jaringan berhenti mengirim.

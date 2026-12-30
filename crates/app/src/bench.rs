@@ -2,7 +2,7 @@
 use crate::control::{Control, Source, now_us};
 use crate::host;
 use crate::paint::{Paint, decode_loop};
-use crate::viewer::{self, Shared, Show, Status, Target};
+use crate::viewer::{self, Pass, Shared, Show, Status, Target};
 use anyhow::{Context, Result, ensure};
 use rf_media::convert::{Converter, Direction, rect};
 use rf_media::synth::{SIZE, Synth, page, psnr, view};
@@ -29,7 +29,7 @@ pub async fn run(plan: Plan) -> Result<()> {
     let link = Link::start(*h.endpoint.bound_sockets().first().context("host tanpa port")?, plan.spec)?;
     let addr = EndpointAddr::new(h.endpoint.id()).with_ip_addr(link.addr);
     let pin = rf_net::pair::random_pin()?;
-    let control = Control::new(pin.clone(), false, || {});
+    let control = Control::new(pin.clone(), false, Default::default(), || {});
     let host_end = h.endpoint.clone();
     let server = tokio::spawn(async move { host::serve(&h, Source::Synthetic(active), control).await });
 
@@ -41,7 +41,7 @@ pub async fn run(plan: Plan) -> Result<()> {
     let connects = Arc::new(AtomicU32::new(0));
     let (s, c, began) = (shared.clone(), connects.clone(), now_us());
     let client = tokio::spawn(async move {
-        let r = viewer::run(&v, &Target { addr, pin, me: "bench".into() }, show, s, input_rx, move |st| match st {
+        let r = viewer::run(&v, &Target { addr, pass: Pass::Pin { pin, save: false }, me: "bench".into() }, show, s, input_rx, move |st| match st {
             Status::Connected { .. } => { c.fetch_add(1, Relaxed); }
             Status::Lost(e) => println!("  terputus: {e}"),
             _ => {}

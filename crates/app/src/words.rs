@@ -3,6 +3,14 @@ use crate::viewer::Refused;
 use rf_net::Missing;
 use rf_proto::id;
 
+/// Alasan penolakan yang dikirim host dan dikenali lagi oleh viewer, jadi
+/// kalimatnya tidak boleh berubah.
+pub const WRONG_PIN: &str = "PIN salah";
+/// Login yang disimpan viewer ini sudah tidak dikenal di PC tujuan.
+pub const FORGOTTEN: &str = "login tersimpan tidak berlaku lagi";
+/// Dari viewer sendiri, sebelum meminta apa pun.
+pub const TOO_OLD: &str = "PC tujuan memakai FalDesk versi lama, jadi perlu PIN";
+
 /// Teks untuk dikirim ke orang yang akan mengendalikan PC ini.
 pub fn to_share(id: Option<u32>, name: &str, pin: &str) -> String {
     match id { Some(n) => format!("ID: {}\nPIN: {pin}", id::show(n)), None => format!("Nama PC: {name}\nPIN: {pin}") }
@@ -21,7 +29,11 @@ pub fn pasted(text: &str) -> (String, Option<String>) {
 /// Kegagalan menyambung, dalam kalimat yang bisa ditindaklanjuti.
 pub fn explain(e: &anyhow::Error) -> String {
     if let Some(r) = e.downcast_ref::<Refused>() {
-        return if r.0 == "PIN salah" { "PIN salah. Lihat lagi PIN di PC tujuan.".into() } else { capital(&r.0) };
+        return match r.0.as_str() {
+            WRONG_PIN => "PIN salah. Lihat lagi PIN di PC tujuan.".into(),
+            FORGOTTEN => "Login tersimpan tidak berlaku lagi. Masukkan PIN, atau minta izin.".into(),
+            r => capital(r),
+        };
     }
     match e.downcast_ref::<Missing>() {
         Some(Missing::Unknown) => "ID ini tidak terdaftar. Periksa lagi angkanya.".into(),

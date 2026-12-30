@@ -1,17 +1,18 @@
 //! Memotret tampilan dengan data contoh: `RF_SHOTS=folder FalDesk`, juga
 //! dengan `--setup` untuk jendela pemasangan.
 //! Hanya ada di build pengembangan.
-use super::{App, Ask, Edit, Face, Visitor, theme};
+use super::{App, Ask, Edit, Face, Visitor, Way, theme};
 use crate::core::{Join, Net, Step, To, Update, View};
 use crate::store::{Look, Prefs, Recent};
 use eframe::egui::{self, ScreenshotCallback, Ui, ViewportCommand};
 use rf_net::{EndpointAddr, Peer, SecretKey};
 use std::path::PathBuf;
-use std::time::Duration;
+use crate::trust::Known;
+use std::time::{Duration, Instant};
 
 pub struct Shots { dir: PathBuf, at: usize, wait: u32 }
 
-const NAMES: [&str; 14] = ["baru-terang", "mengunduh-gelap", "gagal-baru-terang", "nanti-terang", "tutup-terang", "awal-terang", "awal-gelap", "tamu-terang", "pin-terang", "pin-salah-gelap", "menyambung-terang", "pengaturan-terang", "pengaturan-gelap", "kosong-terang"];
+const NAMES: [&str; 17] = ["izin-terang", "login-gelap", "daftar-login-terang", "baru-terang", "mengunduh-gelap", "gagal-baru-terang", "nanti-terang", "tutup-terang", "awal-terang", "awal-gelap", "tamu-terang", "pin-terang", "pin-salah-gelap", "menyambung-terang", "pengaturan-terang", "pengaturan-gelap", "kosong-terang"];
 
 impl Shots {
     pub fn from_env() -> Option<Self> { std::env::var_os("RF_SHOTS").map(|d| Self { dir: d.into(), at: 0, wait: 0 }) }
@@ -24,14 +25,26 @@ impl Shots {
             theme::set_look(ui.ctx(), if name.ends_with("gelap") { Look::Dark } else { Look::Light });
             app.typed = if name.starts_with("awal-gelap") { "316 989 830".into() } else { String::new() };
             if name.starts_with("pin") || name.starts_with("menyambung") {
-                app.ask(To::Peer(f.view.lan[0].clone()), None);
+                app.ask(To::Peer(f.view.lan[0].clone()), None, &f.view.prefs);
                 if let Some(a) = &mut app.ask { a.focus = !name.contains("menyambung"); }
             }
             if name.starts_with("pengaturan") { app.edit = Some(Edit { name: "KANTOR-DEPAN".into(), code: String::new(), error: name.ends_with("gelap").then(|| "Kode server tidak lengkap. Salin seluruhnya dari server.".into()) }); }
         }
         if name.starts_with("menyambung") { f.view.join = Join::Busy; if let Some(a) = &mut app.ask { (a.sent, a.pin) = (true, "482917".into()); } }
+        if name.starts_with("izin") || name.starts_with("login") {
+            f.view.join = Join::Busy;
+            let way = if name.starts_with("izin") { Way::Consent } else { Way::Login };
+            app.ask = Some(Ask { to: To::Peer(f.view.lan[0].clone()), way, pin: String::new(), save: false, send: false, sent: true, wrong: None, focus: false });
+        }
+        // Login yang tersimpan, di daftar PC dan di Pengaturan.
+        if name.starts_with("daftar-login") || name.starts_with("pengaturan") {
+            f.view.prefs.recent[0].key = Some(f.view.lan[0].addr.id);
+            let key = |n| SecretKey::from_bytes(&[n; 32]).public();
+            f.known = vec![Known { name: "LAPTOP-RINA".into(), key: key(41) }, Known { name: "vivo V2207".into(), key: key(42) }];
+        }
+        if name.starts_with("daftar-login") { f.view.prefs.recent[0].key = Some(f.known[0].key); f.view.prefs.recent[1].key = Some(f.view.lan[0].addr.id); f.view.prefs.recent.swap(0, 1); }
         if name.starts_with("pin-salah") { if let Some(Ask { wrong, .. }) = &mut app.ask { *wrong = Some("PIN salah. Lihat lagi PIN di PC tujuan.".into()); } }
-        if name.starts_with("tamu") || name.starts_with("tutup") { f.guest = Some(Visitor { name: "LAPTOP-RINA".into(), since: Duration::from_secs(754), link: "P2P, 24 ms".into() }); f.view.note = Some("Sesi diakhiri oleh PC tujuan.".into()); }
+        if name.starts_with("tamu") || name.starts_with("tutup") { f.guest = Some(Visitor { name: "LAPTOP-RINA".into(), at: Instant::now() - Duration::from_secs(754), link: "P2P, 24 ms".into(), saved: true }); f.view.note = Some("Sesi diakhiri oleh PC tujuan.".into()); }
         if name.starts_with("kosong") { (f.view.id, f.view.net, f.view.lan, f.view.prefs.recent, f.open) = (None, Net::LanOnly, vec![], vec![], false); }
         let step = match *name { "baru-terang" | "nanti-terang" => Some(Step::Offered), "mengunduh-gelap" => Some(Step::Getting(62)), "gagal-baru-terang" => Some(Step::Failed("Unduhan gagal. Periksa koneksi internet, lalu coba lagi.".into())), _ => None };
         f.view.update = step.map(|step| Update { version: "0.3.0".into(), step, later: *name == "nanti-terang" });
@@ -64,10 +77,10 @@ impl Shots {
 
 fn sample() -> Face {
     let peer = |name: &str, id| Peer { name: name.into(), id, addr: EndpointAddr::new(SecretKey::from_bytes(&[name.len() as u8; 32]).public()) };
-    let recent = |label: &str, target: &str| Recent { label: label.into(), target: target.into() };
+    let recent = |label: &str, target: &str| Recent { label: label.into(), target: target.into(), key: None };
     let prefs = Prefs { name: "KANTOR-DEPAN".into(), portable: true, recent: vec![recent("SERVER-GUDANG", "702 118 453"), recent("PC-RUMAH", "559 030 217")], ..Default::default() };
     let view = View { prefs, server: None, id: Some(316_989_830), net: Net::Online, lan: vec![peer("KASIR-01", Some(418_227_906)), peer("LAPTOP-DESAIN", None)], join: Join::Idle, note: None, broken: None, sessions: 0, update: None };
-    Face { can_host: std::env::var_os("RF_MAC").is_none(), view, pin: "482917".into(), open: true, input: true, guest: None }
+    Face { can_host: std::env::var_os("RF_MAC").is_none(), view, pin: "482917".into(), open: true, input: true, guest: None, known: vec![] }
 }
 
 fn save(file: &std::path::Path, img: &egui::ColorImage) {

@@ -142,8 +142,11 @@ pub fn pin_field(ui: &mut Ui, pin: &mut String, enabled: bool, wrong: bool) -> R
     resp
 }
 
-/// Baris PC yang bisa dipilih.
-pub fn pc_row(ui: &mut Ui, title: &str, sub: &str, live: bool) -> Response {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pick { Open, Forget }
+
+/// Baris PC yang bisa dipilih. `saved`: loginnya tersimpan, dan bisa dilupakan.
+pub fn pc_row(ui: &mut Ui, title: &str, sub: &str, live: bool, saved: bool) -> Option<Pick> {
     let i = ink(ui);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Sambungkan ke {title}")));
@@ -153,12 +156,17 @@ pub fn pc_row(ui: &mut Ui, title: &str, sub: &str, live: bool) -> Response {
     let at = pos2(r.left() + 26.0, r.center().y);
     draw(p, at, 20.0, Icon::Pc, i.dim);
     if live { p.circle(at + vec2(10.0, 8.0), 4.5, i.good, Stroke::new(2.0, i.bg.lerp_to_gamma(i.hover, hot))); }
-    let text = p.with_clip_rect(r.with_max_x(r.right() - 44.0));
+    let text = p.with_clip_rect(r.with_max_x(r.right() - if saved { 84.0 } else { 44.0 }));
+    let sub = match (saved, sub) { (false, s) => s.to_string(), (true, "") => "Login tersimpan".into(), (true, s) => format!("{s}, login tersimpan") };
     text.text(pos2(r.left() + 54.0, r.center().y - 9.0), Align2::LEFT_CENTER, title, semi(14.5), i.text);
     text.text(pos2(r.left() + 54.0, r.center().y + 11.0), Align2::LEFT_CENTER, sub, regular(13.0), i.dim);
     draw(p, pos2(r.right() - 22.0, r.center().y), 12.0, Icon::Go, i.dim.lerp_to_gamma(i.text, hot));
     ring(ui, &resp, r.shrink(3.0));
-    resp.on_hover_cursor(CursorIcon::PointingHand)
+    // Di atas barisnya, jadi kliknya tidak ikut menyambungkan.
+    let spot = egui::Rect::from_center_size(pos2(r.right() - 58.0, r.center().y), vec2(32.0, 32.0));
+    let forget = saved && ui.new_child(egui::UiBuilder::new().max_rect(spot)).scope(|ui| icon_button(ui, Icon::Close, &format!("Lupakan login {title}"))).inner.clicked();
+    let open = resp.on_hover_cursor(CursorIcon::PointingHand).clicked();
+    if forget { Some(Pick::Forget) } else { open.then_some(Pick::Open) }
 }
 
 pub fn dot(ui: &mut Ui, color: Color32) {

@@ -9,7 +9,8 @@ use tokio::sync::oneshot;
 
 /// Berjalan sampai sesi berakhir. Jendela baru dibuka setelah benar-benar
 /// tersambung; kegagalan sebelum itu langsung dikembalikan, tidak diulang.
-pub async fn run(node: &Node, to: Target, title: String, opened: impl FnOnce() + Send + 'static) -> Result<()> {
+/// `opened` mendapat tahu apakah login tersimpan di host.
+pub async fn run(node: &Node, to: Target, title: String, opened: impl FnOnce(bool) + Send + 'static) -> Result<()> {
     let (keys, keys_rx) = tokio::sync::mpsc::unbounded_channel();
     let (show, frames) = mpsc::channel::<Show>();
     let (shared, bar) = (Shared::default(), Bar::new(&title));
@@ -22,14 +23,14 @@ pub async fn run(node: &Node, to: Target, title: String, opened: impl FnOnce() +
     let status = move |st: Status| {
         match st {
             Status::Connecting => {}
-            Status::Connected { size } => {
+            Status::Connected { size, saved } => {
                 if let Some((keys, frames, opened)) = once.lock().unwrap().take() {
                     let (w, b, s, title) = (w.clone(), b.clone(), s.clone(), title.clone());
                     let r = thread::Builder::new().name("jendela".into()).spawn(move || {
                         if let Err(e) = open(&title, size, b, w, keys, frames, s) { tracing::error!("jendela sesi: {e:#}"); }
                     });
                     if let Err(e) = r { tracing::error!("jendela sesi: {e}"); }
-                    opened();
+                    opened(saved);
                 }
                 b.set("Terhubung", Tone::Good);
             }

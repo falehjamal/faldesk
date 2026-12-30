@@ -8,6 +8,9 @@ import android.view.Surface
 /** Urutannya sama dengan `Event` di `crates/android/src/lib.rs`. */
 enum class Event { Peers, Connecting, Connected, Live, Lost, Ended, Broken, Size, Access, Update }
 
+/** Cara masuk; urutannya sama dengan di `Core_connect` di `crates/android/src/lib.rs`. */
+enum class Way { Pin, PinAndSave, Ask, Login }
+
 /** Inti FalDesk yang ditulis dengan Rust. */
 object Core {
     init { System.loadLibrary("faldesk_android") }
@@ -18,7 +21,11 @@ object Core {
     var listener: ((Event, String) -> Unit)? = null
 
     external fun start(context: Context, dir: String, name: String)
-    external fun connect(to: String, pin: String)
+    fun connect(to: String, pin: String, way: Way) = connect(to, pin, way.ordinal)
+    private external fun connect(to: String, pin: String, way: Int)
+
+    /** Menghapus login yang tersimpan di HP ini. */
+    external fun forget(to: String)
     external fun disconnect()
 
     /** Kode server isian pengguna; kosong berarti bawaan. */

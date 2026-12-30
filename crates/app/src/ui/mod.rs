@@ -6,16 +6,23 @@ pub mod setup;
 #[cfg(debug_assertions)]
 mod shots;
 mod theme;
+#[cfg(windows)]
+mod tray;
 
 use crate::control::Source;
 use crate::core::{CAN_HOST, Core, Join, Net, Step, To, View};
 use crate::words::{pasted, to_share};
 use crate::store::{self, Look, Prefs};
+use crate::trust::Known;
+use crate::viewer::Pass;
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align, CentralPanel, Color32, Frame, Id, Key, Layout, Margin, Modal, Panel, ScrollArea, Ui, vec2};
-use parts::{Kind, button, dim, dot, field, hairline, icon_button, pc_row, pin_field, say, segmented, toggle};
+use parts::{Kind, Pick, button, dim, dot, field, hairline, icon_button, pc_row, pin_field, say, segmented, toggle};
 use icons::Icon;
 use rf_proto::id;
+use std::sync::Arc;
+#[cfg(windows)]
+use std::sync::{OnceLock, atomic::Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use theme::{ink, regular, semi};
 
@@ -54,41 +61,58 @@ const HERE: &str = if cfg!(target_os = "macos") { "Mac ini" } else { "PC ini" };
 
 /// Semua yang perlu digambar, dikumpulkan sekali per frame.
 #[derive(Clone)]
-struct Face { can_host: bool, view: View, pin: String, open: bool, input: bool, guest: Option<Visitor> }
+struct Face { can_host: bool, view: View, pin: String, open: bool, input: bool, guest: Option<Visitor>, known: Vec<Known> }
 
+/// `at`: sejak kapan; `saved`: bisa masuk lagi tanpa PIN.
 #[derive(Clone)]
-struct Visitor { name: String, since: Duration, link: String }
+struct Visitor { name: String, at: Instant, link: String, saved: bool }
+
+impl Visitor {
+    fn of(core: &Core) -> Option<Self> {
+        core.guest().map(|g| Self {
+            at: g.since, saved: core.knows(&g),
+            link: g.path().map_or_else(|| "...".into(), |p| format!("{}, {} ms", p.route, p.rtt.as_millis().max(1))),
+            name: g.name,
+        })
+    }
+
+    fn detail(&self) -> String { let s = self.at.elapsed().as_secs(); format!("{}, {:02}:{:02}", self.link, s / 60, s % 60) }
+}
 
 impl Face {
     fn of(core: &Core) -> Self {
-        let guest = core.guest().map(|g| Visitor {
-            since: g.since.elapsed(),
-            link: g.path().map_or_else(|| "...".into(), |p| format!("{}, {} ms", p.route, p.rtt.as_millis().max(1))),
-            name: g.name,
-        });
-        Self { can_host: CAN_HOST, view: core.view(), pin: core.pin(), open: core.accepting(), input: core.input_allowed(), guest }
+        Self { can_host: CAN_HOST, view: core.view(), pin: core.pin(), open: core.accepting(), input: core.input_allowed(), guest: Visitor::of(core), known: core.known() }
     }
 
     /// Saat pengendali gagal dimulai: hanya pesan kesalahannya.
     fn broken(e: &str) -> Self {
         let view = View { prefs: Prefs::load(), server: None, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, note: None, broken: Some(e.into()), sessions: 0, update: None };
-        Self { can_host: CAN_HOST, view, pin: "------".into(), open: false, input: false, guest: None }
+        Self { can_host: CAN_HOST, view, pin: "------".into(), open: false, input: false, guest: None, known: vec![] }
     }
 }
 
-/// `send`: PIN sudah lengkap sejak awal, jadi langsung disambungkan.
-struct Ask { to: To, pin: String, send: bool, sent: bool, wrong: Option<String>, focus: bool }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way { Pin, /** Orang di sana yang mengizinkan. */ Consent, /** Login yang tersimpan. */ Login }
+
+/// `send`: tidak ada lagi yang perlu diisi, jadi langsung disambungkan.
+struct Ask { to: To, way: Way, pin: String, save: bool, send: bool, sent: bool, wrong: Option<String>, focus: bool }
 struct Edit { name: String, code: String, error: Option<String> }
 
 struct App {
-    core: Result<Core, String>,
+    core: Result<Arc<Core>, String>,
     typed: String,
     ask: Option<Ask>,
     edit: Option<Edit>,
     copied: Option<Instant>,
     logo: egui::TextureHandle,
-    /// Dialog "masih ada sesi" saat jendela mau ditutup.
+    /// Dialog "masih ada sesi" saat FalDesk mau berhenti.
     leaving: bool,
+    /// Sudah pasti berhenti: penutupan jendela tidak dicegah lagi.
+    quitting: bool,
+    #[cfg(windows)]
+    desk: Arc<OnceLock<rf_media::desk::Desk>>,
+    #[cfg(windows)]
+    wish: Arc<tray::Wish>,
     #[cfg(debug_assertions)]
     shots: Option<shots::Shots>,
 }
@@ -102,15 +126,34 @@ impl App {
         let skip = shots.is_some();
         #[cfg(not(debug_assertions))]
         let skip = false;
+        #[cfg(windows)]
+        let (desk, wish) = (Arc::<OnceLock<rf_media::desk::Desk>>::default(), Arc::default());
         let c = ctx.clone();
-        let core = if skip { Err("contoh".into()) } else { Core::start(Source::Screen(0), move || c.request_repaint()).map_err(|e| format!("{e:#}")) };
+        #[cfg(windows)]
+        let d = desk.clone();
+        let wake = move || {
+            c.request_repaint();
+            #[cfg(windows)]
+            if let Some(d) = d.get() { d.refresh(); }
+        };
+        let core = if skip { Err("contoh".into()) } else { Core::start(Source::Screen(0), wake).map(Arc::new).map_err(|e| format!("{e:#}")) };
+        // Tanpa ikon baki, menutup jendela tetap berarti berhenti.
+        #[cfg(windows)]
+        if let Ok(core) = &core { match tray::start(instance(), core, ctx, &wish) { Ok(t) => { let _ = desk.set(t); } Err(e) => tracing::warn!("ikon baki: {e:#}") } }
         if let Ok(core) = &core { theme::set_look(ctx, core.view().prefs.look); }
-        Self { core, typed: String::new(), ask: None, edit: None, copied: None, logo: logo(ctx), leaving: false, #[cfg(debug_assertions)] shots }
+        Self { core, typed: String::new(), ask: None, edit: None, copied: None, logo: logo(ctx), leaving: false, quitting: false, #[cfg(windows)] desk, #[cfg(windows)] wish, #[cfg(debug_assertions)] shots }
     }
 
     fn tell(&self, f: impl FnOnce(&Core)) { if let Ok(c) = &self.core { f(c); } }
 
-    fn ask(&mut self, to: To, pin: Option<String>) { self.ask = Some(Ask { to, send: pin.is_some(), focus: pin.is_none(), pin: pin.unwrap_or_default(), sent: false, wrong: None }); }
+    fn ask(&mut self, to: To, pin: Option<String>, prefs: &Prefs) {
+        let login = match &to { To::Peer(p) => prefs.has_login(p.addr.id), To::Typed(t) => prefs.has_login_at(t) };
+        let way = if login && pin.is_none() { Way::Login } else { Way::Pin };
+        self.ask = Some(Ask { to, way, send: pin.is_some() || way == Way::Login, focus: pin.is_none(), pin: pin.unwrap_or_default(), save: false, sent: false, wrong: None });
+    }
+
+    /// Berhenti sungguhan, bukan hanya menyembunyikan jendela.
+    fn quit(&mut self, ctx: &egui::Context) { self.quitting = true; ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
 
     // ------------------------------------------------------------ PC ini
 
@@ -218,8 +261,8 @@ impl App {
         ui.add_space(4.0);
         dim(ui, if f.input { "Bisa memakai mouse dan keyboard PC ini." } else { "Hanya melihat layar PC ini." });
         ui.add_space(2.0);
-        let s = g.since.as_secs();
-        dim(ui, format!("{}, {:02}:{:02}", g.link, s / 60, s % 60));
+        dim(ui, g.detail());
+        if g.saved { ui.add_space(2.0); dim(ui, "Bisa masuk lagi tanpa PIN."); }
         ui.add_space(16.0);
         if button(ui, "Putuskan", None, Kind::Danger, vec2(ui.available_width(), 40.0), true).clicked() { self.tell(Core::kick); }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -232,7 +275,7 @@ impl App {
         ui.set_max_width(ui.available_width().min(560.0));
         say(ui, "Kendalikan PC lain", semi(22.0), i.text);
         ui.add_space(16.0);
-        let mut go = None;
+        let (mut go, mut forget) = (None, None);
         ui.horizontal(|ui| {
             let r = field(ui, &mut self.typed, "ID atau nama PC", ui.available_width() - 136.0);
             let (to, pin) = pasted(&self.typed);
@@ -255,21 +298,22 @@ impl App {
             if f.view.lan.is_empty() { dim(ui, "Belum ada PC lain yang terlihat. Buka FalDesk di PC tujuan,\nlalu tunggu beberapa detik."); }
             for p in &f.view.lan {
                 let sub = p.id.map_or_else(|| "Siap disambungkan".into(), id::show);
-                if pc_row(ui, &p.name, &sub, true).clicked() { go = Some((To::Peer(p.clone()), None)); }
+                match pc_row(ui, &p.name, &sub, true, f.view.prefs.has_login(p.addr.id)) { Some(Pick::Open) => go = Some((To::Peer(p.clone()), None)), Some(Pick::Forget) => forget = Some(p.addr.id), None => {} }
             }
             // Yang sudah tampil di atas tidak diulang.
-            let old: Vec<_> = f.view.prefs.recent.iter().filter(|r| !f.view.lan.iter().any(|p| p.name == r.label || p.id.is_some_and(|n| id::show(n) == r.target))).collect();
+            let old: Vec<_> = f.view.prefs.recent.iter().filter(|r| !f.view.lan.iter().any(|p| p.name == r.label || r.key == Some(p.addr.id) || p.id.is_some_and(|n| id::show(n) == r.target))).collect();
             if !old.is_empty() {
                 ui.add_space(24.0);
                 say(ui, "Terakhir dipakai", semi(14.0), i.text);
                 ui.add_space(8.0);
                 for r in old {
                     let sub = if r.label == r.target { "" } else { &r.target };
-                    if pc_row(ui, &r.label, sub, false).clicked() { go = Some((To::Typed(r.target.clone()), None)); }
+                    match pc_row(ui, &r.label, sub, false, r.key.is_some()) { Some(Pick::Open) => go = Some((To::Typed(r.target.clone()), None)), Some(Pick::Forget) => forget = r.key, None => {} }
                 }
             }
         });
-        if let Some((to, pin)) = go { self.ask(to, pin); }
+        if let Some((to, pin)) = go { self.ask(to, pin, &f.view.prefs); }
+        if let Some(k) = forget { self.tell(|c| c.forget_login(k)); }
     }
 
     // ------------------------------------------------------------ dialog
@@ -281,40 +325,55 @@ impl App {
             match &f.view.join {
                 // Jendela sesi sudah terbuka.
                 Join::Idle => { self.typed.clear(); return; }
-                Join::Failed(m) => (a.sent, a.wrong, a.focus) = (false, Some(m.clone()), true),
+                Join::Failed(m) => (a.sent, a.wrong, a.focus) = (false, Some(m.clone()), a.way == Way::Pin),
+                Join::NeedPin(m) => (a.sent, a.wrong, a.focus, a.way) = (false, Some(m.clone()), true, Way::Pin),
                 Join::Busy => {}
             }
         }
-        let (mut close, mut send) = (false, std::mem::take(&mut a.send));
+        // Permintaan yang ditolak kembali ke PIN, tempat tombol "Minta izin" berada.
+        if a.way == Way::Consent && !busy && !a.send { a.way = Way::Pin; }
+        let (mut close, mut send, mut consent) = (false, std::mem::take(&mut a.send), false);
         let m = dialog("pin", ui, |ui| {
             let i = ink(ui);
             ui.set_width(342.0);
             say(ui, format!("Sambungkan ke {}", a.to.label()), semi(18.0), i.text);
             ui.add_space(6.0);
-            dim(ui, "Masukkan PIN yang tampil di PC itu.");
-            ui.add_space(20.0);
-            let (before, wrong) = (a.pin.len(), a.wrong.is_some() && a.pin.is_empty());
-            let r = pin_field(ui, &mut a.pin, !busy, wrong);
-            if std::mem::take(&mut a.focus) { a.pin.clear(); r.request_focus(); }
-            // Angka keenam langsung menyambungkan.
-            send |= a.pin.len() == 6 && before < 6;
+            dim(ui, match a.way { Way::Pin => "Masukkan PIN yang tampil di PC itu.", Way::Consent => "Minta orang di PC itu memilih Izinkan.", Way::Login => "Memakai login yang tersimpan." });
+            if a.way == Way::Pin {
+                ui.add_space(12.0);
+                // Di atas PIN, karena angka keenam langsung menyambungkan.
+                if toggle(ui, "Simpan login, lain kali tanpa PIN", a.save) && !busy { a.save = !a.save; }
+                ui.add_space(12.0);
+                let (before, wrong) = (a.pin.len(), a.wrong.is_some() && a.pin.is_empty());
+                let r = pin_field(ui, &mut a.pin, !busy, wrong);
+                if std::mem::take(&mut a.focus) { a.pin.clear(); r.request_focus(); }
+                send |= a.pin.len() == 6 && before < 6;
+            }
             ui.add_space(14.0);
             // Tinggi tetap, supaya tombol tidak melompat saat pesan muncul.
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), Layout::left_to_right(Align::Min), |ui| {
                 ui.set_min_height(40.0);
-                if busy { ui.add(egui::Spinner::new().size(16.0).color(i.dim)); dim(ui, "Menyambungkan..."); }
+                if busy || send { ui.add(egui::Spinner::new().size(16.0).color(i.dim)); dim(ui, if a.way == Way::Consent { "Menunggu persetujuan..." } else { "Menyambungkan..." }); }
                 else if let Some(w) = &a.wrong { ui.add(egui::Label::new(egui::RichText::new(w).font(regular(13.0)).color(i.bad)).wrap()); }
             });
             ui.add_space(8.0);
+            if a.way == Way::Consent { close |= button(ui, "Batal", None, Kind::Quiet, vec2(342.0, 42.0), true).clicked(); return; }
             ui.horizontal(|ui| {
                 close |= button(ui, "Batal", None, Kind::Quiet, vec2(167.0, 42.0), true).clicked();
-                send |= button(ui, "Sambungkan", None, Kind::Solid, vec2(167.0, 42.0), a.pin.len() == 6 && !busy).clicked();
+                let (label, ready) = if a.way == Way::Login { ("Coba lagi", true) } else { ("Sambungkan", a.pin.len() == 6) };
+                send |= button(ui, label, None, Kind::Solid, vec2(167.0, 42.0), ready && !busy).clicked();
             });
+            if a.way == Way::Pin {
+                ui.add_space(8.0);
+                consent = button(ui, "Minta izin tanpa PIN", None, Kind::Quiet, vec2(342.0, 42.0), !busy).clicked();
+            }
         });
         if close || m { if a.sent { self.tell(Core::cancel); } return; }
+        if consent { (a.way, send) = (Way::Consent, true); }
         if send && !busy {
             (a.sent, a.wrong) = (true, None);
-            self.tell(|c| c.connect(a.to.clone(), a.pin.clone()));
+            let pass = match a.way { Way::Pin => Pass::Pin { pin: a.pin.clone(), save: a.save }, Way::Consent => Pass::Ask, Way::Login => Pass::Saved };
+            self.tell(|c| c.connect(a.to.clone(), pass));
         }
         self.ask = Some(a);
     }
@@ -322,6 +381,8 @@ impl App {
     fn settings(&mut self, ui: &Ui, f: &Face) {
         let Some(mut e) = self.edit.take() else { return };
         let (mut close, mut save, mut look) = (false, false, None);
+        // Di jendela yang pendek, isinya digulir dan tombolnya tetap terlihat.
+        let room = ui.ctx().content_rect().height() - 210.0;
         let m = dialog("pengaturan", ui, |ui| {
             let i = ink(ui);
             ui.set_width(420.0);
@@ -330,6 +391,9 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| dim(ui, concat!("Versi ", env!("CARGO_PKG_VERSION"))));
             });
             ui.add_space(20.0);
+            // Batang gulirnya di samping isian, bukan di atasnya.
+            ui.spacing_mut().scroll.floating_allocated_width = 12.0;
+            ScrollArea::vertical().max_height(room).show(ui, |ui| {
             say(ui, format!("Nama {HERE}"), semi(13.5), i.text);
             ui.add_space(6.0);
             field(ui, &mut e.name, "Nama yang dilihat PC lain", ui.available_width());
@@ -343,6 +407,7 @@ impl App {
                 dim(ui, "Untuk tersambung lewat internet. Didapat dari server FalDesk.");
                 ui.add_space(18.0);
             }
+            if f.can_host { self.no_pin(ui, f); }
             say(ui, "Tampilan", semi(13.5), i.text);
             ui.add_space(6.0);
             const LOOKS: [Look; 3] = [Look::System, Look::Light, Look::Dark];
@@ -356,6 +421,7 @@ impl App {
                     if let Err(x) = crate::install::again(Some("--setup")) { e.error = Some(format!("{x:#}")); }
                 }
             }
+            });
             ui.add_space(14.0);
             if let Some(m) = &e.error { say(ui, m, regular(13.0), i.bad); ui.add_space(10.0); }
             ui.add_space(8.0);
@@ -369,6 +435,24 @@ impl App {
             match self.core.as_ref().map(|c| c.apply(&e.name, &e.code)) { Ok(Err(x)) => e.error = Some(format!("{x:#}")), _ => close = true }
         }
         if !(close || m) { self.edit = Some(e); }
+    }
+
+    /// Siapa saja yang boleh masuk ke PC ini tanpa PIN. Berlaku seketika.
+    fn no_pin(&self, ui: &mut Ui, f: &Face) {
+        let i = ink(ui);
+        say(ui, "Masuk tanpa PIN", semi(13.5), i.text);
+        ui.add_space(4.0);
+        let asks = !f.view.prefs.pin_only;
+        if toggle(ui, "PC lain boleh meminta izin", asks) { self.tell(|c| c.set_pin_only(asks)); }
+        ui.add_space(4.0);
+        dim(ui, if f.known.is_empty() { "Belum ada PC yang loginnya tersimpan di sini." } else { "Selalu boleh masuk ke PC ini:" });
+        for k in &f.known {
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
+                if icon_button(ui, Icon::Close, &format!("Hapus login {}", k.name)).clicked() { self.tell(|c| c.forget_guest(k.key)); }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(egui::RichText::new(&k.name).font(regular(14.0)).color(i.text)).truncate()));
+            });
+        }
+        ui.add_space(18.0);
     }
 
     fn leave_dialog(&mut self, ui: &Ui, f: &Face) {
@@ -391,13 +475,13 @@ impl App {
                 go |= button(ui, "Tutup", None, Kind::Danger, vec2(167.0, 42.0), true).clicked();
             });
         });
-        if go { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); } else if stay || m { self.leaving = false; }
+        if go { self.quit(ui.ctx()); } else if stay || m { self.leaving = false; }
     }
 
     /// Tidak muncul di tengah sesi atau selagi mengisi sesuatu.
     fn update_dialog(&mut self, ui: &Ui, f: &Face) {
         let Some(u) = f.view.update.as_ref().filter(|u| !u.later) else { return };
-        if u.step == Step::Done { return ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); }
+        if u.step == Step::Done { return self.quit(ui.ctx()); }
         let waiting = matches!(u.step, Step::Offered | Step::Failed(_));
         if waiting && (f.guest.is_some() || f.view.sessions > 0 || self.ask.is_some() || self.edit.is_some()) { return; }
         let (mut later, mut go) = (false, false);
@@ -452,19 +536,47 @@ fn dialog(id: &str, ui: &Ui, add: impl FnOnce(&mut Ui)) -> bool {
 fn spaced(pin: &str) -> String { if pin.len() == 6 { format!("{} {}", &pin[..3], &pin[3..]) } else { pin.into() } }
 
 impl eframe::App for App {
+    /// Juga dipanggil selagi jendelanya tersembunyi.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        use egui::ViewportCommand::{CancelClose, Focus, Minimized, Visible};
+        let show = || for c in [Visible(true), Minimized(false), Focus] { ctx.send_viewport_cmd(c); };
+        let closing = ctx.input(|k| k.viewport().close_requested());
+        #[cfg(windows)]
+        let asked = { if self.wish.show.swap(false, Relaxed) { show(); } self.wish.quit.swap(false, Relaxed) };
+        #[cfg(not(windows))]
+        let asked = false;
+        if self.quitting || !(closing || asked) { return; }
+        let Ok(core) = self.core.clone() else { return };
+        #[cfg(windows)]
+        if let Some(d) = self.desk.get().filter(|_| !asked) {
+            // PC ini tetap bisa dikendalikan; berhentinya lewat ikon baki.
+            ctx.send_viewport_cmd(CancelClose);
+            ctx.send_viewport_cmd(Visible(false));
+            if !core.view().prefs.told_tray {
+                d.say("FalDesk tetap berjalan", if core.accepting() { "PC ini masih bisa dikendalikan. Untuk membuka atau keluar, pakai ikon FalDesk di dekat jam." } else { "Untuk membuka atau keluar, pakai ikon FalDesk di dekat jam." });
+                core.told_tray();
+            }
+            return;
+        }
+        if core.guest().is_some() || core.view().sessions > 0 {
+            if closing { ctx.send_viewport_cmd(CancelClose); }
+            show();
+            self.leaving = true;
+        } else if asked { self.quit(ctx); }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         #[cfg(debug_assertions)]
         if let Some(mut s) = self.shots.take() { s.step(self, ui); self.shots = Some(s); return; }
         let f = match &self.core { Ok(c) => Face::of(c), Err(e) => Face::broken(e) };
         let active = f.guest.is_some() || f.view.sessions > 0;
-        // Penutupan kedua datang dari tombol "Tutup" di dialog.
-        if ui.input(|k| k.viewport().close_requested()) && active && !self.leaving {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.leaving = true;
-        }
         self.leaving &= active;
         self.draw(ui, &f);
     }
 
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { self.tell(Core::stop); }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        #[cfg(windows)]
+        if let Some(d) = self.desk.get() { d.stop(); }
+        self.tell(Core::stop);
+    }
 }

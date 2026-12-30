@@ -13,7 +13,7 @@ pub use server_code::ServerCode;
 
 use anyhow::{Context, Result};
 use iroh::address_lookup::UserData;
-use iroh::endpoint::{QuicTransportConfig, presets};
+use iroh::endpoint::{ConnectOptions, QuicTransportConfig, presets};
 use iroh::{RelayMode, TransportAddr};
 use lan::Lan;
 use rf_proto::msg;
@@ -100,7 +100,7 @@ impl Node {
             None => b.relay_mode(RelayMode::Disabled),
         };
         if let Some(name) = &o.host_name {
-            b = b.alpns(vec![rf_proto::ALPN.to_vec()]).user_data_for_address_lookup(label(name, None)?);
+            b = b.alpns(vec![rf_proto::ALPN_ENTER.to_vec(), rf_proto::ALPN.to_vec()]).user_data_for_address_lookup(label(name, None)?);
         }
         if let Some(a) = o.bind { b = b.clear_ip_transports().bind_addr(a)?; }
         let endpoint = b.bind().await.context("membuka port UDP")?;
@@ -135,9 +135,13 @@ impl Node {
     }
 
     pub async fn connect(&self, addr: EndpointAddr) -> Result<Connection> {
-        Ok(self.endpoint.connect(addr, rf_proto::ALPN).await?)
+        let both = ConnectOptions::new().with_additional_alpns(vec![rf_proto::ALPN.to_vec()]);
+        Ok(self.endpoint.connect_with_opts(addr, rf_proto::ALPN_ENTER, both).await?.await?)
     }
 }
+
+/// Host mengenal `ToHost::Enter`; versi lama hanya menerima PIN.
+pub fn can_enter(conn: &Connection) -> bool { conn.alpn() == rf_proto::ALPN_ENTER }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route { Lan, Direct, Relay }

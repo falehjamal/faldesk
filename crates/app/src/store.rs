@@ -1,7 +1,8 @@
 //! Yang diingat antar pemakaian, di `%LOCALAPPDATA%\FalDesk`, atau
 //! `~/Library/Application Support/FalDesk` di macOS.
 use anyhow::{Context, Result};
-use rf_net::{SecretKey, ServerCode};
+use rf_net::{EndpointId, SecretKey, ServerCode};
+use rf_proto::id;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -81,15 +82,19 @@ impl IdFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Look { #[default] System, Light, Dark }
 
-/// Yang pernah disambungkan. PIN sengaja tidak pernah disimpan.
+/// Yang pernah disambungkan. PIN sengaja tidak pernah disimpan: login yang
+/// tersimpan ada di PC tujuan, dan `key` memastikan yang dituju memang PC itu.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Recent { pub label: String, pub target: String }
+pub struct Recent { pub label: String, pub target: String, #[serde(default)] pub key: Option<EndpointId> }
+
+/// Sebanyak ini yang diingat, selain yang loginnya tersimpan.
+const RECENT: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Prefs { pub name: String, pub look: Look, pub view_only: bool, /** Dipakai tanpa dipasang. */ pub portable: bool, pub recent: Vec<Recent> }
+pub struct Prefs { pub name: String, pub look: Look, pub view_only: bool, /** Dipakai tanpa dipasang. */ pub portable: bool, /** Hanya menerima PIN; orang di PC ini tidak pernah ditanya. */ pub pin_only: bool, /** Sudah diberi tahu bahwa FalDesk tetap berjalan setelah ditutup. */ pub told_tray: bool, pub recent: Vec<Recent> }
 
-impl Default for Prefs { fn default() -> Self { Self { name: pc_name(), look: Look::System, view_only: false, portable: false, recent: vec![] } } }
+impl Default for Prefs { fn default() -> Self { Self { name: pc_name(), look: Look::System, view_only: false, portable: false, pin_only: false, told_tray: false, recent: vec![] } } }
 
 impl Prefs {
     /// Berkas yang hilang atau rusak kembali ke bawaan; isinya hanya selera.
@@ -100,10 +105,22 @@ impl Prefs {
     pub fn save(&self) -> Result<()> { Ok(std::fs::write(data_dir()?.join("settings.json"), serde_json::to_vec_pretty(self)?)?) }
 
     pub fn remember(&mut self, r: Recent) {
-        self.recent.retain(|o| o.target != r.target);
+        self.recent.retain(|o| o.target != r.target && (o.key.is_none() || o.key != r.key));
         self.recent.insert(0, r);
-        self.recent.truncate(4);
+        let mut plain = 0;
+        self.recent.retain(|o| { plain += o.key.is_none() as usize; o.key.is_some() || plain <= RECENT });
     }
+
+    pub fn has_login(&self, key: EndpointId) -> bool { self.recent.iter().any(|r| r.key == Some(key)) }
+
+    /// Apakah yang diketik, ID atau nama, menuju PC yang loginnya tersimpan.
+    pub fn has_login_at(&self, typed: &str) -> bool {
+        let same = |a: &str| match (id::parse(a), id::parse(typed)) { (Some(a), Some(b)) => a == b, (None, None) => a.eq_ignore_ascii_case(typed.trim()), _ => false };
+        self.recent.iter().any(|r| r.key.is_some() && (same(&r.target) || same(&r.label)))
+    }
+
+    /// Barisnya tetap ada; hanya loginnya yang dilupakan.
+    pub fn forget_login(&mut self, key: EndpointId) { for r in &mut self.recent { if r.key == Some(key) { r.key = None; } } }
 }
 
 #[cfg(test)]
@@ -113,8 +130,27 @@ mod tests {
     #[test]
     fn recent_list_is_short_unique_and_newest_first() {
         let mut p = Prefs { recent: vec![], ..Default::default() };
-        for t in ["a", "b", "a", "c", "d", "e"] { p.remember(Recent { label: t.to_uppercase(), target: t.into() }); }
+        for t in ["a", "b", "a", "c", "d", "e"] { p.remember(Recent { label: t.to_uppercase(), target: t.into(), key: None }); }
         assert_eq!(p.recent.iter().map(|r| r.target.as_str()).collect::<Vec<_>>(), ["e", "d", "c", "a"]);
         assert_eq!(serde_json::from_str::<Prefs>("{\"look\":\"Dark\"}").unwrap().look, Look::Dark);
+        let old = serde_json::from_str::<Prefs>(r#"{"recent":[{"label":"A","target":"a"}]}"#).unwrap();
+        assert_eq!(old.recent, [Recent { label: "A".into(), target: "a".into(), key: None }], "catatan dari versi lama hilang");
+    }
+
+    #[test]
+    fn a_saved_login_is_never_pushed_out_and_follows_its_pc() {
+        let key = SecretKey::generate().public();
+        let mut p = Prefs { recent: vec![], ..Default::default() };
+        p.remember(Recent { label: "KANTOR".into(), target: "KANTOR".into(), key: Some(key) });
+        for t in ["a", "b", "c", "d", "e"] { p.remember(Recent { label: t.into(), target: t.into(), key: None }); }
+        assert!(p.has_login(key) && p.recent.len() == 5);
+        // PC yang sama, kini dicapai lewat ID.
+        p.remember(Recent { label: "KANTOR".into(), target: "123 456 789".into(), key: Some(key) });
+        assert_eq!(p.recent.iter().filter(|r| r.label == "KANTOR").count(), 1);
+        let p2: Prefs = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+        assert!(p2.has_login(key));
+        assert!(p2.has_login_at("123456789") && p2.has_login_at(" kantor") && !p2.has_login_at("a") && !p2.has_login_at("123 456 780"));
+        p.forget_login(key);
+        assert!(!p.has_login(key) && p.recent[0].label == "KANTOR");
     }
 }
