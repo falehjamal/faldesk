@@ -48,6 +48,9 @@ impl Capture {
 
     pub fn size(&self) -> (u32, u32) { self.size }
 
+    /// Sedang tidak bisa menangkap, misalnya karena layarnya terkunci.
+    pub fn blocked(&self) -> bool { self.dup.is_none() }
+
     /// Isi layar terakhir. Tetap tersedia saat layar diam, untuk keyframe ulang.
     pub fn texture(&self) -> &ID3D11Texture2D { &self.last }
 

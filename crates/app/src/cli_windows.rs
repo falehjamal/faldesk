@@ -143,7 +143,7 @@ fn run_view(rt: &tokio::runtime::Runtime, mut args: Args) -> Result<()> {
     };
     let pass = match pin { _ if ask_there => Pass::Ask, Some(pin) => Pass::Pin { pin, save }, None => Pass::Pin { pin: ask(&format!("PIN untuk {}: ", peer.name))?, save } };
     println!("Menyambungkan ke {}...", peer.name);
-    rt.block_on(session::run(&node, Target { addr: peer.addr, pass, me: pc_name() }, peer.name, |_| {}))
+    rt.block_on(session::run(&node, Target { addr: peer.addr, pass, me: pc_name() }, peer.name, |_| {}, |_| {}))
 }
 
 fn choose(mut peers: Vec<Peer>, want: Option<String>) -> Result<Peer> {

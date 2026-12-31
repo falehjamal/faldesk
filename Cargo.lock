@@ -4694,6 +4694,7 @@ dependencies = [
  "iroh",
  "iroh-relay",
  "n0-future",
+ "netdev",
  "reqwest",
  "rf-proto",
  "rustls",

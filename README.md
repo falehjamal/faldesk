@@ -28,6 +28,8 @@ Kendalikan PC Windows atau Mac dari Windows, Mac, atau HP Android. Ditulis denga
 - **Teks tetap tajam** di jaringan lambat; yang dikurangi fps, bukan ketajaman.
 - **Tetap siap di latar belakang.** Jendela yang ditutup menyisakan ikon di dekat jam, dan PC tetap bisa dikendalikan.
 - **Tidak tertidur di tengah sesi**, dan bisa disetel supaya selalu siap dihubungi selama tercolok listrik.
+- **Bisa dikendalikan saat terkunci** (Windows), termasuk di layar login setelah PC dinyalakan ulang.
+- **Membangunkan PC yang tidur** saat Anda menyambung ke sana.
 - **PIN, izin, atau login tersimpan.** Orang di PC tujuan bisa mengizinkan dengan satu klik.
 - **Terenkripsi.** Relay tidak bisa melihat layar, dan PIN tidak pernah dikirim.
 
@@ -51,7 +53,7 @@ Aplikasinya belum ditandatangani, jadi sistem akan memberi peringatan saat perta
 FalDesk menawarkan versi baru sendiri saat dibuka (mulai versi 0.2.0).
 
 Untuk menghapus di Windows, buka Setelan Windows, **Aplikasi**, cari FalDesk, lalu pilih **Hapus instalan**. FalDesk yang masih
-terbuka ditutup sendiri. Bila dulu memilih **Pakai tanpa memasang**, FalDesk tidak ada di daftar itu; pilih **Keluar** dari
+terbuka ditutup sendiri, dan yang dipasangnya di Windows ikut dihapus. Bila dulu memilih **Pakai tanpa memasang**, FalDesk tidak ada di daftar itu; pilih **Keluar** dari
 ikonnya di dekat jam, lalu hapus `FalDesk.exe`.
 
 ## Memakai
@@ -92,9 +94,27 @@ izinkan lagi. Menutup jendela hanya menyimpannya ke Dock; untuk berhenti, tekan 
 Berikutnya cukup klik nama PC-nya. Daftar yang boleh masuk ada di Pengaturan PC tujuan, dan bisa dihapus kapan saja.
 
 **Tetap siap.** Selama sesi berjalan, kedua komputer tidak tidur sendiri. Di luar itu, PC yang tertidur tidak bisa dihubungi
-sampai ada yang menyalakannya. Untuk mencegahnya, nyalakan **Tetap siap** di Pengaturan PC tujuan: PC itu tidak tidur
-selama tercolok listrik, dan layarnya tetap boleh mati. Saat memakai baterai tidurnya seperti biasa, dan menutup laptop
-atau memilih Tidur tetap menidurkannya. Bila PC-nya juga terkunci, layar kuncinya belum bisa dikendalikan.
+sampai ada yang menyalakannya. Untuk mencegahnya, buka Pengaturan PC tujuan, bagian **Tetap siap**, lalu nyalakan yang
+diperlukan:
+
+- **PC ini tidak tidur selama tercolok listrik.** Layarnya tetap boleh mati. Saat memakai baterai tidurnya seperti biasa, dan
+  menutup laptop atau memilih Tidur tetap menidurkannya.
+- **Buka sendiri saat Windows dinyalakan.** FalDesk jalan tanpa jendela begitu Anda masuk ke Windows.
+- **Bisa dikendalikan saat terkunci.** Layar kunci, pertanyaan izin administrator, dan jendela milik administrator ikut bisa
+  dikendalikan. Setelah PC dinyalakan ulang, PC itu juga bisa dihubungi dari layar login, tapi hanya oleh yang loginnya
+  tersimpan di sana. FalDesk harus dipasang, dan Windows meminta izin administrator satu kali.
+
+**Membangunkan PC yang tidur.** Pilih PC-nya seperti biasa. Bila tidak menjawab, FalDesk mencoba membangunkannya sampai 90 detik.
+Syaratnya:
+
+- Pernah tersambung ke PC itu dengan FalDesk yang lebih baru dari 0.5.0.
+- Ada perangkat dengan FalDesk yang menyala di jaringan yang sama dengannya: komputer atau HP yang Anda pakai, atau PC lain
+  yang login Anda tersimpan di sana.
+- Kartu jaringan PC itu boleh membangunkan komputer (**Wake on Magic Packet** di Device Manager, dan **Wake on LAN** di BIOS).
+  Kabel LAN paling bisa diandalkan; lewat WiFi tergantung perangkatnya.
+
+Yang bisa dibangunkan hanya PC yang tidur atau hibernasi. Windows tidak mendukungnya setelah **Shut down**. Setelah bangun
+biasanya PC-nya terkunci, jadi nyalakan juga **Bisa dikendalikan saat terkunci**.
 
 **Layar hitam (Windows 10 versi 2004 ke atas).** Supaya orang di dekat PC tujuan tidak melihat yang Anda kerjakan. Nyalakan
 dulu izinnya di Pengaturan PC itu, lalu pilih **Layar hitam** di jendela sesi; di Mac lewat tombol **File**, dan di HP lewat

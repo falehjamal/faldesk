@@ -49,7 +49,7 @@ impl Trust {
     }
 
     fn keep(&self) {
-        let Some(f) = &self.file else { return };
+        let Some(f) = self.file.as_ref().filter(|_| !crate::store::READ_ONLY.load(std::sync::atomic::Ordering::Relaxed)) else { return };
         let r = serde_json::to_vec_pretty(&self.known).map_err(anyhow::Error::from).and_then(|b| Ok(std::fs::write(f, b)?));
         if let Err(e) = r { tracing::warn!("menyimpan daftar login: {e:#}"); }
     }

@@ -3,7 +3,7 @@ use crate::control::{ASK_TIME, CLOSE_KICKED, CLOSE_REPLACED};
 use crate::words::{TOO_OLD, WRONG_PIN};
 use anyhow::{Context, Result, anyhow, bail};
 use rf_net::{AbortOnDrop, Connection, EndpointAddr, Node, Route, can_enter, pair, path, read_msg, write_msg};
-use rf_proto::msg::{Input, ToHost, ToViewer};
+use rf_proto::msg::{Input, Mac, ToHost, ToViewer};
 use rf_proto::video::{Feedback, Frame, Reassembler};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -18,7 +18,7 @@ pub enum Show { Size(u32, u32), Frame(Frame) }
 pub const SHOW_QUEUE: usize = 120;
 
 #[derive(Debug, Clone)]
-pub enum Status { Connecting, Connected { size: (u32, u32), /** Login tersimpan di host. */ saved: bool }, Access { input: bool, text: bool, files: bool, clip: bool, /** Monitor host sedang hitam atau tidak; `None` bila tidak bisa. */ dark: Option<bool> }, Live { rtt: Duration, route: Route }, Lost(String) }
+pub enum Status { Connecting, Connected { size: (u32, u32), /** Login tersimpan di host. */ saved: bool }, Access { input: bool, text: bool, files: bool, clip: bool, /** Monitor host sedang hitam atau tidak; `None` bila tidak bisa. */ dark: Option<bool>, /** Untuk membangunkan host nanti. */ macs: Vec<Mac> }, Live { rtt: Duration, route: Route }, Lost(String) }
 
 /// Penolakan yang tidak akan berubah dengan mencoba lagi, misalnya PIN salah.
 #[derive(Debug)]
@@ -51,12 +51,12 @@ pub struct Target { pub addr: EndpointAddr, pub pass: Pass, pub me: String }
 
 /// Berjalan sampai jendela ditutup (`input` habis) atau ditolak host.
 pub async fn run(node: &Node, to: &Target, show: SyncSender<Show>, shared: Shared,
-                 mut input: UnboundedReceiver<Input>, status: impl Fn(Status)) -> Result<()> {
+                 input: &mut UnboundedReceiver<Input>, status: impl Fn(Status)) -> Result<()> {
     let _timer = rf_media::FineTimer::start();
     let mut to = to.clone();
     loop {
         status(Status::Connecting);
-        let e = match session(node, &mut to, &show, &shared, &mut input, &status).await {
+        let e = match session(node, &mut to, &show, &shared, input, &status).await {
             Ok(()) => return Ok(()),
             Err(e) if e.is::<Refused>() => return Err(e),
             Err(e) => e,
@@ -174,9 +174,9 @@ async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &SyncSend
             m = ctl.recv() => match m {
                 Some(ToViewer::Head { frame }) => asm.note_head(frame, Instant::now()),
                 Some(ToViewer::Resized { width, height }) => show.try_send(Show::Size(width, height)).map_err(|_| gone())?,
-                Some(ToViewer::Access { input, text, files, clip, gifts, dark }) => {
+                Some(ToViewer::Access { input, text, files, clip, gifts, dark, macs }) => {
                     if files && !shared.link.borrow().as_ref().is_some_and(|l| l.clip == clip) { shared.link.send_replace(Some(crate::files::Line { conn: conn.clone(), budget: node.budget.clone(), clip, gifts })); }
-                    status(Status::Access { input, text, files, clip, dark });
+                    status(Status::Access { input, text, files, clip, dark, macs });
                 }
                 Some(m) => tracing::debug!("pesan diabaikan: {m:?}"),
                 None => return Err(conn.close_reason().map_or_else(|| anyhow!("host berhenti mengirim"), Into::into)),

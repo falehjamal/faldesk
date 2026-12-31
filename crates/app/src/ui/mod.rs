@@ -36,17 +36,18 @@ const ICON: &[u8] = include_bytes!("../../assets/icon-128.rgba");
 /// yang sedang dipakai lewat `RF_ALONE`.
 pub fn instance() -> &'static str { if cfg!(debug_assertions) && std::env::var_os("RF_ALONE").is_some() { "FalDesk uji" } else { "FalDesk" } }
 
-pub fn run() -> Result<()> {
+/// `quiet`: mulai tanpa jendela, bila ikon bakinya ada.
+pub fn run(quiet: bool) -> Result<()> {
     rf_media::init_process();
     // Memotret contoh boleh berdampingan dengan aplikasi yang sedang dipakai.
     let demo = cfg!(debug_assertions) && std::env::var_os("RF_SHOTS").is_some();
-    if !demo && !rf_media::window::first_instance(instance()) { return Ok(()); }
+    if !demo && !rf_media::window::first_instance(instance(), !quiet) { return Ok(()); }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title(instance()).with_inner_size([880.0, 580.0]).with_min_inner_size([760.0, 540.0]).with_icon(window_icon()),
         centered: true,
         ..Default::default()
     };
-    eframe::run_native("FalDesk", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx))))).map_err(|e| anyhow!("{e}"))
+    eframe::run_native("FalDesk", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx, quiet))))).map_err(|e| anyhow!("{e}"))
 }
 
 /// Ikon kosong berarti memakai ikon dari paket .app, yang bentuknya khas Mac.
@@ -98,7 +99,7 @@ impl Face {
 
     /// Saat pengendali gagal dimulai: hanya pesan kesalahannya.
     fn broken(e: &str) -> Self {
-        let view = View { prefs: Prefs::load(), server: None, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, note: None, broken: Some(e.into()), sessions: 0, update: None };
+        let view = View { prefs: Prefs::load(), server: None, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, waking: false, note: None, broken: Some(e.into()), sessions: 0, update: None, helper: Default::default() };
         Self { view, pin: "------".into(), open: false, input: false, guest: None, known: vec![], blind: false, mute: false, request: None }
     }
 }
@@ -140,7 +141,7 @@ struct App {
 }
 
 impl App {
-    fn new(ctx: &egui::Context) -> Self {
+    fn new(ctx: &egui::Context, quiet: bool) -> Self {
         theme::install(ctx);
         #[cfg(debug_assertions)]
         let shots = shots::Shots::from_env();
@@ -162,6 +163,10 @@ impl App {
         // Tanpa ikon baki, menutup jendela tetap berarti berhenti.
         #[cfg(windows)]
         if let Ok(core) = &core { match tray::start(instance(), core, ctx, &wish) { Ok(t) => { let _ = desk.set(t); } Err(e) => tracing::warn!("ikon baki: {e:#}") } }
+        #[cfg(windows)]
+        if quiet && desk.get().is_some() { ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false)); }
+        #[cfg(not(windows))]
+        let _ = quiet;
         #[cfg(not(windows))]
         if let Ok(core) = &core { core.can_show_requests(); }
         if let Ok(core) = &core { theme::set_look(ctx, core.view().prefs.look); }
@@ -420,7 +425,7 @@ impl App {
             // Tinggi tetap, supaya tombol tidak melompat saat pesan muncul.
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), Layout::left_to_right(Align::Min), |ui| {
                 ui.set_min_height(40.0);
-                if busy || send { ui.add(egui::Spinner::new().size(16.0).color(i.dim)); dim(ui, if a.way == Way::Consent { "Menunggu persetujuan..." } else { "Menyambungkan..." }); }
+                if busy || send { ui.add(egui::Spinner::new().size(16.0).color(i.dim)); dim(ui, if a.way == Way::Consent { "Menunggu persetujuan..." } else if f.view.waking { "Tidak menjawab. Membangunkan PC itu..." } else { "Menyambungkan..." }); }
                 else if let Some(w) = &a.wrong { ui.add(egui::Label::new(egui::RichText::new(w).font(regular(13.0)).color(i.bad)).wrap()); }
             });
             ui.add_space(8.0);
@@ -471,6 +476,8 @@ impl App {
             if toggle(ui, &format!("{HERE} tidak tidur selama tercolok listrik"), ready) { self.tell(|c| c.set_ready(!ready)); }
             ui.add_space(4.0);
             dim(ui, "Supaya selalu bisa dihubungi. Layarnya tetap boleh mati.");
+            #[cfg(windows)]
+            self.unattended(ui, f);
             ui.add_space(18.0);
             say(ui, "Salin-tempel", semi(13.5), i.text);
             ui.add_space(4.0);
@@ -525,6 +532,25 @@ impl App {
             match self.core.as_ref().map(|c| c.apply(&e.name, &e.code)) { Ok(Err(x)) => e.error = Some(format!("{x:#}")), _ => close = true }
         }
         if !(close || m) { self.edit = Some(e); }
+    }
+
+    /// Tetap bisa dihubungi setelah PC ini dinyalakan ulang atau terkunci.
+    #[cfg(windows)]
+    fn unattended(&self, ui: &mut Ui, f: &Face) {
+        use crate::{core::Helper, install, service};
+        ui.add_space(12.0);
+        let auto = install::starts_by_itself();
+        if toggle(ui, "Buka sendiri saat Windows dinyalakan", auto) { if let Err(e) = install::start_by_itself(!auto) { tracing::warn!("{e:#}"); } }
+        if !install::installed().unwrap_or(false) { return; }
+        ui.add_space(12.0);
+        let on = service::data_dir().is_some_and(|d| store::data_dir().is_ok_and(|mine| mine == d));
+        if toggle(ui, "Bisa dikendalikan saat terkunci", on) { self.tell(|c| c.set_helped(!on)); }
+        ui.add_space(4.0);
+        match &f.view.helper {
+            Helper::Idle => dim(ui, "Juga di layar login. Perlu izin administrator."),
+            Helper::Busy => dim(ui, "Jawab Ya bila Windows meminta izin."),
+            Helper::Failed(m) => say(ui, m, regular(13.0), ink(ui).bad),
+        };
     }
 
     /// Siapa saja yang boleh masuk ke PC ini tanpa PIN. Berlaku seketika.

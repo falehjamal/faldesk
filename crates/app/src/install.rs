@@ -2,8 +2,9 @@
 //! dan memperbarui dirinya, lalu menghapus dirinya lewat Setelan Windows.
 use crate::ui::TAGLINE;
 pub use crate::update::VERSION;
+use crate::service;
 use crate::update::number;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
@@ -13,11 +14,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND};
 use windows::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile};
-use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ, RRF_RT_REG_SZ, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW};
+use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW};
 use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows::Win32::UI::Shell::{FOLDERID_CommonPrograms, FOLDERID_ProgramFiles, FOLDERID_PublicDesktop, IShellLinkW, KF_FLAG_DEFAULT, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{GUID, HSTRING, Interface, PCWSTR};
+use windows::core::{GUID, HSTRING, Interface, PCWSTR, w};
 
 const SITE: &str = "https://faldesk.faleh.id";
 const EXE: &str = "FalDesk.exe";
@@ -58,8 +59,47 @@ pub fn open_installed() -> Result<()> {
 pub fn again(arg: Option<&str>) -> Result<()> { Command::new(std::env::current_exe()?).args(arg).spawn()?; Ok(()) }
 
 /// Dijalankan sebagai administrator, lihat [`elevate`].
-pub fn put() -> Result<()> { Place::system()?.put(&std::env::current_exe()?) }
-pub fn remove() -> Result<()> { Place::system()?.remove() }
+pub fn put() -> Result<()> {
+    // Service yang lama masih memakai exe lama sampai dijalankan ulang.
+    let helped = service::stop()?;
+    let r = Place::system()?.put(&std::env::current_exe()?);
+    if helped { service::start()?; }
+    r
+}
+
+pub fn remove() -> Result<()> {
+    service::turn_off()?;
+    let place = Place::system()?;
+    for f in LOGS { let _ = std::fs::remove_file(place.dir.join(f)); }
+    place.remove()
+}
+
+/// Catatan service dan pembantunya. Di samping exe, karena hanya sistem yang boleh menulis di sana.
+const LOGS: [&str; 2] = ["service.txt", "agent.txt"];
+pub fn log_of(arg: &str) -> Result<PathBuf> { Ok(std::env::current_exe()?.with_file_name(LOGS[(arg == "--agent") as usize])) }
+
+/// Menyalakan pengendalian saat terkunci. Dijalankan sebagai administrator, lihat [`elevate`].
+pub fn help_on(data: &str) -> Result<()> {
+    ensure!(installed()?, "FalDesk harus dipasang dulu");
+    service::turn_on(&std::env::current_exe()?, Path::new(data))
+}
+
+/// Yang berjalan ini exe yang terpasang, bukan yang dipakai tanpa dipasang.
+pub fn installed() -> Result<bool> { Ok(cfg!(debug_assertions) || std::env::current_exe()? == Place::system()?.exe()) }
+
+const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+
+/// FalDesk dibuka sendiri, tanpa jendela, setiap kali pengguna ini masuk ke Windows.
+pub fn starts_by_itself() -> bool { unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, w!("FalDesk"), RRF_RT_REG_SZ, None, None, None) }.is_ok() }
+
+pub fn start_by_itself(on: bool) -> Result<()> {
+    if !on {
+        let r = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("FalDesk")) };
+        return if r == ERROR_FILE_NOT_FOUND { Ok(()) } else { r.ok().context("mengubah daftar mulai otomatis") };
+    }
+    let v: Vec<u16> = format!("\"{}\" --quiet", std::env::current_exe()?.display()).encode_utf16().chain([0]).collect();
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, w!("FalDesk"), REG_SZ.0, Some(v.as_ptr().cast()), size_of_val(&v[..]) as u32) }.ok().context("mengubah daftar mulai otomatis")
+}
 
 /// Memasang `new` di atas versi yang sedang berjalan, lalu membukanya; ia
 /// menunggu proses ini selesai. `false` bila pengguna menolak izinnya.
@@ -219,7 +259,6 @@ fn firewall(exe: &Path, allow: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 
     #[test]
     fn newer_exe_offers_an_update_and_older_one_opens_what_is_installed() {

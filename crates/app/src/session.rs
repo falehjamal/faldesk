@@ -5,16 +5,17 @@ use crate::viewer::{self, SHOW_QUEUE, Shared, Show, Status, Target};
 use anyhow::{Result, anyhow};
 use rf_media::window::{Act, Bar, Click, Lane, Tone, VideoSize, Window, Wish};
 use rf_net::Node;
-use rf_proto::msg::Input;
+use rf_proto::msg::{Input, Mac};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use tokio::sync::oneshot;
 
 /// Berjalan sampai sesi berakhir. Jendela baru dibuka setelah benar-benar
 /// tersambung; kegagalan sebelum itu langsung dikembalikan, tidak diulang.
-/// `opened` mendapat tahu apakah login tersimpan di host.
-pub async fn run(node: &Node, to: Target, title: String, opened: impl FnOnce(bool) + Send + 'static) -> Result<()> {
-    let (keys, keys_rx) = tokio::sync::mpsc::unbounded_channel();
+/// `opened` mendapat tahu apakah login tersimpan di host, dan `known` alamat
+/// untuk membangunkannya nanti.
+pub async fn run(node: &Node, to: Target, title: String, opened: impl FnOnce(bool) + Send + 'static, known: impl Fn(Vec<Mac>)) -> Result<()> {
+    let (keys, mut keys_rx) = tokio::sync::mpsc::unbounded_channel();
     let (show, frames) = mpsc::sync_channel::<Show>(SHOW_QUEUE);
     let (shared, bar) = (Shared::default(), Bar::new(&title));
     let window: Arc<OnceLock<Window>> = Default::default();
@@ -38,7 +39,7 @@ pub async fn run(node: &Node, to: Target, title: String, opened: impl FnOnce(boo
                 }
                 b.set("Terhubung", Tone::Good);
             }
-            Status::Access { input, files, dark, .. } => b.set_access(input, files, dark),
+            Status::Access { input, files, dark, macs, .. } => { b.set_access(input, files, dark); known(macs); }
             Status::Live { rtt, route } => b.set(&format!("{route}  {} ms", rtt.as_millis().max(1)), Tone::Good),
             Status::Lost(e) => {
                 tracing::warn!("koneksi terputus: {e}");
@@ -50,7 +51,7 @@ pub async fn run(node: &Node, to: Target, title: String, opened: impl FnOnce(boo
         if let Some(w) = w.get() { w.refresh(); }
     };
     let r = tokio::select! {
-        r = viewer::run(node, &to, show, shared, keys_rx, status) => r,
+        r = viewer::run(node, &to, show, shared, &mut keys_rx, status) => r,
         Ok(e) = failed => Err(anyhow!(e)),
     };
     if let Some(w) = window.get() { w.close(); }

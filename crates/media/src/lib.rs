@@ -65,11 +65,15 @@ pub mod decoder;
 #[cfg(windows)]
 pub mod desk;
 #[cfg(windows)]
+pub mod desktop;
+#[cfg(windows)]
 pub mod encoder;
 #[cfg(windows)]
 pub mod render;
 #[cfg(windows)]
 mod setup;
+#[cfg(windows)]
+pub mod share;
 
 #[cfg(target_os = "macos")]
 pub use gpu::{RECT, Texture, init_process, init_thread};

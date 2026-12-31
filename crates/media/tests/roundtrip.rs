@@ -143,3 +143,26 @@ fn turned_monitors_come_out_upright() {
         assert!(out[0].key);
     }
 }
+
+/// Dua GPU `Gpu` terpisah, seperti di dua proses.
+#[test]
+fn pictures_cross_between_processes_unharmed() {
+    use rf_media::capture::Grab;
+    use rf_media::share::{Reader, Writer};
+    use std::time::Duration;
+    init_thread().unwrap();
+    let (here, there) = (Gpu::new(None).unwrap(), Gpu::new(None).unwrap());
+    let w = Writer::new(&here, SIZE).unwrap();
+    let r = Reader::open(&there, w.hand(unsafe { windows::Win32::System::Threading::GetCurrentProcess() }).unwrap(), SIZE).unwrap();
+    assert_eq!(r.grab(&there, Duration::ZERO).unwrap(), Grab::Same, "belum ada gambar");
+    let tall = page(SIZE.1 * 2);
+    for scroll in [0, 400, 1000] {
+        let px = view(&tall, scroll);
+        w.put(&here, &here.upload_bgra(SIZE.0, SIZE.1, px).unwrap()).unwrap();
+        let t = Instant::now();
+        assert_eq!(r.grab(&there, Duration::from_millis(500)).unwrap(), Grab::New);
+        println!("sampai dalam {:?}", t.elapsed());
+        assert!(there.read_bgra(r.texture(), SIZE.0, SIZE.1).unwrap() == px, "gambarnya berubah di jalan");
+    }
+    assert_eq!(r.grab(&there, Duration::ZERO).unwrap(), Grab::Same);
+}

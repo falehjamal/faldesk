@@ -39,7 +39,12 @@ pub struct Control {
 /// Penutupnya kosong bila yang dibagikan bukan layar sungguhan.
 #[cfg(not(target_os = "android"))]
 #[derive(Default)]
-struct Dark { allowed: bool, on: Option<(EndpointId, Option<rf_media::cover::Cover>)> }
+struct Dark { allowed: bool, on: Option<(EndpointId, Option<Cover>)> }
+
+/// Lewat pembantu bila ada, karena ia bisa menutupi menu Start dan pemberitahuan juga.
+#[cfg(not(target_os = "android"))]
+#[allow(dead_code)] // Hanya disimpan; melepasnya menampilkan layarnya lagi.
+enum Cover { Own(rf_media::cover::Cover), #[cfg(windows)] Far(crate::agent::FarCover) }
 
 /// Viewer yang sedang terhubung.
 #[derive(Clone)]
@@ -69,6 +74,8 @@ impl Control {
     }
 
     pub fn pin(&self) -> String { self.pin.lock().unwrap().clone() }
+    /// Tanpa PIN: hanya login yang tersimpan yang boleh masuk, misalnya di layar login Windows.
+    pub(crate) fn login_only(&self) -> bool { self.pin.lock().unwrap().is_empty() }
     pub fn set_pin(&self, pin: String) { *self.pin.lock().unwrap() = pin; }
     pub fn input(&self) -> bool { self.input.load(Relaxed) }
     pub fn set_input(&self, on: bool) {
@@ -196,7 +203,12 @@ impl Control {
         if self.dark(real) != Some(false) { return Ok(()); }
         let me = Arc::downgrade(self);
         let locked = move || if let Some(c) = me.upgrade() { c.kick(); c.lighten(|_| true); };
-        let cover = real.then(|| rf_media::cover::Cover::new(&g.name, locked)).transpose()?;
+        let cover = || -> Result<Cover> {
+            #[cfg(windows)]
+            if let Some(c) = crate::agent::FarCover::new(&g.name, locked.clone()) { return Ok(Cover::Far(c)); }
+            Ok(Cover::Own(rf_media::cover::Cover::new(&g.name, locked)?))
+        };
+        let cover = if real { Some(cover()?) } else { None };
         let key = g.conn.remote_id();
         { let mut d = self.dark.lock().unwrap(); if d.allowed && self.input() { d.on = Some((key, cover)); } }
         // Sesinya bisa saja berakhir selagi penutupnya disiapkan.

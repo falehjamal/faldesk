@@ -86,9 +86,9 @@ impl Shots {
 
 fn sample() -> Face {
     let peer = |name: &str, id| Peer { name: name.into(), id, addr: EndpointAddr::new(SecretKey::from_bytes(&[name.len() as u8; 32]).public()) };
-    let recent = |label: &str, target: &str| Recent { label: label.into(), target: target.into(), key: None };
+    let recent = |label: &str, target: &str| Recent { label: label.into(), target: target.into(), key: None, macs: vec![] };
     let prefs = Prefs { name: "KANTOR-DEPAN".into(), portable: true, recent: vec![recent("SERVER-GUDANG", "702 118 453"), recent("PC-RUMAH", "559 030 217")], ..Default::default() };
-    let view = View { prefs, server: None, id: Some(316_989_830), net: Net::Online, lan: vec![peer("KASIR-01", Some(418_227_906)), peer("LAPTOP-DESAIN", None)], join: Join::Idle, note: None, broken: None, sessions: 0, update: None };
+    let view = View { prefs, server: None, id: Some(316_989_830), net: Net::Online, lan: vec![peer("KASIR-01", Some(418_227_906)), peer("LAPTOP-DESAIN", None)], join: Join::Idle, waking: false, note: None, broken: None, sessions: 0, update: None, helper: Default::default() };
     Face { view, pin: "482917".into(), open: true, input: true, guest: None, known: vec![], blind: false, mute: false, request: None }
 }
 

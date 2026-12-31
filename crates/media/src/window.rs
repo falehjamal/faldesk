@@ -146,12 +146,13 @@ fn gone(title: &str) -> bool {
     false
 }
 
-/// `false` bila aplikasi sudah terbuka; jendelanya dimunculkan ke depan.
-pub fn first_instance(title: &str) -> bool {
+/// `false` bila aplikasi sudah terbuka. `show`: munculkan jendelanya ke depan.
+pub fn first_instance(title: &str, show: bool) -> bool {
     unsafe {
         // Sengaja tidak ditutup: penanda ini hidup selama prosesnya.
         let made = CreateMutexW(None, false, &only(title));
         if made.is_err() || GetLastError() != ERROR_ALREADY_EXISTS { return true; }
+        if !show { return false; }
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         if crate::desk::tell_other(title, crate::desk::OPEN) { return false; }
         if let Ok(w) = find(title) {

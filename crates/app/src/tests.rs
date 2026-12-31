@@ -3,7 +3,7 @@ use crate::control::{Answer, Control, Source};
 use crate::files::{self, News};
 use crate::host;
 use crate::viewer::{self, Pass, Refused, Shared, Show, Status, Target};
-use crate::words::{FORGOTTEN, TOO_OLD};
+use crate::words::{FORGOTTEN, NOT_IN_YET, TOO_OLD};
 use rf_media::bar::{Act, Lane, Wish};
 use rf_media::input::{Injector, cursor, is_down};
 use rf_net::emulate::{HOST_BIND, VIEWER_BIND, free_port};
@@ -18,24 +18,30 @@ use tokio::sync::{RwLock, watch};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
+/// Tombolnya sungguhan dan hanya satu, jadi tes yang memakainya bergantian.
+static PRESSING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Kode sistem dan scancode tombol yang tidak dipakai program lain; F20 di Mac.
 const F24: (u16, u16) = if cfg!(windows) { (0x87, 0x76) } else { (90, 0x6B) };
 
-struct Rig { frames: mpsc::Receiver<Show>, input: UnboundedSender<Input>, client: JoinHandle<anyhow::Result<()>>, status: mpsc::Receiver<Status>, control: Arc<Control>, link: Link, shared: Shared, _host: JoinHandle<()> }
+struct Rig { frames: mpsc::Receiver<Show>, input: UnboundedSender<Input>, client: JoinHandle<anyhow::Result<()>>, status: mpsc::Receiver<Status>, control: Arc<Control>, link: Link, shared: Shared, host: EndpointAddr, _host: JoinHandle<()> }
 
 fn host_with(input: bool) -> Arc<Control> { Control::new("123456".into(), input, Default::default(), || {}) }
 fn pin(p: &str) -> Pass { Pass::Pin { pin: p.into(), save: false } }
 
 async fn rig(source: Source, control: Arc<Control>, pass: Pass, server: Option<ServerCode>) -> Rig { rig_on(Spec::default(), source, control, pass, server).await }
 
-async fn rig_on(spec: Spec, source: Source, control: Arc<Control>, pass: Pass, server: Option<ServerCode>) -> Rig {
+async fn rig_on(spec: Spec, source: Source, control: Arc<Control>, pass: Pass, server: Option<ServerCode>) -> Rig { rig_with(SecretKey::generate(), spec, source, control, pass, server).await }
+async fn rig_as(viewer: SecretKey, source: Source, control: Arc<Control>, pass: Pass) -> Rig { rig_with(viewer, Spec::default(), source, control, pass, None).await }
+
+async fn rig_with(viewer: SecretKey, spec: Spec, source: Source, control: Arc<Control>, pass: Pass, server: Option<ServerCode>) -> Rig {
     let node = async |host: bool| {
         let bind = Some(if host { HOST_BIND } else { VIEWER_BIND }.parse().unwrap());
-        Node::start(Options { secret: SecretKey::generate(), host_name: host.then(|| "uji".into()), mdns: false, bind, server: server.clone(), web: None }).await.unwrap()
+        Node::start(Options { secret: if host { SecretKey::generate() } else { viewer.clone() }, host_name: host.then(|| "uji".into()), mdns: false, bind, server: server.clone(), web: None }).await.unwrap()
     };
     let (h, v) = (node(true).await, node(false).await);
     let link = Link::start(h.endpoint.bound_sockets()[0], spec).unwrap();
-    let mut addr = EndpointAddr::new(h.endpoint.id()).with_ip_addr(link.addr);
+    let host = EndpointAddr::new(h.endpoint.id());
+    let mut addr = host.clone().with_ip_addr(link.addr);
     if let Some(s) = &server { addr = addr.with_relay_url(s.relay_url().unwrap()); }
     let c = control.clone();
     let _host = tokio::spawn(async move { let _ = host::serve(&h, source, c).await; });
@@ -44,8 +50,8 @@ async fn rig_on(spec: Spec, source: Source, control: Arc<Control>, pass: Pass, s
     let (tell, status) = mpsc::channel();
     let shared = Shared::default();
     let s = shared.clone();
-    let client = tokio::spawn(async move { viewer::run(&v, &Target { addr, pass, me: "PC Penguji".into() }, show, s, rx, move |s| { let _ = tell.send(s); }).await });
-    Rig { frames, input, client, status, control, link, shared, _host }
+    let client = tokio::spawn(async move { let mut rx = rx; viewer::run(&v, &Target { addr, pass, me: "PC Penguji".into() }, show, s, &mut rx, move |s| { let _ = tell.send(s); }).await });
+    Rig { frames, input, client, status, control, link, shared, host, _host }
 }
 
 /// Transfer file di atas `Rig`: `here` milik viewer, `there` folder unduhan host.
@@ -493,6 +499,7 @@ async fn wrong_pin_sees_nothing() {
 /// Izin input diganti di tengah sesi, lalu host mengakhiri sesi.
 #[tokio::test(flavor = "multi_thread")]
 async fn host_controls_a_running_session() {
+    let _alone = PRESSING.lock().await;
     let r = rig(Source::Synthetic(Duration::ZERO), host_with(false), pin("123456"), None).await;
     let Ok(Show::Size(..)) = r.frames.recv_timeout(Duration::from_secs(10)) else { panic!("sesi tidak dimulai") };
     let Ok(Show::Frame(_)) = r.frames.recv_timeout(Duration::from_secs(10)) else { panic!("gambar tidak sampai") };
@@ -646,9 +653,9 @@ impl Two {
 
     async fn enter(&self, pass: Pass) -> Result<Entered, String> {
         let addr = EndpointAddr::new(self.host.endpoint.id()).with_ip_addr(self.host.endpoint.bound_sockets()[0]);
-        let ((_input, rx), (show, _frames), (tell, mut told)) = (unbounded_channel(), mpsc::sync_channel(100_000), unbounded_channel());
+        let ((_input, mut rx), (show, _frames), (tell, mut told)) = (unbounded_channel(), mpsc::sync_channel(100_000), unbounded_channel());
         let v = self.viewer.clone();
-        let run = tokio::spawn(async move { viewer::run(&v, &Target { addr, pass, me: "PC\u{202E} Penguji\n".into() }, show, Shared::default(), rx, move |s| if let Status::Connected { saved, .. } = s { let _ = tell.send(saved); }).await });
+        let run = tokio::spawn(async move { viewer::run(&v, &Target { addr, pass, me: "PC\u{202E} Penguji\n".into() }, show, Shared::default(), &mut rx, move |s| if let Status::Connected { saved, .. } = s { let _ = tell.send(saved); }).await });
         match tokio::time::timeout(Duration::from_secs(15), told.recv()).await.expect("tidak ada jawaban") {
             Some(saved) => Ok(Entered { saved, _input, _frames }),
             None => Err(format!("{:#}", run.await.unwrap().unwrap_err())),
@@ -816,6 +823,85 @@ async fn the_screen_stays_black_until_the_viewer_comes_back() {
     dark_becomes(&r, Some(true)).await;
     r.control.kick();
     until("layarnya tampil lagi setelah diakhiri dari sini", || r.control.dark(false) == Some(false)).await;
+}
+
+/// Layar kunci: gambar dan input pindah ke pembantu, lalu kembali, tanpa sesinya putus.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_screen_is_seen_and_clicked_through_the_agent() {
+    /// Hanya layar tiruan tes ini yang bisa "terkunci". Diam, jadi gambar baru hanya datang saat berpindah.
+    const STILL: Duration = Duration::from_nanos(1);
+    let _alone = PRESSING.lock().await;
+    struct Unlock;
+    impl Drop for Unlock { fn drop(&mut self) { *host::LOCKED.lock().unwrap() = None; } }
+    let _agent = crate::agent::tests::Fake::start().await;
+    let r = rig(Source::Synthetic(STILL), host_with(true), pin("123456"), None).await;
+    until("gambar pertama", || r.frames.try_iter().any(|s| matches!(s, Show::Frame(_)))).await;
+    let quiet = async || { let t = Instant::now(); let mut last = Instant::now(); while last.elapsed() < Duration::from_millis(700) && t.elapsed() < Duration::from_secs(8) { if r.frames.try_iter().count() > 0 { last = Instant::now(); } tokio::time::sleep(Duration::from_millis(20)).await; } };
+    let _tidy = (Unlock, ReleaseF24);
+    let press = |down| r.input.send(Input::Key { scancode: F24.1, extended: false, down }).unwrap();
+    for locked in [true, false, true] {
+        quiet().await;
+        *host::LOCKED.lock().unwrap() = locked.then_some(STILL);
+        until(&format!("gambar setelah terkunci={locked}"), || r.frames.try_iter().any(|s| matches!(s, Show::Frame(_)))).await;
+        press(true);
+        until("tombol sampai", || is_down(F24.0)).await;
+        press(false);
+        until("tombol dilepas", || !is_down(F24.0)).await;
+    }
+    // Yang masih ditekan saat kuncinya terbuka tidak boleh tersangkut.
+    press(true);
+    until("ditekan di layar kunci", || is_down(F24.0)).await;
+    *host::LOCKED.lock().unwrap() = None;
+    until("dilepas saat berpindah", || !is_down(F24.0)).await;
+    assert_eq!(r.status.try_iter().filter(|s| matches!(s, Status::Connected { .. })).count(), 1, "sesinya sempat putus");
+}
+
+/// Di layar login hanya login yang tersimpan yang bisa masuk, dan tanpa file atau clipboard.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_the_sign_in_screen_only_saved_logins_get_in() {
+    let control = Control::new(String::new(), true, Default::default(), || {});
+    for pass in [pin("123456"), pin(""), Pass::Ask, Pass::Saved] {
+        let r = rig(Source::Synthetic(Duration::ZERO), control.clone(), pass, None).await;
+        let e = tokio::time::timeout(Duration::from_secs(10), r.client).await.unwrap().unwrap().unwrap_err();
+        assert_eq!(e.downcast_ref::<Refused>().map(|r| r.0.as_str()), Some(NOT_IN_YET), "{e:#}");
+    }
+    let secret = SecretKey::generate();
+    control.save("PC Penguji", secret.public());
+    let r = rig_as(secret, Source::Synthetic(Duration::ZERO), control, Pass::Saved).await;
+    until("masuk dengan login tersimpan", || r.control.guest().is_some()).await;
+    until("diberi tahu tanpa file dan clipboard", || r.status.try_iter().any(|s| matches!(s, Status::Access { input: true, files: false, clip: false, .. }))).await;
+}
+
+/// Alamat karangan, jadi tidak ada PC sungguhan yang terbangun.
+const NOBODY: [u8; 6] = [2, 0, 0, 0, 0, 1];
+
+/// PC lain hanya mau membangunkan untuk yang loginnya tersimpan, dan tamunya tidak terganggu.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_wakes_others_only_for_saved_logins() {
+    let r = rig(Source::Synthetic(Duration::ZERO), host_with(true), pin("123456"), None).await;
+    until("tamu tersambung", || r.control.guest().is_some()).await;
+    let secret = SecretKey::generate();
+    let other = Node::start(Options { secret: secret.clone(), host_name: None, mdns: false, bind: None, server: None, web: None }).await.unwrap();
+    let host = r.host.clone().with_ip_addr(r.link.addr);
+    assert!(crate::wake::ask(&other, host.clone(), &[NOBODY]).await.unwrap_err().to_string().contains(FORGOTTEN));
+    r.control.save("PC LAIN", secret.public());
+    crate::wake::ask(&other, host, &[NOBODY]).await.unwrap();
+    assert_eq!(r.control.guest().unwrap().name, "PC Penguji", "tamunya tergusur");
+    until("viewer tahu cara membangunkan host ini", || r.status.try_iter().any(|s| matches!(s, Status::Access { macs, .. } if macs == rf_net::wake::macs()))).await;
+}
+
+/// Terus dicoba selagi tidak menjawab, dan berhenti begitu ditolak.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sleeping_host_is_tried_again_until_it_answers() {
+    let node = Arc::new(Node::start(Options { secret: SecretKey::generate(), host_name: None, mdns: false, bind: None, server: None, web: None }).await.unwrap());
+    let tries = Arc::new(Mutex::new(0));
+    let t = tries.clone();
+    let join = move || { let t = t.clone(); async move { *t.lock().unwrap() += 1; if *t.lock().unwrap() < 2 { anyhow::bail!("tidak menjawab") } else { Ok(()) } } };
+    crate::wake::until_awake(node.clone(), &Default::default(), vec![NOBODY], join).await.unwrap();
+    assert_eq!(*tries.lock().unwrap(), 2);
+    let e = crate::wake::until_awake(node, &Default::default(), vec![NOBODY], async || Err(Refused(FORGOTTEN.into()).into())).await.unwrap_err();
+    assert_eq!(e.downcast_ref::<Refused>().unwrap().0, FORGOTTEN);
 }
 
 struct ReleaseF24;

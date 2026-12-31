@@ -8,8 +8,15 @@ use rf_proto::id;
 pub const WRONG_PIN: &str = "PIN salah";
 /// Login yang disimpan viewer ini sudah tidak dikenal di PC tujuan.
 pub const FORGOTTEN: &str = "login tersimpan tidak berlaku lagi";
+/// Host masih di layar login Windows.
+#[cfg_attr(target_os = "android", allow(dead_code))]
+pub const NOT_IN_YET: &str = "PC tujuan masih di layar login, dan hanya bisa dimasuki dengan login yang tersimpan";
 /// Dari viewer sendiri, sebelum meminta apa pun.
 pub const TOO_OLD: &str = "PC tujuan memakai FalDesk versi lama, jadi perlu PIN";
+
+/// Jawaban host yang sudah mengirim paket bangun.
+pub const WOKEN: &str = "paket bangun terkirim";
+pub const WONT_WAKE: &str = "PC tujuan tidak bisa dibangunkan. Pastikan listrik dan jaringannya tersambung, dan ada perangkat dengan FalDesk yang menyala di jaringan yang sama.";
 
 /// Teks untuk dikirim ke orang yang akan mengendalikan PC ini.
 pub fn to_share(id: Option<u32>, name: &str, pin: &str) -> String {

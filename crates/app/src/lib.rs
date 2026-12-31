@@ -1,6 +1,8 @@
 //! Isi aplikasi FalDesk, dipakai bersama oleh jendela utama dan baris perintah.
 //! Android hanya mengendalikan, dan punya antarmukanya sendiri.
 #[cfg(windows)]
+pub mod agent;
+#[cfg(windows)]
 pub mod bench;
 pub mod clip;
 pub mod control;
@@ -13,6 +15,8 @@ pub mod host;
 pub mod install;
 #[cfg(windows)]
 mod paint;
+#[cfg(windows)]
+pub mod service;
 #[cfg(not(target_os = "android"))]
 pub mod session;
 #[cfg(target_os = "macos")]
@@ -23,6 +27,7 @@ pub mod trust;
 pub mod ui;
 pub mod update;
 pub mod viewer;
+pub mod wake;
 pub mod words;
 
 #[cfg(all(test, not(target_os = "android")))]

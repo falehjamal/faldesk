@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 /// Satu proses per aplikasi sudah dijaga macOS.
-pub fn first_instance(_: &str) -> bool { true }
+pub fn first_instance(_: &str, _: bool) -> bool { true }
 
 pub fn alert(title: &str, text: &str) {
     let Some(mtm) = MainThreadMarker::new() else { return tracing::error!("{title}: {text}") };

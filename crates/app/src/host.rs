@@ -1,8 +1,10 @@
 //! Sisi yang dikendalikan: menerima viewer, mengirim layar, menjalankan input.
 use crate::control::{Control, Guest, Source, dropped, now_us};
+#[cfg(windows)]
+use crate::agent::{self, Far};
 use crate::clip;
 use crate::files::{self, Line};
-use crate::words::{FORGOTTEN, WRONG_PIN};
+use crate::words::{FORGOTTEN, NOT_IN_YET, WOKEN, WRONG_PIN};
 use anyhow::{Context, Result, bail, ensure};
 use rf_media::awake::Awake;
 use rf_media::capture::{Capture, Grab};
@@ -10,8 +12,10 @@ use rf_media::gpu::Gpu;
 use rf_media::input::Injector;
 use rf_media::pipeline::Pipeline;
 use rf_media::synth::Synth;
+#[cfg(windows)]
+use rf_media::desktop;
 use rf_media::{RECT, Texture, permit};
-use rf_net::{AbortOnDrop, Budget, Connection, Node, pair, path, read_msg, write_msg};
+use rf_net::{AbortOnDrop, Budget, Connection, Node, pair, path, read_msg, wake, write_msg};
 use rf_proto::files::hidden;
 use rf_proto::msg::{Input, ToHost, ToViewer};
 use rf_proto::pacer::Pacer;
@@ -68,6 +72,9 @@ struct Live {
     stop: AtomicBool,
     screen: Mutex<RECT>,
     heard_us: AtomicU64,
+    /// Layar kunci, layar login, atau UAC sedang tampil; hanya bisa diklik lewat pembantu.
+    #[cfg(windows)]
+    away: AtomicBool,
 }
 
 impl Live {
@@ -112,7 +119,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
     let live = Arc::new(Live {
         conn: conn.clone(), to_viewer, wake: Condvar::new(), want_key: AtomicBool::new(true), budget: budget.clone(),
         out: Mutex::new(Out { packets: Packetizer::new(120), pacer: Pacer::new(Instant::now()) }),
-        sent: AtomicU64::new(0), stop: AtomicBool::new(false), screen: Mutex::new(RECT::default()), heard_us: AtomicU64::new(now_us()),
+        sent: AtomicU64::new(0), stop: AtomicBool::new(false), screen: Mutex::new(RECT::default()), heard_us: AtomicU64::new(now_us()), #[cfg(windows)] away: AtomicBool::new(false),
     });
     let _stop = StopOnDrop(live.clone());
     let (ready_tx, ready_rx) = oneshot::channel();
@@ -134,8 +141,11 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
     }));
     let (l, c) = (live.clone(), control.clone());
     let _input = AbortOnDrop(tokio::spawn(async move { let _ = inputs(&l, &c, guest, real).await; }));
-    let _files = AbortOnDrop(tokio::spawn(files::serve(Line { conn: conn.clone(), budget, clip: true, gifts: true }, control.clone(), name)));
+    // Di layar login FalDesk berjalan sebagai sistem: file dan clipboard siapa pun tidak boleh disentuh.
+    let staffed = !control.login_only();
+    let _files = staffed.then(|| AbortOnDrop(tokio::spawn(files::serve(Line { conn: conn.clone(), budget, clip: true, gifts: true }, control.clone(), name))));
     let mut told_access = None;
+    let macs = wake::macs();
 
     let mut rate = RateController::new(start_bps);
     let (mut last, mut last_sent) = (Instant::now(), 0);
@@ -146,8 +156,8 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
         live.heard_us.store(now_us(), Relaxed);
         // Di Mac, mouse dan keyboard juga perlu izin macOS.
         let input = control.input() && permit::input();
-        let access = (input, control.input() && clip::on(), control.dark(real));
-        if told_access != Some(access) { told_access = Some(access); let _ = live.to_viewer.send(ToViewer::Access { input, text: true, files: true, clip: access.1, gifts: true, dark: access.2 }); }
+        let access = (input, staffed && control.input() && clip::on(), control.dark(real));
+        if told_access != Some(access) { told_access = Some(access); let _ = live.to_viewer.send(ToViewer::Access { input, text: true, files: staffed, clip: access.1, gifts: staffed, dark: access.2, macs: macs.clone() }); }
         match m {
             ToHost::Nack { frame, missing } => {
                 let mut o = live.out.lock().unwrap();
@@ -176,7 +186,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
                 live.budget.video.store(new, Relaxed);
                 tracing::debug!("laju {} kbps, terkirim {} kbps, tiba {} kbps, rtt {:?}, loss {:.1}%", new / 1000, sample.sent_bps / 1000, received_bps / 1000, sample.rtt, sample.loss * 100.0);
             }
-            ToHost::PairStart { .. } | ToHost::PairConfirm { .. } | ToHost::Enter { .. } => bail!("pesan pairing di tengah sesi"),
+            ToHost::PairStart { .. } | ToHost::PairConfirm { .. } | ToHost::Enter { .. } | ToHost::Wake { .. } => bail!("pesan pairing di tengah sesi"),
         }
     }
 }
@@ -186,6 +196,11 @@ async fn authenticate(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut r
     const PATIENCE: Duration = Duration::from_secs(15);
     let first = timeout(PATIENCE, read_msg(rx)).await.context(SLOW)??;
     ensure!(control.open(), "PC ini sedang tidak menerima koneksi");
+    if let ToHost::Wake { macs } = &first {
+        ensure!(control.lets_in(conn.remote_id()), FORGOTTEN);
+        wake::send(macs).await?;
+        bail!(WOKEN);
+    }
     ensure!(!real || permit::screen(), "Mac tujuan belum memberi FalDesk izin Perekaman Layar");
     match first {
         ToHost::PairStart { spake } => timeout(PATIENCE, with_pin(conn, tx, rx, me, control, guard, spake)).await.context(SLOW)?,
@@ -197,6 +212,7 @@ async fn authenticate(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut r
 /// Kunci viewer sudah dibuktikan TLS, jadi cukup dicocokkan dengan yang dikenal.
 async fn without_pin(conn: &Connection, control: &Control, guard: &Guards, name: String, ask: bool) -> Result<String> {
     if control.lets_in(conn.remote_id()) { return Ok(name); }
+    ensure!(!control.login_only(), NOT_IN_YET);
     ensure!(ask, FORGOTTEN);
     drop(control.can_ask()?);
     if let Err(left) = guard.ask.lock().unwrap().begin(Instant::now()) { bail!("terlalu banyak permintaan, coba lagi dalam {} detik", left.as_secs() + 1); }
@@ -206,6 +222,7 @@ async fn without_pin(conn: &Connection, control: &Control, guard: &Guards, name:
 }
 
 async fn with_pin(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut rf_net::RecvStream, me: [u8; 32], control: &Control, guard: &Guards, spake: Vec<u8>) -> Result<String> {
+    ensure!(!control.login_only(), NOT_IN_YET);
     if let Err(left) = guard.pin.lock().unwrap().begin(Instant::now()) { bail!("terlalu banyak PIN salah, coba lagi dalam {} detik", left.as_secs() + 1); }
     let (s, reply) = pair::start(&control.pin(), *conn.remote_id().as_bytes(), me, true);
     let proof = s.finish(&spake)?;
@@ -225,6 +242,12 @@ fn tidy(name: String) -> String {
     if name.trim().is_empty() { "PC tanpa nama".into() } else { name.trim().into() }
 }
 
+/// Melepas yang ditahan pembantu saat sesinya berakhir.
+#[cfg(windows)]
+struct LetGo;
+#[cfg(windows)]
+impl Drop for LetGo { fn drop(&mut self) { agent::click(Input::ReleaseAll, RECT::default()); } }
+
 async fn inputs(live: &Live, control: &Arc<Control>, guest: Guest, real: bool) -> Result<()> {
     let mut rx = live.conn.accept_uni().await?;
     // Membaca pesan tidak boleh dibatalkan di tengah, jadi punya task sendiri.
@@ -243,8 +266,25 @@ async fn inputs(live: &Live, control: &Arc<Control>, guest: Guest, real: bool) -
         }
         return Ok(());
     }
+    #[cfg(windows)]
+    let (mut was_far, _tidy) = (false, LetGo);
     loop {
-        match timeout(Duration::from_millis(100), queue.recv()).await {
+        let next = timeout(Duration::from_millis(100), queue.recv()).await;
+        #[cfg(windows)]
+        {
+            let (far, area) = (live.away.load(Relaxed) || real && agent::here(), *live.screen.lock().unwrap());
+            // Yang ditekan lewat satu jalan tidak boleh tersangkut saat berpindah.
+            if std::mem::replace(&mut was_far, far) != far { inj.apply(Input::ReleaseAll); agent::click(Input::ReleaseAll, area); }
+            if far {
+                match &next {
+                    Ok(Some(Input::Dark(_))) => {}
+                    Ok(Some(i)) if control.input() => { agent::click(*i, area); continue; }
+                    Ok(None) => return Ok(()),
+                    _ => { if next.is_ok() || live.silent() || !control.input() { agent::click(Input::ReleaseAll, area); } continue; }
+                }
+            }
+        }
+        match next {
             // Izin dicabut di tengah sesi: lepaskan juga yang sedang ditahan.
             Ok(Some(_)) if !control.input() => inj.apply(Input::ReleaseAll),
             Ok(Some(Input::Dark(on))) => if let Err(e) = control.darken(&guest, on, real) { tracing::warn!("layar hitam: {e:#}"); },
@@ -286,19 +326,96 @@ fn sender(live: &Live) {
     live.budget.backlog.store(0, Relaxed);
 }
 
-enum Open { Screen(Capture), Synth(Synth) }
+/// Layar yang ditangkap sendiri.
+pub(crate) enum Own { Screen(Capture), Synth(Synth, #[cfg_attr(not(all(test, windows)), allow(dead_code))] Duration) }
+
+/// Untuk pengujian: layar tiruan dengan lama gulir ini sedang "terkunci".
+#[cfg(all(test, windows))]
+pub(crate) static LOCKED: Mutex<Option<Duration>> = Mutex::new(None);
+
+impl Own {
+    pub fn new(s: &Source) -> Result<(Gpu, Self)> {
+        Ok(match s {
+            Source::Screen(i) => { let (g, c) = Capture::open(*i)?; (g, Self::Screen(c)) }
+            Source::Synthetic(d) => { let (g, s) = Synth::open(*d)?; (g, Self::Synth(s, *d)) }
+        })
+    }
+    pub fn size(&self) -> (u32, u32) { match self { Self::Screen(c) => c.size(), Self::Synth(..) => rf_media::synth::SIZE } }
+    pub fn texture(&self) -> &Texture { match self { Self::Screen(c) => c.texture(), Self::Synth(s, _) => s.texture() } }
+    pub fn area(&self) -> Result<RECT> { match self { Self::Screen(c) => c.desktop_rect(), Self::Synth(..) => Ok(RECT::default()) } }
+    pub fn grab(&mut self, g: &Gpu, t: Duration) -> Result<Grab> { match self { Self::Screen(c) => c.grab(g, t), Self::Synth(s, _) => s.grab(g, t) } }
+    #[cfg(windows)]
+    pub fn blocked(&self) -> bool { matches!(self, Self::Screen(c) if c.blocked()) }
+
+    /// Yang tampil sekarang tidak terbuka untuk proses ini.
+    #[cfg(windows)]
+    fn away(&self) -> bool {
+        match self {
+            Self::Screen(c) => c.blocked() && desktop::away(),
+            #[cfg(test)]
+            Self::Synth(_, d) => *LOCKED.lock().unwrap() == Some(*d),
+            #[cfg(not(test))]
+            Self::Synth(..) => false,
+        }
+    }
+}
+
+/// Layar yang dikirim: milik sendiri, atau lewat pembantu selama layar kunci,
+/// layar login, atau UAC sedang tampil.
+struct Open {
+    own: Own,
+    #[cfg(windows)]
+    far: Option<Far>,
+    #[cfg(windows)]
+    checked: Instant,
+    #[cfg(windows)]
+    monitor: usize,
+    /// Ukuran gambar terakhir yang diberikan.
+    size: (u32, u32),
+}
 
 impl Open {
     fn new(s: &Source) -> Result<(Gpu, Self)> {
-        Ok(match s {
-            Source::Screen(i) => { let (g, c) = Capture::open(*i)?; (g, Self::Screen(c)) }
-            Source::Synthetic(d) => { let (g, s) = Synth::open(*d)?; (g, Self::Synth(s)) }
-        })
+        let (gpu, own) = Own::new(s)?;
+        let size = own.size();
+        Ok((gpu, Self { own, #[cfg(windows)] far: None, #[cfg(windows)] checked: Instant::now(), #[cfg(windows)] monitor: match s { Source::Screen(i) => *i, Source::Synthetic(_) => 0 }, size }))
     }
-    fn size(&self) -> (u32, u32) { match self { Self::Screen(c) => c.size(), Self::Synth(_) => rf_media::synth::SIZE } }
-    fn texture(&self) -> &Texture { match self { Self::Screen(c) => c.texture(), Self::Synth(s) => s.texture() } }
-    fn area(&self) -> Result<RECT> { match self { Self::Screen(c) => c.desktop_rect(), Self::Synth(_) => Ok(RECT::default()) } }
-    fn grab(&mut self, g: &Gpu, t: Duration) -> Result<Grab> { match self { Self::Screen(c) => c.grab(g, t), Self::Synth(s) => s.grab(g, t) } }
+
+    fn area(&self) -> Result<RECT> { self.own.area() }
+
+    #[cfg(windows)]
+    fn texture(&self) -> &Texture { self.far.as_ref().and_then(Far::picture).map_or_else(|| self.own.texture(), |p| p.0) }
+    #[cfg(not(windows))]
+    fn texture(&self) -> &Texture { self.own.texture() }
+
+    /// Yang tampil sekarang hanya bisa diklik lewat pembantu.
+    #[cfg(windows)]
+    fn away(&self) -> bool { self.far.is_some() }
+
+    #[cfg(not(windows))]
+    fn grab(&mut self, g: &Gpu, t: Duration) -> Result<Grab> {
+        let r = self.own.grab(g, t)?;
+        self.size = self.own.size();
+        Ok(r)
+    }
+
+    #[cfg(windows)]
+    fn grab(&mut self, g: &Gpu, t: Duration) -> Result<Grab> {
+        const OFTEN: Duration = Duration::from_millis(150);
+        let mut back = false;
+        if self.far.is_some() && self.checked.elapsed() > OFTEN {
+            self.checked = Instant::now();
+            if !self.own.away() || self.far.as_ref().is_some_and(Far::gone) { self.far = None; back = true; }
+        } else if self.far.is_none() && self.own.away() {
+            self.far = Far::open(self.monitor);
+        }
+        let mut r = match &mut self.far { Some(f) => f.grab(g, t)?, None => self.own.grab(g, t)? };
+        // Layar yang diam selama terkunci tidak mengabarkan apa pun saat kembali.
+        if back && r == Grab::Same { r = Grab::New; }
+        if r == Grab::Same { return Ok(r); }
+        let size = self.far.as_ref().and_then(Far::picture).map_or_else(|| self.own.size(), |p| p.1);
+        Ok(if std::mem::replace(&mut self.size, size) == size { Grab::New } else { Grab::Resized })
+    }
 }
 
 fn video(live: &Live, source: &Source, ready: oneshot::Sender<(u32, u32)>) -> Result<()> {
@@ -317,7 +434,7 @@ fn video(live: &Live, source: &Source, ready: oneshot::Sender<(u32, u32)>) -> Re
 
 fn stream(live: &Live, source: &Source, ready: &mut Option<oneshot::Sender<(u32, u32)>>) -> Result<()> {
     let (gpu, mut src) = Open::new(source)?;
-    let mut pipe = Pipeline::new(&gpu, src.size(), live.bps())?;
+    let mut pipe = Pipeline::new(&gpu, src.size, live.bps())?;
     tracing::info!("encoder {}", pipe.describe());
     let mut announce = |size: (u32, u32), area: RECT| {
         *live.screen.lock().unwrap() = area;
@@ -341,11 +458,13 @@ fn stream(live: &Live, source: &Source, ready: &mut Option<oneshot::Sender<(u32,
             Grab::Same => {}
             Grab::New => dirty = true,
             Grab::Resized => {
-                pipe = Pipeline::new(&gpu, src.size(), bps)?;
+                pipe = Pipeline::new(&gpu, src.size, bps)?;
                 announce(pipe.size(), src.area()?);
                 dirty = true;
             }
         }
+        #[cfg(windows)]
+        live.away.store(src.away(), Relaxed);
         blank &= !dirty;
         if blank { continue; }
         let key = live.want_key.load(Relaxed);

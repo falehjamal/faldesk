@@ -16,6 +16,7 @@ use rf_app::files::{self, Knobs, News};
 use rf_app::store::{self, Prefs, Recent};
 use rf_app::update::{self, Offer};
 use rf_app::viewer::{self, Pass, Refused, SHOW_QUEUE, Shared, Show, Status, Target};
+use rf_app::wake;
 use rf_app::words::{FORGOTTEN, explain, pasted};
 use rf_media::android::Player;
 use rf_media::bar::{Act, Lane, Moves, Wish, summary};
@@ -207,7 +208,7 @@ extern "system" fn Java_id_faleh_faldesk_Core_connect(mut env: JNIEnv, _: JObjec
             // Kiriman yang belum selesai ikut berhenti bersama sesinya.
             let files = store::downloads().map(|dir| AbortOnDrop(tokio::spawn(files::run(s.link.subscribe(), wishes, k, dir, |l, n| app.tell_files(l, n)))));
             let copies = AbortOnDrop(tokio::spawn(clip::run(s.link.subscribe(), app.front.subscribe(), Arc::new(Phone(app)))));
-            let r = session(app, &to, pass, s, l, t, keys).await;
+            let r = session_awake(app, &to, pass, s, l, t, keys).await;
             drop((files, copies));
             for l in [Lane::Send, Lane::Get] { app.tell_files(l, News::Idle); }
             tracing::info!("sesi berakhir: {}", r.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default());
@@ -457,13 +458,28 @@ async fn find(app: &App, node: &Node, to: &str) -> Result<Peer> {
     Err(Missing::NotHere.into())
 }
 
-async fn session(app: &'static App, to: &str, pass: Pass, shared: Shared, live: Arc<AtomicBool>, knows_text: Arc<AtomicBool>, keys: tokio::sync::mpsc::UnboundedReceiver<Input>) -> Result<()> {
+type Keys = Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Input>>>;
+
+/// Seperti `session`, dan membangunkan PC tujuan yang tidak menjawab.
+async fn session_awake(app: &'static App, to: &str, pass: Pass, shared: Shared, live: Arc<AtomicBool>, knows_text: Arc<AtomicBool>, keys: tokio::sync::mpsc::UnboundedReceiver<Input>) -> Result<()> {
+    let keys = Arc::new(tokio::sync::Mutex::new(keys));
+    let join = || session(app, to, pass.clone(), shared.clone(), live.clone(), knows_text.clone(), keys.clone());
+    let Err(e) = join().await else { return Ok(()) };
+    let prefs = app.prefs.lock().unwrap().clone();
+    let macs = prefs.macs_of(to, to.parse().ok());
+    let node = app.node.lock().unwrap().clone().filter(|_| wake::worth_it(&e) && !macs.is_empty());
+    let Some(node) = node else { return Err(e) };
+    app.tell(Event::Connecting, "bangun");
+    wake::until_awake(node, &prefs, macs, join).await
+}
+
+async fn session(app: &'static App, to: &str, pass: Pass, shared: Shared, live: Arc<AtomicBool>, knows_text: Arc<AtomicBool>, keys: Keys) -> Result<()> {
     let node = app.node.lock().unwrap().clone().ok_or_else(|| Refused("Jaringan belum siap. Coba lagi sebentar.".into()))?;
     if matches!(&pass, Pass::Pin { pin, .. } if pin.is_empty()) { return Err(Refused("Masukkan PIN yang tampil di PC tujuan.".into()).into()); }
     let peer = find(app, &node, to).await?;
     let (key, keep_login, by_login) = (peer.addr.id, !matches!(pass, Pass::Pin { save: false, .. }), matches!(pass, Pass::Saved));
     if by_login && !app.prefs.lock().unwrap().has_login(key) { return Err(Refused(FORGOTTEN.into()).into()); }
-    let recent = Recent { target: peer.id.map_or_else(|| peer.name.clone(), id::show), label: peer.name, key: Some(key) };
+    let recent = Recent { target: peer.id.map_or_else(|| peer.name.clone(), id::show), label: peer.name, key: Some(key), macs: vec![] };
     let target = Target { addr: peer.addr, pass, me: app.me.clone() };
     let (show, frames) = mpsc::sync_channel(SHOW_QUEUE);
     let s = shared.clone();
@@ -479,7 +495,8 @@ async fn session(app: &'static App, to: &str, pass: Pass, shared: Shared, live: 
             live.store(true, Relaxed);
             app.tell(Event::Connected, "");
         }
-        Status::Access { input, text, files, clip, dark } => {
+        Status::Access { input, text, files, clip, dark, macs } => {
+            app.edit_prefs(|p| { p.keep_macs(&recent.target, &macs); });
             knows_text.store(text, Relaxed);
             let can: Vec<&str> = [("kendali", true), ("file", files), ("clip", clip), ("terang", dark == Some(false)), ("gelap", dark == Some(true))].into_iter().filter(|c| input && c.1).map(|c| c.0).collect();
             app.tell(Event::Access, &can.join(" "));
@@ -490,8 +507,9 @@ async fn session(app: &'static App, to: &str, pass: Pass, shared: Shared, live: 
             if live.load(Relaxed) { app.tell(Event::Lost, &e); } else if let Some(f) = fail.lock().unwrap().take() { let _ = f.send(e); }
         }
     };
+    let mut keys = keys.lock().await;
     let r = tokio::select! {
-        r = viewer::run(&node, &target, show, shared, keys, status) => r,
+        r = viewer::run(&node, &target, show, shared, &mut keys, status) => r,
         Ok(e) = failed => Err(anyhow!(e)),
     };
     // Dihapus di PC tujuan: lain kali langsung minta PIN.

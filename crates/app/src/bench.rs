@@ -46,11 +46,11 @@ pub async fn run(plan: Plan) -> Result<()> {
     let shared = Shared::default();
     let s = shared.clone();
     let painter = std::thread::spawn(move || paint(frames, &s, active));
-    let (input, input_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (input, mut input_rx) = tokio::sync::mpsc::unbounded_channel();
     let connects = Arc::new(AtomicU32::new(0));
     let (s, c, began) = (shared.clone(), connects.clone(), now_us());
     let client = tokio::spawn(async move {
-        let r = viewer::run(&v, &Target { addr, pass: Pass::Pin { pin, save: false }, me: "bench".into() }, show, s, input_rx, move |st| match st {
+        let r = viewer::run(&v, &Target { addr, pass: Pass::Pin { pin, save: false }, me: "bench".into() }, show, s, &mut input_rx, move |st| match st {
             Status::Connected { .. } => { c.fetch_add(1, Relaxed); }
             Status::Lost(e) => println!("  terputus: {e}"),
             _ => {}

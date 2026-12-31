@@ -18,7 +18,13 @@ pub enum ToHost {
     /// Pengganti `PairStart`: masuk tanpa PIN, dengan login yang tersimpan di
     /// host. Bila belum ada dan `ask`, orang di sana yang ditanya.
     Enter { name: String, ask: bool },
+    /// Pengganti `Enter`: minta host ini membangunkan PC lain di jaringannya.
+    /// Hanya untuk yang loginnya tersimpan. Jawabannya selalu `Rejected`.
+    Wake { macs: Vec<Mac> },
 }
+
+/// Alamat kartu jaringan.
+pub type Mac = [u8; 6];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ToViewer {
@@ -31,8 +37,9 @@ pub enum ToViewer {
     /// `text`: host mengenal `Input::Text`; `files`: host mengenal transfer file
     /// (`files::Errand`); `clip`: host sedang berbagi clipboard; `gifts`:
     /// orang di host bisa menawarkan file; `dark`: monitor host sedang hitam atau
-    /// tidak, `None` bila tidak bisa atau tidak boleh dihitamkan. Versi lama tidak mengirimnya.
-    Access { input: bool, text: bool, files: bool, clip: bool, gifts: bool, dark: Option<bool> },
+    /// tidak, `None` bila tidak bisa atau tidak boleh dihitamkan. `macs`: alamat
+    /// untuk membangunkan host ini nanti. Versi lama tidak mengirimnya.
+    Access { input: bool, text: bool, files: bool, clip: bool, gifts: bool, dark: Option<bool>, macs: Vec<Mac> },
     /// Frame terakhir yang dikirim. Tanpa ini, frame terakhir yang hilang
     /// total sebelum layar diam tidak akan pernah ketahuan.
     Head { frame: u32 },
@@ -106,14 +113,14 @@ mod tests {
         // `ToViewer` seperti di versi 0.1.0.
         #[derive(Debug, PartialEq, Serialize, Deserialize)]
         enum Old { PairReply { spake: Vec<u8>, mac: Vec<u8> }, Accepted { width: u32, height: u32 }, Rejected { reason: String }, Resized { width: u32, height: u32 }, Access { input: bool }, Head { frame: u32 } }
-        let new = encode(&ToViewer::Access { input: true, text: true, files: true, clip: true, gifts: true, dark: Some(true) }).unwrap();
+        let new = encode(&ToViewer::Access { input: true, text: true, files: true, clip: true, gifts: true, dark: Some(true), macs: vec![[1, 2, 3, 4, 5, 6]] }).unwrap();
         assert_eq!(decode::<Old>(&new[4..]).unwrap(), Old::Access { input: true });
         let old = encode(&Old::Access { input: true }).unwrap();
-        assert_eq!(decode::<ToViewer>(&old[4..]).unwrap(), ToViewer::Access { input: true, text: false, files: false, clip: false, gifts: false, dark: None });
+        assert_eq!(decode::<ToViewer>(&old[4..]).unwrap(), ToViewer::Access { input: true, text: false, files: false, clip: false, gifts: false, dark: None, macs: vec![] });
         // Seperti di versi 0.3.0: `files` belum ada, dan byte sesudahnya tidak ada.
-        assert_eq!(decode::<ToViewer>(&[4, 1, 1]).unwrap(), ToViewer::Access { input: true, text: true, files: false, clip: false, gifts: false, dark: None });
+        assert_eq!(decode::<ToViewer>(&[4, 1, 1]).unwrap(), ToViewer::Access { input: true, text: true, files: false, clip: false, gifts: false, dark: None, macs: vec![] });
         // Seperti di versi 0.5.0: `clip` belum ada.
-        assert_eq!(decode::<ToViewer>(&[4, 1, 1, 1]).unwrap(), ToViewer::Access { input: true, text: true, files: true, clip: false, gifts: false, dark: None });
+        assert_eq!(decode::<ToViewer>(&[4, 1, 1, 1]).unwrap(), ToViewer::Access { input: true, text: true, files: true, clip: false, gifts: false, dark: None, macs: vec![] });
         let old = encode(&Old::Accepted { width: 1920, height: 1080 }).unwrap();
         assert_eq!(decode::<ToViewer>(&old[4..]).unwrap(), ToViewer::Accepted { width: 1920, height: 1080, saved: false });
         // Pesan pairing dari viewer lama tidak boleh dibaca sebagai minta disimpan.

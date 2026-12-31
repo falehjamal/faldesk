@@ -6,6 +6,7 @@ pub mod emulate;
 mod lan;
 pub mod pair;
 mod rendezvous;
+pub mod wake;
 mod server_code;
 
 pub use cc::Budget;

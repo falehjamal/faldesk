@@ -10,7 +10,7 @@ Cara membuild ada di [README](../README.md#build-dari-kode).
 | `crates/media` | Yang bergantung pada sistem. Windows: capture DXGI, H.264 di GPU, tampilan D3D11, input. Mac, di `mac/`: ScreenCaptureKit, encoder VideoToolbox, input CGEvent, serta jendela dan decode lewat AVFoundation. Android: `android.rs`, decode lewat MediaCodec. |
 | `crates/net` | QUIC lewat `iroh`, penemuan mDNS, pencarian ID, pairing PIN, dan peniru jaringan buruk. |
 | `crates/server` | Server internet: relay dan daftar ID. Tidak bergantung pada Windows. |
-| `crates/app` | Host, viewer, dan aplikasinya: `core.rs` menggerakkan, `ui/` menggambar dengan `egui`, `cli.rs` baris perintah. |
+| `crates/app` | Host, viewer, dan aplikasinya: `core.rs` menggerakkan, `ui/` menggambar dengan `egui`, `cli.rs` baris perintah. `service.rs` dan `agent.rs` untuk layar kunci dan layar login. |
 | `crates/android` | Jembatan JNI antara inti dan aplikasi Kotlin di `android/`. |
 
 Keputusan yang tidak terlihat langsung dari kodenya:
@@ -105,6 +105,17 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   Windows (Magnification API) juga menghitamkan menu Start, tapi ikut tertangkap, dan gamma nol bertahan walau FalDesk
   mogok. Jendela hilang bersama prosesnya. Menu dan tooltip muncul di atasnya, jadi penutup dinaikkan lagi tiap ada yang
   muncul.
+- **Layar kunci, layar login, dan UAC dilihat lewat pembantu** (`agent.rs`) yang dijalankan Windows service (`service.rs`)
+  sebagai SYSTEM. Jaringan, file, dan izin tetap di FalDesk pengguna, supaya yang berhak sistem sesedikit mungkin. Gambarnya
+  dibagi sebagai tekstur GPU (`share.rs`), jadi tidak pernah lewat RAM dan sesinya tidak putus.
+- **Selama pembantu ada, semua input lewat dia**, karena Windows melarang aplikasi biasa mengklik jendela milik administrator.
+- **Pembantu dan FalDesk saling memeriksa.** Pipanya hanya bisa dibuat sistem, dan pembantu hanya melayani exe yang sama di
+  Program Files. Folder data pengguna hanya dibaca, tidak pernah ditulisi oleh proses sistem.
+- **Di layar login pembantu yang menerima koneksi**, dengan identitas pengguna yang menyalakannya, tanpa PIN, file, atau
+  clipboard. Begitu FalDesk pengguna berjalan, pembantu pamit dan viewer menyambung ulang sendiri. Bila sudah ada yang
+  masuk, juga lewat Remote Desktop, ia tidak pernah menerima koneksi, supaya satu identitas tidak dipakai dua proses.
+- **Paket bangun dikirim dari dalam jaringan PC tujuan** (`wake.rs`), karena tidak bisa melewati router. Host lain diminta
+  lewat `ToHost::Wake`, yang tidak membuka sesi dan tidak menggeser tamunya.
 - **Layar hitam bertahan saat jaringan putus**, dan hilang saat sesinya diakhiri, izinnya dicabut, atau PC-nya dikunci.
   Mengunci PC sekaligus mengakhiri sesi, supaya pemiliknya selalu punya jalan keluar tanpa membuka isi layarnya.
 - **Monitor yang diputar ditegakkan di host** (`capture.rs`), karena Windows memberi gambarnya sebelum diputar. Penampil
@@ -167,7 +178,7 @@ Kode Mac bisa diperiksa dari Windows, tanpa hasil yang bisa dijalankan, dengan
 
 ## Hasil ukur
 
-Versi rilis (`FalDesk.exe` 17,1 MB), Intel UHD 620 dengan daya baterai, 1920x1080. Isinya halaman teks yang digulir terus, lalu diam.
+Versi rilis (`FalDesk.exe` 17,5 MB), Intel UHD 620 dengan daya baterai, 1920x1080. Isinya halaman teks yang digulir terus, lalu diam.
 Ketajaman dalam dB terhadap gambar asli; di atas 35 teks sulit dibedakan. Delay dihitung dari capture sampai
 selesai decode.
 
@@ -205,15 +216,18 @@ Menggulir sambil mengambil file dari host:
 - PC di LAN tidak saling terlihat bila WiFi-nya mengisolasi klien, misalnya WiFi tamu. ID tetap bisa dipakai lewat
   internet.
 - Izin mengendalikan atau melihat saja berlaku untuk siapa pun yang tersambung, belum bisa dibedakan per viewer.
-- PC yang sudah tidur belum bisa dibangunkan dari jauh. "Tetap siap" hanya mencegah tidur karena lama tidak dipakai, dan di
-  laptop yang mengunci diri begitu layarnya mati, sesinya tertahan di layar kunci.
-- Belum mulai otomatis bersama sistem; setelah PC dinyalakan, FalDesk harus dibuka sekali.
+- Service, layar kunci, UAC, dan layar login baru diuji bagian per bagian dengan layar tiruan, belum sebagai service sungguhan.
+- Membangunkan PC baru diuji sampai paketnya terkirim ke jaringan, belum sampai PC sungguhan terbangun. PC yang dimatikan
+  lewat Shut down tidak bisa dibangunkan.
+- Dengan beberapa pengguna yang masuk bergantian (Switch user), yang bisa dihubungi hanya FalDesk pengguna yang layarnya tampil.
+- Ctrl+Alt+Del tidak bisa dikirim, jadi PC kantor yang memintanya di layar login tidak bisa dimasuki.
+- Di Mac belum bisa mulai otomatis.
 - Siapa pun yang tahu PIN bisa menyimpan loginnya sendiri. Itu terlihat di kartu tamu dan di Pengaturan, tapi tidak
   ditanyakan dulu.
 - Nama di kartu izin dikirim oleh PC yang meminta dan tidak bisa dipastikan kebenarannya.
 - Kartu izin belum bisa dijawab dengan keyboard atau dibaca pembaca layar.
 - Orang yang tahu ID host bisa mengunci pairing sementara dengan sengaja memasukkan PIN salah.
-- Layar UAC dan layar login tidak bisa dikendalikan; itu butuh Windows service.
+- Layar UAC dan jendela milik administrator hanya bisa dikendalikan bila **Bisa dikendalikan saat terkunci** menyala.
 - Tombol Windows, Alt+Tab, dan Ctrl+Alt+Del masih ditangkap PC pengendali.
 - Bentuk kursor mengikuti PC pengendali, bukan host. Di Android selalu panah, dan letaknya tidak ikut berubah bila
   mouse digerakkan orang di host.

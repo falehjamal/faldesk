@@ -8,6 +8,7 @@ use crate::store::{self, Look, Prefs, Recent};
 use crate::trust::{Known, Trust};
 use crate::viewer::{Pass, Refused, Target};
 use crate::update::{self, Offer};
+use crate::wake;
 use crate::words::{FORGOTTEN, TOO_OLD, explain};
 use anyhow::{Context, Result, bail};
 use rf_media::awake;
@@ -67,6 +68,8 @@ pub struct View {
     pub net: Net,
     pub lan: Vec<Peer>,
     pub join: Join,
+    /// PC tujuan tidak menjawab dan sedang dibangunkan.
+    pub waking: bool,
     /// Pesan sekali tampil, misalnya sesi diakhiri PC tujuan.
     pub note: Option<String>,
     /// Host tidak bisa jalan sama sekali.
@@ -74,7 +77,12 @@ pub struct View {
     /// Jendela sesi yang sedang terbuka.
     pub sessions: usize,
     pub update: Option<Update>,
+    /// Menyalakan atau mematikan pengendalian saat terkunci.
+    pub helper: Helper,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Helper { #[default] Idle, /** Menunggu izin administrator. */ Busy, Failed(String) }
 
 struct Inner {
     view: Mutex<View>,
@@ -112,7 +120,7 @@ impl Core {
         let (prefs, server) = (Prefs::load(), store::server_code().unwrap_or_else(|e| { tracing::warn!("kode server tersimpan rusak, memakai bawaan: {e:#}"); store::built_in() }));
         let w = wake.clone();
         let control = Control::new(pair::random_pin()?, !prefs.view_only, Trust::open()?, move || w());
-        let view = View { prefs, server, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, note: None, broken: None, sessions: 0, update: None };
+        let view = View { prefs, server, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, waking: false, note: None, broken: None, sessions: 0, update: None, helper: Helper::Idle };
         let inner = Arc::new(Inner { view: Mutex::new(view), control, wake, viewer: Mutex::new(None), joining: Mutex::new(None), endpoints: Mutex::default(), offer: Mutex::new(None), shows: AtomicBool::new(false), picking: AtomicBool::new(false), stopping: AtomicBool::new(false) });
         inner.stay_ready();
         if !inner.view.lock().unwrap().prefs.clip { clip::set_on(false); }
@@ -140,6 +148,30 @@ impl Core {
     pub fn set_ready(&self, on: bool) { self.save(|p| p.ready = on); self.inner.stay_ready(); }
     pub fn set_clip(&self, on: bool) { self.save(|p| p.clip = on); clip::set_on(on); }
     pub fn set_dark_allowed(&self, on: bool) { self.save(|p| p.dark = on); self.inner.control.set_dark_allowed(on); }
+    /// Mengendalikan PC ini saat terkunci, di layar login, dan saat UAC bertanya.
+    /// Windows meminta izin administrator dulu.
+    #[cfg(windows)]
+    pub fn set_helped(&self, on: bool) {
+        let i = self.inner.clone();
+        if std::mem::replace(&mut i.view.lock().unwrap().helper, Helper::Busy) == Helper::Busy { return; }
+        self.rt.spawn(async move {
+            let ask = move || -> Result<bool> {
+                if !on { return crate::install::elevate("--help-off"); }
+                let done = crate::install::elevate(&format!("--help-on \"{}\"", store::data_dir()?.display()))?;
+                // Tanpa ini, setelah masuk ke Windows tidak ada yang menerima koneksi lagi.
+                if done { crate::install::start_by_itself(true)?; }
+                Ok(done)
+            };
+            let r = tokio::task::spawn_blocking(ask).await.unwrap_or_else(|e| Err(e.into()));
+            if on && matches!(r, Ok(true)) { crate::agent::claim().await; }
+            i.edit(|v| v.helper = match r {
+                Ok(true) => Helper::Idle,
+                Ok(false) => Helper::Failed("Izin tidak diberikan, jadi tidak ada yang berubah.".into()),
+                Err(e) => { tracing::warn!("service: {e:#}"); Helper::Failed(format!("Gagal: {e:#}.")) }
+            });
+        });
+    }
+
     pub fn input_allowed(&self) -> bool { self.inner.control.input() }
     pub fn guest(&self) -> Option<Guest> { self.inner.control.guest() }
     /// File yang sedang atau terakhir berpindah ke dan dari tamu; kosong bila belum ada.
@@ -242,10 +274,10 @@ impl Core {
 
     pub fn connect(&self, to: To, pass: Pass) {
         self.cancel();
-        self.inner.edit(|v| (v.join, v.note) = (Join::Busy, None));
+        self.inner.edit(|v| (v.join, v.waking, v.note) = (Join::Busy, false, None));
         let i = self.inner.clone();
         let task = self.rt.spawn(async move {
-            if let Err(e) = join(&i, to, pass).await {
+            if let Err(e) = join_awake(&i, to, pass).await {
                 tracing::info!("sambungan berakhir: {e:#}");
                 let need_pin = e.downcast_ref::<Refused>().is_some_and(|r| r.0 == FORGOTTEN || r.0 == TOO_OLD);
                 i.edit(|v| if v.join == Join::Busy { v.join = if need_pin { Join::NeedPin(explain(&e)) } else { Join::Failed(explain(&e)) } } else if let Some(r) = e.downcast_ref::<Refused>() { v.note = Some(r.0.clone()) });
@@ -276,6 +308,19 @@ use crate::mac::update as put_update;
 
 fn keep(v: &View) { if let Err(e) = v.prefs.save() { tracing::warn!("menyimpan pengaturan: {e:#}"); } }
 
+/// Seperti `join`, dan membangunkan PC tujuan yang tidak menjawab.
+async fn join_awake(i: &Arc<Inner>, to: To, pass: Pass) -> Result<()> {
+    let Err(e) = join(i, to.clone(), pass.clone()).await else { return Ok(()) };
+    let prefs = i.view.lock().unwrap().prefs.clone();
+    let macs = prefs.macs_of(&to.label(), match &to { To::Peer(p) => Some(p.addr.id), To::Typed(_) => None });
+    let node = i.viewer.lock().unwrap().clone().filter(|_| wake::worth_it(&e) && !macs.is_empty());
+    let Some(node) = node else { return Err(e) };
+    i.edit(|v| v.waking = true);
+    // Yang di daftar LAN bisa berganti alamat setelah bangun, jadi dicari lagi.
+    let to = match to { To::Peer(p) => To::Typed(p.id.map_or_else(|| p.name.clone(), id::show)), t => t };
+    wake::until_awake(node, &prefs, macs, || join(i, to.clone(), pass.clone())).await
+}
+
 async fn join(i: &Arc<Inner>, to: To, pass: Pass) -> Result<()> {
     let node = i.viewer.lock().unwrap().clone().context("jaringan belum siap")?;
     let label = to.label();
@@ -291,17 +336,18 @@ async fn join(i: &Arc<Inner>, to: To, pass: Pass) -> Result<()> {
     let key = peer.addr.id;
     // PC lain yang memakai nama atau ID yang sama tidak boleh menerima ketikan.
     if matches!(pass, Pass::Saved) && !i.view.lock().unwrap().prefs.has_login(key) { return Err(Refused(FORGOTTEN.into()).into()); }
-    let mut recent = Recent { label: title.clone(), target: peer.id.map_or_else(|| peer.name.clone(), id::show), key: None };
+    let mut recent = Recent { label: title.clone(), target: peer.id.map_or_else(|| peer.name.clone(), id::show), key: None, macs: vec![] };
     let (keep_login, by_login) = (!matches!(pass, Pass::Pin { save: false, .. }), matches!(pass, Pass::Saved));
     let me = i.view.lock().unwrap().prefs.name.clone();
     let (o, open) = (i.clone(), Arc::new(OnceLock::new()));
+    let (k, target) = (i.clone(), recent.target.clone());
     let _counted = Counted(i.clone(), open.clone());
     let r = session::run(&node, Target { addr: peer.addr, pass, me }, title, move |saved| {
         recent.key = (saved && keep_login).then_some(key);
         o.joining.lock().unwrap().take();
         let _ = open.set(());
         o.edit(|v| { v.sessions += 1; v.join = Join::Idle; v.prefs.remember(recent); keep(v); });
-    }).await;
+    }, move |macs| k.edit(|v| if v.prefs.keep_macs(&target, &macs) { keep(v); })).await;
     // Dihapus di PC tujuan: lain kali langsung minta PIN.
     if by_login && r.as_ref().is_err_and(|e| e.downcast_ref::<Refused>().is_some_and(|r| r.0 == FORGOTTEN)) { i.edit(|v| { v.prefs.forget_login(key); keep(v); }); }
     r
@@ -344,6 +390,9 @@ async fn serve(i: &Arc<Inner>, source: Source) -> Result<()> {
     // Host yang memastikan server benar-benar terjangkau.
     let net = if server.is_none() { Net::LanOnly } else { Net::Connecting };
     i.edit(|v| (v.broken, v.lan, v.net) = (None, vec![], net));
+    // Di layar login, pembantu yang menerima koneksi dengan identitas ini.
+    #[cfg(windows)]
+    if matches!(source, Source::Screen(_)) { crate::agent::claim().await; }
     let host = node("host", Some(name.clone())).await?;
     i.endpoints.lock().unwrap().push(host.endpoint.clone());
     let mut file = store::IdFile::open(server.as_ref())?;

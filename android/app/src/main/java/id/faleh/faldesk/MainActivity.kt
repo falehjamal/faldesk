@@ -106,7 +106,11 @@ class MainActivity : Activity() {
     private fun on(event: Event, text: String) {
         when (event) {
             Event.Peers -> list(text)
-            Event.Connecting -> busy(true, if (text == "izin") "Menunggu persetujuan. Minta orang di PC itu memilih Izinkan." else "Menyambungkan...")
+            Event.Connecting -> busy(true, when (text) {
+                "izin" -> "Menunggu persetujuan. Minta orang di PC itu memilih Izinkan."
+                "bangun" -> "PC itu tidak menjawab. Mencoba membangunkannya..."
+                else -> "Menyambungkan..."
+            })
             Event.Size -> { size = text.split('x').let { (w, h) -> w.toInt() to h.toInt() }; session?.resize(size) }
             Event.Connected -> { busy(false, ""); if (session == null) open(); session?.say("Terhubung") }
             Event.Live -> session?.say(text)
