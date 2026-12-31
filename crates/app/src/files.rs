@@ -642,15 +642,17 @@ async fn work(link: &mut watch::Receiver<Option<Line>>, waiting: &UnboundedRecei
         _ => None,
     };
     let folder = matches!(job, Job::Wish(Wish::Fetch { folder: true }));
-    let (mut inbox, mut last) = (Inbox::new(dir.into(), true), None);
+    // Sambungan yang lama ditahan, bukan hanya nomornya: nomor itu alamat memori, dan setelah
+    // dilepas bisa dipakai sambungan baru, yang lalu dikira masih yang lama.
+    let (mut inbox, mut last) = (Inbox::new(dir.into(), true), None::<Line>);
     // Tawaran yang baru diterima dijawab di alirannya sendiri.
     let (gift, mut open) = match job { Job::Gift(g) => { id = g.id; (true, Some((g.line, g.out, g.rx))) } Job::Wish(_) => (false, None) };
     loop {
         let (line, open) = match open.take() {
             Some((line, out, rx)) => (line, Some((out, rx))),
-            None => (link.wait_for(|l| l.as_ref().is_some_and(|l| Some(l.conn.stable_id()) != last)).await.context("sesi berakhir")?.clone().context("sesi berakhir")?, None),
+            None => (link.wait_for(|l| l.as_ref().is_some_and(|l| last.as_ref().is_none_or(|old| old.conn.stable_id() != l.conn.stable_id()))).await.context("sesi berakhir")?.clone().context("sesi berakhir")?, None),
         };
-        last = Some(line.conn.stable_id());
+        last = Some(line.clone());
         let r = async {
             let accepted = open.is_some();
             let (mut out, mut rx) = match open { Some(o) => o, None => { let (tx, rx) = line.conn.open_bi().await?; (Out::new(tx), rx) } };

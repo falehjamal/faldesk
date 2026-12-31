@@ -78,9 +78,15 @@ impl Mover {
     async fn until(&mut self, ok: impl Fn(&News) -> bool) -> Vec<News> {
         let mut seen = vec![];
         loop {
-            match tokio::time::timeout(Duration::from_secs(30), self.news.recv()).await { Ok(Some((_, n))) => seen.push(n), _ => panic!("tidak ada kabar yang cocok: {seen:?}") }
+            match tokio::time::timeout(Duration::from_secs(30), self.news.recv()).await { Ok(Some((_, n))) => seen.push(n), _ => panic!("tidak ada kabar yang cocok: {seen:?}; {}", self.state()) }
             if ok(&seen[seen.len() - 1]) { return seen; }
         }
+    }
+
+    /// Untuk pesan tes yang gagal: keadaan sesinya, tanpa kabar rutin.
+    fn state(&self) -> String {
+        let told: Vec<_> = self.rig.status.try_iter().filter(|s| !matches!(s, Status::Live { .. } | Status::Access { .. })).collect();
+        format!("tamu {}, sambungan {}, di host \"{}\", status {told:?}", self.rig.control.guest().is_some(), self.rig.shared.link.borrow().is_some(), self.line())
     }
 
     /// Yang dibaca orang di host.
@@ -88,7 +94,12 @@ impl Mover {
 
     /// Orang di host menawarkan file, setelah viewernya siap.
     async fn give(&self, chosen: &[PathBuf]) {
-        until("viewer siap ditawari", || self.rig.control.guest().is_some_and(|g| self.rig.control.files.can_give(g.conn.remote_id()))).await;
+        // Viewer baru bersiap setelah yang sedang diambilnya selesai, dan itu bisa lama di komputer yang sibuk.
+        let t = Instant::now();
+        while !self.rig.control.guest().is_some_and(|g| self.rig.control.files.can_give(g.conn.remote_id())) {
+            assert!(t.elapsed() < Duration::from_secs(30), "viewer tidak siap ditawari: {}", self.state());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         self.rig.control.files.give(self.rig.control.guest().unwrap().conn.remote_id(), chosen);
     }
     fn withdraw(&self) { self.rig.control.files.withdraw(self.rig.control.guest().unwrap().conn.remote_id()); }
@@ -119,7 +130,8 @@ async fn files_and_folders_arrive_whole_without_replacing_anything() {
     assert_eq!(names(&m.there.join("kerja")).len(), 201);
     assert_eq!(std::fs::read(m.there.join("kerja/199.txt")).unwrap(), b"isi 199");
     assert_eq!(names(&m.there.join("kerja/dalam")), ["kosong", "nol.txt"]);
-    assert_eq!(m.line(), "Diterima: besar (2).bin dan 1 lainnya");
+    // Host mencatatnya sesaat setelah mengabari viewer.
+    until("host mencatat yang diterima", || m.line() == "Diterima: besar (2).bin dan 1 lainnya").await;
 
     m.wish.send(Wish::Send(vec![src.join("tidak-ada.txt")])).unwrap();
     assert_eq!(m.end().await, News::Failed("Tidak menemukan tidak-ada.txt.".into()));
