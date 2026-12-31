@@ -3,8 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FalDesk: kendalikan PC dari jauh</title>
-<meta name="description" content="FalDesk mengendalikan PC Windows atau Mac dari Windows, Mac, atau HP Android. Tetap tajam di koneksi lambat, dan jalan tanpa internet di jaringan yang sama.">
+<title>FalDesk: aplikasi remote desktop ringan, stabil, dan gratis</title>
+<meta name="description" content="Kendalikan PC Windows atau Mac dari Windows, Mac, atau HP Android. Tetap tajam di koneksi lambat, bisa kirim file, dan jalan tanpa internet di jaringan yang sama.">
+<meta property="og:title" content="FalDesk: aplikasi remote desktop ringan, stabil, dan gratis">
+<meta property="og:description" content="Kendalikan PC Windows atau Mac dari Windows, Mac, atau HP Android.">
 <link rel="icon" href="icon.svg">
 <style>
 :root { color-scheme: light dark; --bg: #fff; --text: #15181e; --dim: #5b6270; --line: #dfe2e7; --solid: #15181e; --on: #fff; }
@@ -12,10 +14,12 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.6 "Segoe UI", system-ui, -apple-system, sans-serif; }
 main { max-width: 1040px; margin: 0 auto; padding: clamp(32px, 7vw, 80px) 24px 56px; }
-header { display: flex; align-items: center; gap: 14px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
 header img { width: 52px; height: 52px; }
 header b { display: block; font-size: 20px; font-weight: 600; line-height: 1.3; }
 header span { color: var(--dim); font-size: 14px; }
+header a { margin-left: auto; }
+a { color: inherit; text-underline-offset: 3px; }
 h1 { max-width: 15em; margin: 48px 0 16px; font-size: clamp(32px, 5.4vw, 54px); font-weight: 600; line-height: 1.1; letter-spacing: -.02em; text-wrap: balance; }
 p { max-width: 36em; margin: 0; color: var(--dim); }
 .get { display: flex; flex-wrap: wrap; gap: 12px; margin: 32px 0 12px; }
@@ -26,18 +30,25 @@ p { max-width: 36em; margin: 0; color: var(--dim); }
 .get a:first-child { background: var(--solid); border-color: var(--solid); color: var(--on); }
 .get a:hover { border-color: var(--dim); }
 .get a:first-child:hover { opacity: .86; }
+section { margin: 0 0 56px; }
+section small { display: block; max-width: 50em; }
+ol { max-width: 38em; margin: 12px 0 0; padding-left: 1.3em; color: var(--dim); }
+li { padding: 4px 0 4px 4px; }
+li::marker { color: var(--text); font-weight: 600; }
 a:focus-visible, summary:focus-visible { outline: 2px solid #12834a; outline-offset: 3px; }
 small { color: var(--dim); font-size: 14px; }
 .shot { display: block; width: 100%; height: auto; margin: 48px 0; border: 1px solid var(--line); border-radius: 12px; }
 h2 { margin: 0 0 8px; font-size: 26px; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; }
-dl { max-width: 44em; margin: 20px 0 48px; }
+dl { max-width: 46em; margin: 16px 0 12px; }
 dl div { display: grid; grid-template-columns: 10em 1fr; gap: 4px 20px; padding: 12px 0; border-top: 1px solid var(--line); }
 dt { font-weight: 600; }
 dd { margin: 0; color: var(--dim); }
-@media (max-width: 520px) { dl div { grid-template-columns: 1fr; } .get a { width: 100%; } }
-details { max-width: 44em; border-top: 1px solid var(--line); padding: 16px 0; }
+@media (max-width: 520px) { header span { display: none; } dl div { grid-template-columns: 1fr; } .get a { width: 100%; } }
+details { max-width: 46em; border-top: 1px solid var(--line); padding: 16px 0; }
+h2 + details { margin-top: 16px; }
 summary { cursor: pointer; font-weight: 600; }
 details p { margin-top: 8px; }
+footer { padding-top: 20px; border-top: 1px solid var(--line); color: var(--dim); font-size: 14px; }
 </style>
 </head>
 <body>
@@ -45,9 +56,10 @@ details p { margin-top: 8px; }
 	<header>
 		<img src="icon.svg" alt="">
 		<div><b>FalDesk</b><span>Lightweight. Fast. Reliable.</span></div>
+		<a href="https://t.me/+8lBiVTDLA11lMzk9">Gabung komunitas</a>
 	</header>
-	<h1>Kendalikan PC dari mana saja, tetap tajam di koneksi lambat</h1>
-	<p>Di jaringan yang sama, FalDesk tersambung langsung tanpa internet. Di luar itu ia pindah ke internet sendiri. Cukup masukkan ID dan PIN, atau minta izin orang di sana.</p>
+	<h1>Aplikasi remote desktop ringan, stabil, dan gratis</h1>
+	<p>Kendalikan PC Windows atau Mac dari Windows, Mac, atau HP Android. Cukup masukkan ID dan PIN, tanpa membuat akun.</p>
 	<div class="get">
 		<a href="https://github.com/falehjamal/faldesk/releases/latest/download/FalDesk.exe">
 			<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M0 0h11.4v11.4H0zM12.6 0H24v11.4H12.6zM0 12.6h11.4V24H0zM12.6 12.6H24V24H12.6z"/></svg>
@@ -67,30 +79,73 @@ details p { margin-top: 8px; }
 		<source srcset="app-dark.png" media="(prefers-color-scheme: dark)">
 		<img class="shot" src="app-light.png" width="1320" height="870" alt="Jendela FalDesk: ID dan PIN PC ini di kiri, daftar PC lain di kanan">
 	</picture>
-	<h2>Dari HP Android</h2>
-	<p>Layar komputer tampil di HP, dan layar HP menjadi touchpad-nya.</p>
-	<dl>
-		<div><dt>Geser satu jari</dt><dd>Menggerakkan kursor.</dd></div>
-		<div><dt>Ketuk</dt><dd>Klik di tempat kursor. Ketuk dengan dua jari untuk klik kanan.</dd></div>
-		<div><dt>Tahan lalu geser</dt><dd>Menyeret.</dd></div>
-		<div><dt>Geser dua jari</dt><dd>Menggulir halaman.</dd></div>
-		<div><dt>Cubit</dt><dd>Memperbesar sampai 6 kali. Gambarnya bergeser mengikuti kursor.</dd></div>
-		<div><dt>Tombol File</dt><dd>Mengirim dan mengambil file.</dd></div>
-		<div><dt>Tombol Tempel</dt><dd>Menempelkan yang disalin di HP.</dd></div>
-		<div><dt>Tombol keyboard</dt><dd>Mengetik, lengkap dengan Ctrl, Alt, Esc, Win, panah, dan F1 sampai F12.</dd></div>
-	</dl>
-	<details>
-		<summary>Windows menampilkan "Windows protected your PC"</summary>
-		<p>Itu muncul untuk aplikasi baru yang belum dikenal Microsoft. Klik More info, lalu Run anyway.</p>
-	</details>
-	<details>
-		<summary>Mac menolak membuka FalDesk</summary>
-		<p>Seret FalDesk ke folder Applications dan coba buka sekali. Lalu buka System Settings, Privacy &amp; Security, gulir ke bawah, dan klik Open Anyway.</p>
-	</details>
-	<details>
-		<summary>Android menolak memasang FalDesk</summary>
-		<p>FalDesk belum ada di Play Store. Buka berkas FalDesk.apk, lalu izinkan browser memasang aplikasi saat ditanya. Di Android terbaru, aplikasi dari pengembang yang belum terdaftar di Google mungkin perlu diizinkan dulu lewat Opsi pengembang.</p>
-	</details>
+	<section>
+		<h2>Cara memakai</h2>
+		<ol>
+			<li>Buka FalDesk di kedua perangkat.</li>
+			<li>Pilih PC tujuan dari daftar, atau ketik ID-nya.</li>
+			<li>Masukkan PIN yang tampil di PC tujuan, atau minta izin orang di sana.</li>
+		</ol>
+	</section>
+	<section>
+		<h2>Yang bisa dilakukan</h2>
+		<dl>
+			<div><dt>Tetap tajam</dt><dd>Teks tetap terbaca jelas walau koneksinya lambat.</dd></div>
+			<div><dt>Tanpa internet</dt><dd>Di jaringan yang sama tersambung langsung, selebihnya lewat internet.</dd></div>
+			<div><dt>Kirim file</dt><dd>File dan folder, dua arah. Yang terputus dilanjutkan sendiri.</dd></div>
+			<div><dt>Salin-tempel</dt><dd>Salin teks atau gambar di satu komputer, tempel di komputer lain.</dd></div>
+			<div><dt>Layar hitam</dt><dd>Monitor PC tujuan gelap, jadi orang di dekatnya tidak melihat.</dd></div>
+			<div><dt>Saat PC terkunci</dt><dd>Layar kunci dan layar login tetap bisa dikendalikan.</dd></div>
+			<div><dt>Bangunkan PC</dt><dd>PC yang tidur bangun saat Anda menyambung, bila ada perangkat dengan FalDesk yang menyala di jaringannya. Tidak bisa setelah Shut down.</dd></div>
+			<div><dt>Aman</dt><dd>Terenkripsi, dan server tidak bisa melihat layar Anda.</dd></div>
+		</dl>
+		<small>Pakai versi terbaru di kedua perangkat. Layar hitam dan kendali saat terkunci hanya untuk PC tujuan dengan Windows, dan dinyalakan dulu di Pengaturannya.</small>
+	</section>
+	<section>
+		<h2>Gabung komunitas</h2>
+		<p>Tanya, beri saran, atau laporkan masalah di grup Telegram FalDesk.</p>
+		<div class="get">
+			<a href="https://t.me/+8lBiVTDLA11lMzk9">
+				<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"/></svg>
+				<span>Gabung di Telegram</span>
+			</a>
+		</div>
+	</section>
+	<section>
+		<h2>Bantuan</h2>
+		<details>
+			<summary>Memakai dari HP Android</summary>
+			<p>Layar komputer tampil di HP, dan layar HP menjadi touchpad-nya.</p>
+			<dl>
+				<div><dt>Geser satu jari</dt><dd>Menggerakkan kursor.</dd></div>
+				<div><dt>Ketuk</dt><dd>Klik di tempat kursor. Ketuk dengan dua jari untuk klik kanan.</dd></div>
+				<div><dt>Tahan lalu geser</dt><dd>Menyeret.</dd></div>
+				<div><dt>Geser dua jari</dt><dd>Menggulir halaman.</dd></div>
+				<div><dt>Cubit</dt><dd>Memperbesar sampai 6 kali. Gambarnya bergeser mengikuti kursor.</dd></div>
+				<div><dt>Tombol ↻</dt><dd>Memutar layar ke landscape, portrait, atau terbalik, dan menyalakan layar hitam.</dd></div>
+				<div><dt>Tombol File</dt><dd>Mengirim dan mengambil file.</dd></div>
+				<div><dt>Tombol Tempel</dt><dd>Menempelkan yang disalin di HP.</dd></div>
+				<div><dt>Tombol keyboard</dt><dd>Mengetik, lengkap dengan Ctrl, Alt, Esc, Win, panah, dan F1 sampai F12.</dd></div>
+			</dl>
+		</details>
+		<details>
+			<summary>Windows menampilkan "Windows protected your PC"</summary>
+			<p>Itu muncul untuk aplikasi baru yang belum dikenal Microsoft. Klik More info, lalu Run anyway.</p>
+		</details>
+		<details>
+			<summary>Mac menolak membuka FalDesk</summary>
+			<p>Seret FalDesk ke folder Applications dan coba buka sekali. Lalu buka System Settings, Privacy &amp; Security, gulir ke bawah, dan klik Open Anyway.</p>
+		</details>
+		<details>
+			<summary>Android menolak memasang FalDesk</summary>
+			<p>FalDesk belum ada di Play Store. Buka berkas FalDesk.apk, lalu izinkan browser memasang aplikasi saat ditanya. Di Android terbaru, aplikasi dari pengembang yang belum terdaftar di Google mungkin perlu diizinkan dulu lewat Opsi pengembang.</p>
+		</details>
+		<details>
+			<summary>Menghapus FalDesk dari Windows</summary>
+			<p>Buka Setelan Windows, Aplikasi, cari FalDesk, lalu pilih Hapus instalan. Di versi 0.5.0 atau lebih lama, klik kanan dulu ikon FalDesk di dekat jam dan pilih Keluar.</p>
+		</details>
+	</section>
+	<footer>Gratis dan open source. <a href="https://github.com/falehjamal/faldesk">Kode sumber di GitHub</a></footer>
 </main>
 <script>
 // Tombolnya selalu menuju rilis terbaru, jadi nomornya juga ditanyakan saat dibuka.
