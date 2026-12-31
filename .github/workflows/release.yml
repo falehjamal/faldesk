@@ -1,7 +1,8 @@
 # FalDesk untuk pengguna: FalDesk.exe, FalDesk.dmg, dan FalDesk.apk.
 # Terbit saat tag versi dikirim, misalnya v0.1.0. Lewat Run workflow, atau saat
 # berkas ini berubah, hasilnya hanya untuk dicoba dan bisa diunduh di halaman
-# hasil build.
+# hasil build. Perubahan kode saja tidak menjalankannya, jadi tes Mac perlu dipicu
+# dengan salah satu cara itu.
 name: Rilis
 on:
   workflow_dispatch:
