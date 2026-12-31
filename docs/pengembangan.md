@@ -107,7 +107,8 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   muncul.
 - **Layar kunci, layar login, dan UAC dilihat lewat pembantu** (`agent.rs`) yang dijalankan Windows service (`service.rs`)
   sebagai SYSTEM. Jaringan, file, dan izin tetap di FalDesk pengguna, supaya yang berhak sistem sesedikit mungkin. Gambarnya
-  dibagi sebagai tekstur GPU (`share.rs`), jadi tidak pernah lewat RAM dan sesinya tidak putus.
+  dibagi sebagai tekstur GPU (`share.rs`), jadi tidak pernah lewat RAM dan sesinya tidak putus. Di Windows 11 tirai layar
+  kunci (jam dan gambar latar) masih tampil di layar biasa; baru halaman masuknya yang butuh pembantu.
 - **Selama pembantu ada, semua input lewat dia**, karena Windows melarang aplikasi biasa mengklik jendela milik administrator.
 - **Pembantu dan FalDesk saling memeriksa.** Pipanya hanya bisa dibuat sistem, dan pembantu hanya melayani exe yang sama di
   Program Files. Folder data pengguna hanya dibaca, tidak pernah ditulisi oleh proses sistem.
@@ -219,7 +220,8 @@ Menggulir sambil mengambil file dari host:
 - PC di LAN tidak saling terlihat bila WiFi-nya mengisolasi klien, misalnya WiFi tamu. ID tetap bisa dipakai lewat
   internet.
 - Izin mengendalikan atau melihat saja berlaku untuk siapa pun yang tersambung, belum bisa dibedakan per viewer.
-- Service, layar kunci, UAC, dan layar login baru diuji bagian per bagian dengan layar tiruan, belum sebagai service sungguhan.
+- Service sudah dicoba di satu PC (Windows 11): dipasang, dijalankan, dihapus, dan halaman masuk di layar kunci terlihat tanpa
+  sesinya putus. Mengetik di halaman itu, UAC, dan layar login setelah PC dinyalakan ulang baru diuji dengan layar tiruan.
 - Membangunkan PC baru diuji sampai paketnya terkirim ke jaringan, belum sampai PC sungguhan terbangun. PC yang dimatikan
   lewat Shut down tidak bisa dibangunkan.
 - Dengan beberapa pengguna yang masuk bergantian (Switch user), yang bisa dihubungi hanya FalDesk pengguna yang layarnya tampil.

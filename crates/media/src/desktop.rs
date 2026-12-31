@@ -1,5 +1,6 @@
-//! Layar mana yang sedang tampil. Layar kunci, layar login, dan pertanyaan UAC
-//! punya "desktop" sendiri, yang hanya terbuka untuk proses milik sistem.
+//! Layar mana yang sedang tampil. Halaman masuk dan pertanyaan UAC punya "desktop"
+//! sendiri, yang hanya terbuka untuk proses milik sistem. Tirai layar kunci di
+//! Windows 11 (jam dan gambar latar) tidak, jadi terkunci belum tentu `away`.
 use std::cell::RefCell;
 use windows::Win32::Foundation::{GENERIC_ALL, HANDLE};
 use windows::Win32::System::StationsAndDesktops::*;
