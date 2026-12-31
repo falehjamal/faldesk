@@ -78,12 +78,12 @@ dan Android sejak 0.5.0), dan komputer tujuan harus mengizinkan **Mengendalikan*
 
 Orang di komputer yang dikendalikan juga bisa mengirim: pilih **Kirim file** di jendela utama FalDesk, atau seret file atau
 folder ke sana. Yang mengendalikan melihat nama dan ukurannya dulu, lalu memilih **Terima** atau menolaknya; di Mac lewat
-tombol **File**, dan di HP dengan mengetuk kabarnya. Ini perlu FalDesk yang lebih baru dari 0.5.0 di kedua sisi.
+tombol **File**, dan di HP dengan mengetuk kabarnya. Ini perlu FalDesk 0.6.0 atau lebih baru di kedua sisi.
 
 **Salin-tempel.** Salin teks atau gambar di satu komputer, lalu tempel di yang lain seperti biasa. Isinya hanya berpindah
 selama jendela sesinya sedang dipakai, dan hanya bila boleh **Mengendalikan**. Dari HP, pilih **Tempel** untuk menempelkan
 salinan HP di komputer itu; yang disalin di sana masuk sendiri ke clipboard HP. Salinan yang ditandai rahasia oleh
-pengelola password tidak ikut. Bisa dimatikan di Pengaturan, dan kedua sisi perlu FalDesk yang lebih baru dari 0.5.0.
+pengelola password tidak ikut. Bisa dimatikan di Pengaturan, dan kedua sisi perlu FalDesk 0.6.0 atau lebih baru.
 
 **Mac yang dikendalikan.** macOS meminta dua izin, dan FalDesk mengantar Anda ke halamannya: **Perekaman Layar** supaya
 layarnya terlihat, dan **Aksesibilitas** supaya mouse dan keyboard bisa dipakai. Setelah FalDesk diperbarui, macOS bisa
@@ -107,7 +107,7 @@ diperlukan:
 **Membangunkan PC yang tidur.** Pilih PC-nya seperti biasa. Bila tidak menjawab, FalDesk mencoba membangunkannya sampai 90 detik.
 Syaratnya:
 
-- Pernah tersambung ke PC itu dengan FalDesk yang lebih baru dari 0.5.0.
+- Pernah tersambung ke PC itu dengan FalDesk 0.6.0 atau lebih baru.
 - Ada perangkat dengan FalDesk yang menyala di jaringan yang sama dengannya: komputer atau HP yang Anda pakai, atau PC lain
   yang login Anda tersimpan di sana.
 - Kartu jaringan PC itu boleh membangunkan komputer (**Wake on Magic Packet** di Device Manager, dan **Wake on LAN** di BIOS).
@@ -121,7 +121,7 @@ dulu izinnya di Pengaturan PC itu, lalu pilih **Layar hitam** di jendela sesi; d
 tombol ↻. Monitornya hitam sampai Anda memilihnya lagi atau mengakhiri sesi, dan tetap hitam bila jaringannya putus. Di
 sana tertulis siapa yang memakainya. Orang di PC itu bisa mengambil alih dengan **Windows+L**: sesinya berakhir dan PC-nya
 terkunci. Menu Start, Pencarian, dan pemberitahuan Windows masih bisa terlihat, dan mouse serta keyboard di sana tetap
-berfungsi. Kedua sisi perlu FalDesk yang lebih baru dari 0.5.0.
+berfungsi. Kedua sisi perlu FalDesk 0.6.0 atau lebih baru.
 
 **Di latar belakang (Windows).** Menutup jendela tidak menghentikan FalDesk. Ikonnya ada di dekat jam, di balik panah
 kecil; klik untuk membuka, klik kanan untuk berhenti menerima koneksi atau **Keluar**. Selama ada yang tersambung, tombol
