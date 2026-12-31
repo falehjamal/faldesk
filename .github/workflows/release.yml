@@ -1,15 +1,20 @@
 # FalDesk untuk pengguna: FalDesk.exe, FalDesk.dmg, dan FalDesk.apk.
-# Terbit saat tag versi dikirim, misalnya v0.1.0. Lewat Run workflow, atau saat
-# berkas ini berubah, hasilnya hanya untuk dicoba dan bisa diunduh di halaman
-# hasil build. Perubahan kode saja tidak menjalankannya, jadi tes Mac perlu dipicu
-# dengan salah satu cara itu.
+# Terbit hanya saat tag versi dikirim, misalnya v0.1.0. Setiap kodenya berubah di
+# main, atau lewat Run workflow, semuanya diuji dan dibuat tanpa diterbitkan;
+# hasilnya untuk dicoba dan bisa diunduh di halaman hasil build.
 name: Rilis
 on:
   workflow_dispatch:
   push:
     tags: ["v*"]
     branches: [main]
-    paths: [.github/workflows/release.yml]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - crates/**
+      - android/**
+      - packaging/macos/**
+      - .github/workflows/release.yml
 permissions:
   contents: write
 env:
