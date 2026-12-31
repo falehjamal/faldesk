@@ -2,8 +2,8 @@
 
 Hanya perlu bila FalDesk dipakai di luar satu jaringan lokal.
 
-Satu VPS kecil dengan IP publik. Server hanya memasangkan ID dengan PC dan meneruskan data terenkripsi; ia tidak bisa
-melihat layar atau PIN.
+Satu VPS kecil dengan IP publik. Server memasangkan ID dengan PC, meneruskan data terenkripsi, dan menghitung PC yang
+online serta yang sedang diremote. Ia tidak bisa melihat layar atau PIN.
 
 ## Di belakang nginx (Ubuntu atau Debian, x86_64)
 
@@ -31,6 +31,26 @@ hilang semuanya harus diganti.
 
 Setiap PC yang membuka FalDesk memakai dua sambungan nginx selama terbuka. Bawaan Ubuntu 768 per inti CPU, jadi
 naikkan `worker_connections` di `/etc/nginx/nginx.conf` sebelum ada ratusan PC yang terbuka bersamaan.
+
+## Halaman admin
+
+`https://domain-kamu.com/admin`, dengan nama pengguna `admin`. Kata sandinya dibuat dan ditampilkan satu kali oleh `install.sh`,
+saat pertama dipasang atau diperbarui dari versi yang belum memilikinya. Untuk menggantinya:
+
+```sh
+sudo rm /etc/nginx/faldesk-admin
+sudo ./faldesk-server/install.sh domain-kamu.com email@kamu.com
+```
+
+| Angka | Asalnya |
+|---|---|
+| PC online, versi yang online | PC yang sedang terhubung ke server. HP tidak dihitung, karena tidak mendaftar. |
+| Sedang diremote | Laporan PC yang diremote. FalDesk 0.6.0 dan yang lebih lama belum melapor. |
+| Percobaan sambung | Pencarian ID yang terdaftar, sejak pukul 00.00 WIB. Yang diulang dalam dua menit dihitung satu. |
+| Unduhan | Dibaca browser langsung dari GitHub, bukan dari server ini. |
+
+Percobaan hari ini dan grafiknya disimpan di `angka.txt`, hanya jumlahnya. Layanannya sendiri (`--admin 127.0.0.1:3341`) tidak
+meminta kata sandi, jadi jangan dibuka ke luar tanpa nginx.
 
 ## Tanpa nginx dan tanpa domain
 

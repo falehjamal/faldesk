@@ -4,7 +4,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/faldesk-server --public __DOMAIN__ --behind 127.0.0.1:3340 --data /var/lib/faldesk
+ExecStart=/usr/local/bin/faldesk-server --public __DOMAIN__ --behind 127.0.0.1:3340 --admin 127.0.0.1:3341 --data /var/lib/faldesk
 User=faldesk
 StateDirectory=faldesk
 StateDirectoryMode=0700

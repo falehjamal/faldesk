@@ -4727,6 +4727,7 @@ dependencies = [
  "rf-net",
  "rf-proto",
  "rustls",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",

@@ -10,7 +10,8 @@ pub mod wake;
 mod server_code;
 
 pub use cc::Budget;
-pub use rendezvous::Missing;
+pub use rendezvous::{Live, Missing};
+pub use rf_proto::msg::Route;
 pub use server_code::ServerCode;
 
 use anyhow::{Context, Result};
@@ -143,13 +144,6 @@ impl Node {
 
 /// Host mengenal `ToHost::Enter`; versi lama hanya menerima PIN.
 pub fn can_enter(conn: &Connection) -> bool { conn.alpn() == rf_proto::ALPN_ENTER }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Route { Lan, Direct, Relay }
-
-impl std::fmt::Display for Route {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(match self { Self::Lan => "LAN", Self::Direct => "P2P", Self::Relay => "Relay" }) }
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Path { pub rtt: Duration, pub remote: TransportAddr, pub route: Route }

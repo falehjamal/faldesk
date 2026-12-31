@@ -1,5 +1,8 @@
 //! Server internet FalDesk: relay cadangan dan pencarian ID 9 angka.
 //! Tidak bisa melihat layar maupun PIN; semuanya terenkripsi antar PC.
+mod admin;
+
+use admin::Tally;
 use anyhow::{Context, Result, anyhow};
 use iroh::endpoint::{Connection, presets};
 use iroh::{Endpoint, EndpointId, RelayMode, SecretKey, TransportAddr};
@@ -7,7 +10,7 @@ use iroh_relay::server::{self as relay, Access, AccessControl, CertConfig, Clien
 use rf_net::{AbortOnDrop, ServerCode, read_msg, write_msg};
 use rf_proto::ID_ALPN;
 use rf_proto::id;
-use rf_proto::msg::{FromServer, ToServer};
+use rf_proto::msg::{FromServer, Session, System, ToServer};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::collections::HashMap;
 use std::io::Write;
@@ -26,13 +29,16 @@ pub struct Config {
     /// Diisi bila nginx yang memegang TCP di `port`: relay dibuka tanpa TLS di
     /// alamat ini, dan nginx meneruskannya. UDP tetap dibuka langsung.
     pub behind: Option<SocketAddr>,
+    /// Halaman admin dibuka di alamat ini. Tidak meminta kata sandi, jadi hanya
+    /// boleh alamat lokal yang dijaga nginx.
+    pub admin: Option<SocketAddr>,
     pub data: PathBuf,
 }
 
 /// Batas tiap klien relay, supaya satu sesi tidak menghabiskan server. 25 Mbps.
 const RELAY_BYTES_PER_SEC: u32 = 25_000_000 / 8;
 
-pub struct Server { pub code: ServerCode, endpoint: Endpoint, _relay: relay::Server, _task: AbortOnDrop }
+pub struct Server { pub code: ServerCode, endpoint: Endpoint, book: Arc<Book>, _relay: relay::Server, _tasks: Vec<AbortOnDrop> }
 
 impl Server {
     pub async fn start(c: Config) -> Result<Self> {
@@ -66,18 +72,27 @@ impl Server {
             .relay_mode(RelayMode::Custom(own_relay)).ca_tls_config(own.tls())
             .clear_ip_transports().bind_addr(at(code.id_port()))?
             .bind().await.with_context(|| format!("membuka port {}", code.id_port()))?;
-        let book = Arc::new(Book::open(c.data.join("ids.txt"), code.token.clone())?);
-        let ep = endpoint.clone();
-        let task = tokio::spawn(async move {
+        let book = Arc::new(Book::open(&c.data, code.token.clone())?);
+        let (ep, b) = (endpoint.clone(), book.clone());
+        let mut tasks = vec![AbortOnDrop(tokio::spawn(async move {
             while let Some(incoming) = ep.accept().await {
-                let book = book.clone();
+                let book = b.clone();
                 tokio::spawn(async move { if let Ok(conn) = incoming.await { let _ = book.serve(conn).await; } });
             }
-        });
-        Ok(Self { code, endpoint, _relay: relay, _task: AbortOnDrop(task) })
+        }))];
+        tasks.push(AbortOnDrop(tokio::spawn(admin::keep_time(book.clone()))));
+        // Halaman admin tidak boleh ikut mematikan relay dan pencarian ID.
+        if let Some(a) = c.admin {
+            match tokio::net::TcpListener::bind(a).await {
+                Ok(l) => tasks.push(AbortOnDrop(tokio::spawn(admin::serve(l, book.clone())))),
+                Err(e) => tracing::warn!("halaman admin tidak bisa dibuka di {a}: {e}"),
+            }
+        }
+        Ok(Self { code, endpoint, book, _relay: relay, _tasks: tasks })
     }
 
     pub async fn stop(self) {
+        self.book.keep();
         self.endpoint.close().await;
         let _ = self._relay.shutdown().await;
     }
@@ -131,37 +146,48 @@ impl AccessControl for Token {
 }
 
 /// Buku ID: pasangan ID dan identitas PC, disimpan permanen di berkas teks.
-struct Book { file: PathBuf, token: String, state: Mutex<State> }
+struct Book { file: PathBuf, tally: PathBuf, token: String, state: Mutex<State> }
 
 #[derive(Default)]
-struct State { by_id: HashMap<u32, EndpointId>, by_pc: HashMap<EndpointId, u32>, online: HashMap<EndpointId, u32>, hits: HashMap<(Option<IpAddr>, bool), (Instant, u32)> }
+struct State { by_id: HashMap<u32, EndpointId>, by_pc: HashMap<EndpointId, u32>, online: HashMap<EndpointId, Online>, hits: HashMap<(Option<IpAddr>, bool), (Instant, u32)>, tally: Tally }
+
+/// PC yang sedang terhubung. `conns` dihitung, karena saat menyambung ulang
+/// koneksi lama dan baru bisa ada bersamaan. Hanya di RAM, tidak pernah disimpan.
+struct Online { conns: u32, system: System, version: String, session: Option<(Instant, Session)> }
 
 impl Book {
-    fn open(file: PathBuf, token: String) -> Result<Self> {
-        let mut s = State::default();
+    fn open(dir: &Path, token: String) -> Result<Self> {
+        let (file, tally) = (dir.join("ids.txt"), dir.join("angka.txt"));
+        let mut s = State { tally: Tally::open(&tally), ..Default::default() };
         for line in std::fs::read_to_string(&file).unwrap_or_default().lines() {
             // Baris terakhir bisa terpotong bila server mati saat menulis.
             let Some((Ok(id), Ok(pc))) = line.split_once(' ').map(|(a, b)| (a.parse(), b.parse())) else { tracing::warn!("baris rusak di {}", file.display()); continue };
             s.by_id.insert(id, pc);
             s.by_pc.insert(pc, id);
         }
-        Ok(Self { file, token, state: Mutex::new(s) })
+        Ok(Self { file, tally, token, state: Mutex::new(s) })
     }
 
     async fn serve(&self, conn: Connection) -> Result<()> {
         let who = conn.remote_id();
-        let mut _present = None;
+        let mut present = None;
         loop {
             let (mut tx, mut rx) = conn.accept_bi().await?;
             let ask = tokio::time::timeout(Duration::from_secs(5), read_msg(&mut rx)).await??;
             let from = conn.paths().iter().find_map(|p| match p.remote_addr() { TransportAddr::Ip(a) => Some(a.ip()), _ => None });
             let reply = match ask {
-                ToServer::Register { token } | ToServer::Lookup { token, .. } if token != self.token => FromServer::BadToken,
-                ToServer::Register { .. } => match self.id_for(who, from)? {
-                    Some(id) => { _present.get_or_insert_with(|| Present::new(self, who)); FromServer::Registered { id } }
+                ToServer::Register { token, .. } | ToServer::Lookup { token, .. } if token != self.token => FromServer::BadToken,
+                ToServer::Register { system, version, .. } => match self.id_for(who, from)? {
+                    Some(id) => { present.get_or_insert_with(|| Present::new(self, who, system, version)); FromServer::Registered { id, reports: true } }
                     None => FromServer::Busy,
                 },
-                ToServer::Lookup { id, .. } => self.lookup(id, from),
+                ToServer::Lookup { id, .. } => self.lookup(id, who, from),
+                ToServer::Session(_) if present.is_none() => FromServer::BadToken,
+                ToServer::Session(s) => {
+                    let began = |s: Session| Some((Instant::now().checked_sub(Duration::from_secs(s.secs.into()))?, s));
+                    if let Some(o) = self.state.lock().unwrap().online.get_mut(&who) { o.session = s.and_then(began); }
+                    FromServer::Noted
+                }
             };
             write_msg(&mut tx, &reply).await?;
             tx.finish()?;
@@ -187,19 +213,24 @@ impl Book {
         Ok(Some(id))
     }
 
-    fn lookup(&self, id: u32, from: Option<IpAddr>) -> FromServer {
+    fn lookup(&self, id: u32, who: EndpointId, from: Option<IpAddr>) -> FromServer {
         let mut s = self.state.lock().unwrap();
         // Mencegah orang memindai semua ID. Lewat relay alamatnya tidak terlihat,
         // jadi jatahnya dipakai bersama dan dibuat lebih longgar.
         if !s.allow((from, false), if from.is_some() { 30 } else { 300 }) { return FromServer::Busy; }
-        s.by_id.get(&id).map_or(FromServer::NotFound, |pc| FromServer::Found { endpoint: *pc.as_bytes(), online: s.online.contains_key(pc) })
+        let Some(pc) = s.by_id.get(&id).copied() else { return FromServer::NotFound };
+        s.tally.tried(who, id);
+        FromServer::Found { endpoint: *pc.as_bytes(), online: s.online.contains_key(&pc) }
     }
 }
 
 impl State {
+    /// Alamat yang sudah lewat jatah waktunya tidak perlu diingat.
+    fn forget(&mut self) { self.hits.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(60)); }
+
     fn allow(&mut self, who: (Option<IpAddr>, bool), per_minute: u32) -> bool {
         let now = Instant::now();
-        if self.hits.len() > 50_000 { self.hits.retain(|_, (t, _)| now - *t < Duration::from_secs(60)); }
+        if self.hits.len() > 50_000 { self.forget(); }
         let h = self.hits.entry(who).or_insert((now, 0));
         if now - h.0 >= Duration::from_secs(60) { *h = (now, 0); }
         h.1 += 1;
@@ -207,19 +238,23 @@ impl State {
     }
 }
 
-/// Host dianggap online selama koneksinya ada. Dihitung, karena saat menyambung
-/// ulang koneksi lama dan baru bisa ada bersamaan.
+/// Host dianggap online selama koneksinya ada.
 struct Present<'a> { book: &'a Book, who: EndpointId }
 impl<'a> Present<'a> {
-    fn new(book: &'a Book, who: EndpointId) -> Self {
-        *book.state.lock().unwrap().online.entry(who).or_default() += 1;
+    fn new(book: &'a Book, who: EndpointId, system: System, version: String) -> Self {
+        // Siapa pun yang memegang kode server bisa mengirim apa saja di sini.
+        let version = if version.len() <= 12 && version.bytes().all(|b| b.is_ascii_digit() || b == b'.') { version } else { String::new() };
+        let mut s = book.state.lock().unwrap();
+        let conns = s.online.get(&who).map_or(0, |o| o.conns) + 1;
+        s.online.insert(who, Online { conns, system, version, session: None });
+        drop(s);
         Self { book, who }
     }
 }
 impl Drop for Present<'_> {
     fn drop(&mut self) {
         let mut s = self.book.state.lock().unwrap();
-        if let Some(n) = s.online.get_mut(&self.who) { *n -= 1; if *n == 0 { s.online.remove(&self.who); } }
+        if let Some(o) = s.online.get_mut(&self.who) { o.conns -= 1; if o.conns == 0 { s.online.remove(&self.who); } }
     }
 }
 

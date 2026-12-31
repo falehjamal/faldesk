@@ -8,8 +8,8 @@ pub enum ToHost {
     /// Langkah pairing: pesan SPAKE2 dari viewer.
     PairStart { spake: Vec<u8> },
     /// `name`: nama PC viewer, ditampilkan di host. `save`: minta login ini
-    /// disimpan, supaya berikutnya masuk tanpa PIN.
-    PairConfirm { mac: Vec<u8>, name: String, save: bool },
+    /// disimpan, supaya berikutnya masuk tanpa PIN. `from`: sistem viewer.
+    PairConfirm { mac: Vec<u8>, name: String, save: bool, from: System },
     /// `missing` kosong berarti seluruh frame hilang.
     Nack { frame: u32, missing: Vec<u16> },
     RequestKeyframe,
@@ -17,7 +17,7 @@ pub enum ToHost {
     Report { received: u32, lost: u32, bps: u32 },
     /// Pengganti `PairStart`: masuk tanpa PIN, dengan login yang tersimpan di
     /// host. Bila belum ada dan `ask`, orang di sana yang ditanya.
-    Enter { name: String, ask: bool },
+    Enter { name: String, ask: bool, from: System },
     /// Pengganti `Enter`: minta host ini membangunkan PC lain di jaringannya.
     /// Hanya untuk yang loginnya tersimpan. Jawabannya selalu `Rejected`.
     Wake { macs: Vec<Mac> },
@@ -46,16 +46,49 @@ pub enum ToViewer {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum ToServer { Register { token: String }, Lookup { token: String, id: u32 } }
+pub enum ToServer {
+    /// `version`: versi aplikasi; kosong dari versi yang belum mengirimnya.
+    Register { token: String, system: System, version: String },
+    Lookup { token: String, id: u32 },
+    /// Sesi di PC yang sudah mendaftar lewat koneksi ini; `None` bila selesai.
+    /// Hanya untuk server yang mengumumkan `reports`.
+    Session(Option<Session>),
+}
+
+/// Yang diketahui server tentang sebuah sesi. Nama, alamat, dan identitas yang
+/// mengendalikan sengaja tidak ada di sini.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session { /** Sudah berjalan selama ini. */ pub secs: u32, pub from: System, pub route: Route }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Route { Lan, Direct, Relay }
+
+impl std::fmt::Display for Route {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(match self { Self::Lan => "LAN", Self::Direct => "P2P", Self::Relay => "Relay" }) }
+}
+
+/// Sistem operasi. Berupa angka, bukan enum, supaya sistem baru nanti tidak
+/// membuat versi lama gagal membaca pesan masuknya.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct System(pub u8);
+
+impl System {
+    pub const THIS: Self = Self(if cfg!(windows) { 1 } else if cfg!(target_os = "macos") { 2 } else if cfg!(target_os = "android") { 3 } else { 0 });
+    /// Kosong bila tidak dikenal.
+    pub fn name(self) -> &'static str { match self.0 { 1 => "Windows", 2 => "Mac", 3 => "Android", _ => "" } }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FromServer {
-    Registered { id: u32 },
+    /// `reports`: server mengenal `ToServer::Session`.
+    Registered { id: u32, reports: bool },
     Found { endpoint: [u8; 32], online: bool },
     NotFound,
     /// Terlalu banyak permintaan dari alamat ini.
     Busy,
     BadToken,
+    /// Jawaban untuk `ToServer::Session`.
+    Noted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +160,20 @@ mod tests {
         #[derive(Serialize)]
         enum OldHost { #[allow(dead_code)] PairStart { spake: Vec<u8> }, PairConfirm { mac: Vec<u8>, name: String } }
         let old = encode(&OldHost::PairConfirm { mac: vec![7; 32], name: "PC".into() }).unwrap();
-        assert_eq!(decode::<ToHost>(&old[4..]).unwrap(), ToHost::PairConfirm { mac: vec![7; 32], name: "PC".into(), save: false });
+        assert_eq!(decode::<ToHost>(&old[4..]).unwrap(), ToHost::PairConfirm { mac: vec![7; 32], name: "PC".into(), save: false, from: System(0) });
+        // Seperti di versi 0.6.0: sistemnya belum ada, begitu juga laporan sesi.
+        assert_eq!(decode::<ToHost>(&[5, 1, b'A', 1]).unwrap(), ToHost::Enter { name: "A".into(), ask: true, from: System(0) });
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        enum OldAsk { Register { token: String } }
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        enum OldReply { Registered { id: u32 } }
+        let old = encode(&OldAsk::Register { token: "t".into() }).unwrap();
+        assert_eq!(decode::<ToServer>(&old[4..]).unwrap(), ToServer::Register { token: "t".into(), system: System(0), version: String::new() });
+        let new = encode(&ToServer::Register { token: "t".into(), system: System(1), version: "1.2.3".into() }).unwrap();
+        assert_eq!(decode::<OldAsk>(&new[4..]).unwrap(), OldAsk::Register { token: "t".into() });
+        let new = encode(&FromServer::Registered { id: 7, reports: true }).unwrap();
+        assert_eq!(decode::<OldReply>(&new[4..]).unwrap(), OldReply::Registered { id: 7 });
+        let old = encode(&OldReply::Registered { id: 7 }).unwrap();
+        assert_eq!(decode::<FromServer>(&old[4..]).unwrap(), FromServer::Registered { id: 7, reports: false });
     }
 }

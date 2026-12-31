@@ -108,8 +108,8 @@ async fn run_host(mut args: Args) -> Result<()> {
     let said = Mutex::new((id.id, None));
     let online = server_set;
     tokio::select! {
-        r = host::serve(&node, source, control) => r,
-        _ = stay_online(&node, &name, &mut id, |r| {
+        r = host::serve(&node, source, control.clone()) => r,
+        _ = stay_online(&node, &name, &mut id, &control, |r| {
             let mut s = said.lock().unwrap();
             let ok = r.is_ok();
             match r {

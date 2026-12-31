@@ -44,7 +44,11 @@ async fn rig_with(viewer: SecretKey, spec: Spec, source: Source, control: Arc<Co
     let mut addr = host.clone().with_ip_addr(link.addr);
     if let Some(s) = &server { addr = addr.with_relay_url(s.relay_url().unwrap()); }
     let c = control.clone();
-    let _host = tokio::spawn(async move { let _ = host::serve(&h, source, c).await; });
+    let online = server.is_some();
+    let _host = tokio::spawn(async move {
+        let known = async { if online { let _ = h.register(c.live(), |_| {}).await; } };
+        let _ = tokio::join!(host::serve(&h, source, c.clone()), known);
+    });
     let (show, frames) = mpsc::sync_channel(100_000);
     let (input, rx) = unbounded_channel();
     let (tell, status) = mpsc::channel();
@@ -579,11 +583,11 @@ async fn core_explains_what_went_wrong() {
     let h = Node::start(Options { secret: SecretKey::generate(), host_name: Some(name.clone()), mdns: true, bind: None, server: None, web: None }).await.unwrap();
     tokio::spawn(async move { let _ = host::serve(&h, Source::Synthetic(Duration::ZERO), host_with(true)).await; });
     // PC yang hanya bisa dicapai lewat server, sama sekali tidak terlihat di LAN.
-    let server = rf_server::Server::start(rf_server::Config { listen: "127.0.0.1".parse().unwrap(), port: free_port(), public: "127.0.0.1".into(), behind: None, data: dir.join("server") }).await.unwrap();
+    let server = rf_server::Server::start(rf_server::Config { listen: "127.0.0.1".parse().unwrap(), port: free_port(), public: "127.0.0.1".into(), behind: None, admin: None, data: dir.join("server") }).await.unwrap();
     let code = server.code.clone();
     let far = Node::start(Options { secret: SecretKey::generate(), host_name: Some("JAUH".into()), mdns: false, bind: Some(HOST_BIND.parse().unwrap()), server: Some(code.clone()), web: None }).await.unwrap();
     let (tell_id, far_id) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move { tokio::select! { _ = host::serve(&far, Source::Synthetic(Duration::ZERO), host_with(true)) => {}, _ = far.register(|id| { let _ = tell_id.send(id); }) => {} } });
+    tokio::spawn(async move { tokio::select! { _ = host::serve(&far, Source::Synthetic(Duration::ZERO), host_with(true)) => {}, _ = far.register(tokio::sync::watch::channel(None).1, |id| { let _ = tell_id.send(id); }) => {} } });
     let far_id = tokio::time::timeout(Duration::from_secs(15), far_id).await.expect("PC jauh tidak terdaftar").unwrap();
     let rt = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
@@ -927,13 +931,22 @@ impl Drop for ReleaseF24 {
     fn drop(&mut self) { Injector::new(rf_media::RECT::default()).apply(Input::Key { scancode: F24.1, extended: false, down: false }); }
 }
 
+/// Yang dibaca halaman admin.
+async fn admin(at: std::net::SocketAddr) -> serde_json::Value {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut s, mut all) = (tokio::net::TcpStream::connect(at).await.unwrap(), String::new());
+    s.write_all(b"GET /admin/data HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+    s.read_to_string(&mut all).await.unwrap();
+    serde_json::from_str(all.split_once("\r\n\r\n").unwrap().1).unwrap()
+}
+
 /// LAN mati di tengah sesi: video harus lanjut lewat relay tanpa menyambung
-/// ulang dan tanpa memasukkan PIN lagi.
+/// ulang dan tanpa memasukkan PIN lagi. Server ikut tahu jalurnya, dan kapan selesai.
 #[tokio::test(flavor = "multi_thread")]
 async fn video_moves_to_the_relay_when_lan_dies() {
     let dir = std::env::temp_dir().join(format!("rf-uji-{}", SecretKey::generate().public().fmt_short()));
-    let port = free_port();
-    let server = rf_server::Server::start(rf_server::Config { listen: [127, 0, 0, 1].into(), port, public: "127.0.0.1".into(), behind: None, data: dir.clone() }).await.unwrap();
+    let (port, page) = (free_port(), std::net::SocketAddr::from(([127, 0, 0, 1], free_port())));
+    let server = rf_server::Server::start(rf_server::Config { listen: [127, 0, 0, 1].into(), port, public: "127.0.0.1".into(), behind: None, admin: Some(page), data: dir.clone() }).await.unwrap();
     let r = rig(Source::Synthetic(Duration::from_secs(60)), host_with(true), pin("123456"), Some(server.code.clone())).await;
     let route = |r: &Rig| r.status.try_iter().filter_map(|s| match s { Status::Live { route, .. } => Some(route), Status::Lost(e) => panic!("sesi terputus: {e}"), _ => None }).last();
     let frames = |r: &Rig| r.frames.try_iter().filter(|s| matches!(s, Show::Frame(_))).count();
@@ -944,6 +957,19 @@ async fn video_moves_to_the_relay_when_lan_dies() {
     let (t, mut seen) = (Instant::now(), 0);
     while seen <= 20 { seen += frames(&r); assert!(t.elapsed() < Duration::from_secs(10), "video hanya {seen} gambar"); tokio::time::sleep(Duration::from_millis(20)).await; }
     let _ = route(&r);
+    let told = async |want: &[&str]| {
+        let t = Instant::now();
+        loop {
+            let v = admin(page).await;
+            let is: Vec<_> = v["sessions"].as_array().unwrap().iter().map(|s| s["route"].as_str().unwrap()).collect();
+            if is == want { return v; }
+            assert!(t.elapsed() < Duration::from_secs(15), "halaman admin menampilkan {v}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let me = rf_proto::msg::System::THIS.name();
+    let v = told(&["LAN"]).await;
+    assert_eq!((&v["sessions"][0]["from"], &v["sessions"][0]["on"], &v["apps"][0]), (&me.into(), &me.into(), &serde_json::json!([env!("CARGO_PKG_VERSION"), me, 1])));
 
     r.link.down.store(true, Relaxed);
     let (cut, mut last, mut gap) = (Instant::now(), Instant::now(), Duration::ZERO);
@@ -958,6 +984,10 @@ async fn video_moves_to_the_relay_when_lan_dies() {
     assert_eq!(now, Some(Route::Relay));
     assert!(last.elapsed() < Duration::from_millis(500), "video tidak lanjut");
     assert!(gap < Duration::from_secs(4), "jeda {gap:?}");
+    let v = told(&["Relay"]).await;
+    assert!(v["sessions"][0]["secs"].as_u64().unwrap() >= 8, "lamanya dihitung ulang saat pindah jalur: {v}");
+    drop(r.input);
+    told(&[]).await;
     server.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }

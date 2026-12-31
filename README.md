@@ -31,7 +31,7 @@ Kendalikan PC Windows atau Mac dari Windows, Mac, atau HP Android. Ditulis denga
 - **Bisa dikendalikan saat terkunci** (Windows), termasuk di layar login setelah PC dinyalakan ulang.
 - **Membangunkan PC yang tidur** saat Anda menyambung ke sana.
 - **PIN, izin, atau login tersimpan.** Orang di PC tujuan bisa mengizinkan dengan satu klik.
-- **Terenkripsi.** Relay tidak bisa melihat layar, dan PIN tidak pernah dikirim.
+- **Terenkripsi.** Relay tidak bisa melihat layar, dan PIN tidak pernah dikirim. Lihat [yang diketahui server](#yang-diketahui-server).
 
 ## Instalasi
 
@@ -126,6 +126,20 @@ berfungsi. Kedua sisi perlu FalDesk 0.6.0 atau lebih baru.
 **Di latar belakang (Windows).** Menutup jendela tidak menghentikan FalDesk. Ikonnya ada di dekat jam, di balik panah
 kecil; klik untuk membuka, klik kanan untuk berhenti menerima koneksi atau **Keluar**. Selama ada yang tersambung, tombol
 kecil di tepi kanan layar menunjukkan siapa, dan bisa memutuskannya. Tombol itu bisa digeser naik turun.
+
+### Yang diketahui server
+
+Selama terhubung ke internet, FalDesk memberi tahu server:
+
+- ID, sistem (Windows atau Mac), dan versi FalDesk di PC itu, selama PC-nya online.
+- Selama PC itu diremote: sudah berapa lama, jalurnya (LAN, P2P, atau relay), dan sistem perangkat yang mengendalikan.
+
+Pengelola server melihatnya di halaman admin dengan ID disamarkan, misalnya `482 ••• 117`. Nama PC, isi layar, ketikan, file,
+clipboard, dan siapa yang mengendalikan tidak dilaporkan. Keterangan sesi hanya ada di memori server dan hilang begitu sesinya
+selesai; yang disimpan hanya jumlah PC online dan jumlah percobaan sambung per hari, serta daftar ID supaya ID Anda tidak
+berubah. Seperti layanan internet lain, server juga melihat alamat IP yang menyambung dan ID yang dicari. Keduanya hanya
+dipakai untuk membatasi dan menghitung pencarian, lalu dibuang dalam belasan menit. Tanpa kode server, FalDesk hanya
+bekerja di jaringan lokal dan tidak melapor ke mana pun.
 
 <details>
 <summary>Touchpad di Android</summary>

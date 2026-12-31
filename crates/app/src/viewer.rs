@@ -3,7 +3,7 @@ use crate::control::{ASK_TIME, CLOSE_KICKED, CLOSE_REPLACED};
 use crate::words::{TOO_OLD, WRONG_PIN};
 use anyhow::{Context, Result, anyhow, bail};
 use rf_net::{AbortOnDrop, Connection, EndpointAddr, Node, Route, can_enter, pair, path, read_msg, write_msg};
-use rf_proto::msg::{Input, Mac, ToHost, ToViewer};
+use rf_proto::msg::{Input, Mac, System, ToHost, ToViewer};
 use rf_proto::video::{Feedback, Frame, Reassembler};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -92,7 +92,7 @@ async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &SyncSend
     let (width, height, saved) = timeout(patience, async {
         let Pass::Pin { pin, save } = &to.pass else {
             if !can_enter(conn) { return Err(Refused(TOO_OLD.into()).into()); }
-            write_msg(&mut tx, &ToHost::Enter { name: to.me.clone(), ask: matches!(to.pass, Pass::Ask) }).await?;
+            write_msg(&mut tx, &ToHost::Enter { name: to.me.clone(), ask: matches!(to.pass, Pass::Ask), from: System::THIS }).await?;
             return accepted(&mut rx).await;
         };
         let (s, spake) = pair::start(pin, *node.endpoint.id().as_bytes(), *conn.remote_id().as_bytes(), false);
@@ -107,7 +107,7 @@ async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &SyncSend
             ToViewer::Rejected { reason } => return Err(Refused(reason).into()),
             m => bail!("balasan pairing tak terduga: {m:?}"),
         };
-        write_msg(&mut tx, &ToHost::PairConfirm { mac: proof.mac(false), name: to.me.clone(), save: *save }).await?;
+        write_msg(&mut tx, &ToHost::PairConfirm { mac: proof.mac(false), name: to.me.clone(), save: *save, from: System::THIS }).await?;
         accepted(&mut rx).await
     }).await.context("pairing terlalu lama")??;
     // Menyambung ulang tidak boleh bertanya atau menyimpan lagi.

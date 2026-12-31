@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Admin FalDesk</title>
+<link rel="icon" href="/icon.svg">
+<style>
+:root { color-scheme: light dark; --bg: #fff; --text: #15181e; --dim: #5b6270; --line: #dfe2e7; --hijau: #12834a; --isi: #12834a1a; }
+@media (prefers-color-scheme: dark) { :root { --bg: #16181d; --text: #f1f2f4; --dim: #a3a9b5; --line: #343944; --hijau: #35b071; --isi: #35b07126; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 28px 24px 56px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 28px; }
+header img { width: 36px; height: 36px; }
+h1 { margin: 0; font-size: 22px; font-weight: 600; }
+#waktu { margin-left: auto; color: var(--dim); font-size: 14px; font-variant-numeric: tabular-nums; }
+#waktu.putus { color: var(--text); font-weight: 600; }
+.angka { display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; margin: 0 0 44px; }
+.angka dt { color: var(--dim); font-size: 14px; }
+.angka dd { margin: 2px 0 0; font-size: 40px; font-weight: 600; line-height: 1.15; letter-spacing: -.02em; }
+.angka small { display: block; color: var(--dim); font-size: 14px; font-weight: 400; letter-spacing: 0; line-height: 1.4; }
+section { margin-bottom: 44px; }
+h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
+p { max-width: 44em; margin: 0 0 14px; color: var(--dim); font-size: 14px; }
+.gulung { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { color: var(--dim); font-size: 14px; font-weight: 400; }
+th, td { padding: 9px 16px 9px 0; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.hitung :is(th, td):not(:first-child), :is(th, td):last-child { text-align: right; }
+:is(th, td):last-child { padding-right: 0; }
+td[colspan] { color: var(--dim); text-align: left; }
+tr.total td { border: 0; font-weight: 600; }
+td small { display: block; color: var(--dim); font-size: 14px; }
+#grafik { position: relative; height: 210px; outline-offset: 4px; }
+#grafik svg { display: block; width: 100%; height: 100%; overflow: visible; }
+#grafik text { fill: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+#tip { position: absolute; top: 0; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 14px; white-space: nowrap; pointer-events: none; }
+.sistem { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px 14px; margin: 12px 0 24px; }
+.sistem span { height: 14px; border-radius: 0 4px 4px 0; background: var(--hijau); }
+.sistem b { font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (max-width: 700px) { .angka { grid-template-columns: 1fr 1fr; } .angka dd { font-size: 32px; } main { padding: 20px 16px 40px; } table { font-size: 15px; } th, td { padding-right: 8px; } }
+</style>
+</head>
+<body>
+<main>
+	<header><img src="/icon.svg" alt=""><h1>Admin FalDesk</h1><span id="waktu" role="status">Memuat</span></header>
+
+	<dl class="angka">
+		<div><dt>PC online</dt><dd><span id="online">–</span><small id="terdaftar">&nbsp;</small></dd></div>
+		<div><dt>Sedang diremote</dt><dd><span id="sesi">–</span><small id="melapor">&nbsp;</small></dd></div>
+		<div><dt>Percobaan sambung</dt><dd><span id="coba">–</span><small>hari ini</small></dd></div>
+		<div><dt>Unduhan</dt><dd><span id="unduhan">–</span><small>semua versi</small></dd></div>
+	</dl>
+
+	<section>
+		<h2>PC online, 24 jam terakhir</h2>
+		<div id="grafik" tabindex="0" role="img" aria-label="Jumlah PC online selama 24 jam terakhir. Tekan panah kiri dan kanan untuk membaca tiap titik."></div>
+	</section>
+
+	<section>
+		<h2>Sedang saling remote</h2>
+		<p>ID disamarkan. Nama PC, alamat IP, dan ID yang mengendalikan tidak dikirim ke halaman ini. Yang tampil hanya PC dengan FalDesk yang sudah bisa melapor.</p>
+		<div class="gulung"><table>
+			<thead><tr><th>PC yang diremote</th><th>Dari</th><th>Jalur</th><th>Lama</th></tr></thead>
+			<tbody id="daftar"></tbody>
+		</table></div>
+	</section>
+
+	<section>
+		<h2>Versi yang online</h2>
+		<div class="gulung"><table class="hitung">
+			<thead><tr><th>Versi</th><th>Windows</th><th>Mac</th><th>Total</th></tr></thead>
+			<tbody id="versi"></tbody>
+		</table></div>
+	</section>
+
+	<section>
+		<h2>Unduhan</h2>
+		<p id="ket">Dihitung GitHub, termasuk unduhan ulang dan pembaruan dari aplikasi, jadi bukan jumlah orang.</p>
+		<div class="sistem" id="batang"></div>
+		<div class="gulung"><table class="hitung">
+			<thead><tr><th>Versi</th><th>Windows</th><th>Android</th><th>Mac</th><th>Total</th></tr></thead>
+			<tbody id="rilis"></tbody>
+		</table></div>
+	</section>
+</main>
+<script>
+const $ = id => document.getElementById(id), angka = n => n.toLocaleString("id-ID");
+const buat = (nama, isi, anak = []) => { const e = document.createElement(nama); if (isi !== undefined) e.textContent = isi; e.append(...anak); return e; };
+const baris = isi => buat("tr", undefined, isi.map(c => c instanceof Node ? c : buat("td", c)));
+const kosong = (lebar, isi) => { const td = buat("td", isi); td.colSpan = lebar; return baris([td]); };
+const jumlah = a => a.reduce((x, y) => x + y, 0);
+const lama = d => d >= 3600 ? Math.floor(d / 3600) + " jam " + Math.floor(d % 3600 / 60) + " mnt" : d >= 60 ? Math.floor(d / 60) + " mnt " + String(d % 60).padStart(2, "0") + " dtk" : d + " dtk";
+const pukul = t => new Date(t * 1000).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+const g = $("grafik");
+let data = null, tiba = 0, aktif = null;
+
+function grafik() {
+	if (!data) return;
+	const titik = [...data.chart, [data.now, data.online]], awal = data.now - 86400;
+	const W = g.clientWidth, H = g.clientHeight, kiri = 34, kanan = 38, bawah = H - 24, atas = 10;
+	// Batas atas yang enak dibaca dan bisa dibagi dua.
+	const besar = Math.max(4, ...titik.map(t => t[1])), pangkat = 10 ** Math.floor(Math.log10(besar));
+	const puncak = [1, 2, 4, 6, 8, 10].map(k => k * pangkat).find(v => v >= besar && v % 2 === 0);
+	const x = t => kiri + (W - kiri - kanan) * (t - awal) / 86400, y = v => bawah - (bawah - atas) * v / puncak;
+	// Server yang sempat mati tidak digambar sebagai garis lurus.
+	const potong = [];
+	titik.forEach((t, i) => { if (!i || t[0] - titik[i - 1][0] > 1500) potong.push([]); potong.at(-1).push(t); });
+	const garis = p => "M" + p.map(t => x(t[0]).toFixed(1) + "," + y(t[1]).toFixed(1)).join(" L");
+	let s = [0, puncak / 2, puncak].map(v => `<line x1="${kiri}" x2="${W - kanan}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${kiri - 8}" y="${y(v) + 4}" text-anchor="end">${angka(v)}</text>`).join("");
+	s += [0, 6, 12, 18].map(j => `<text x="${x(awal + j * 3600)}" y="${H - 4}" text-anchor="${j ? "middle" : "start"}">${pukul(awal + j * 3600)}</text>`).join("") + `<text x="${x(data.now)}" y="${H - 4}" text-anchor="middle">kini</text>`;
+	s += potong.map(p => `<path d="${garis(p)} L${x(p.at(-1)[0])},${bawah} L${x(p[0][0])},${bawah}Z" fill="var(--isi)"/><path d="${garis(p)}" fill="none" stroke="var(--hijau)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`).join("");
+	const [t, n] = titik[aktif = aktif === null ? null : Math.min(aktif, titik.length - 1)] ?? titik.at(-1);
+	if (aktif !== null) s += `<line x1="${x(t)}" x2="${x(t)}" y1="${atas}" y2="${bawah}" stroke="var(--dim)"/>`;
+	s += `<circle cx="${x(t)}" cy="${y(n)}" r="5" fill="var(--hijau)" stroke="var(--bg)" stroke-width="2"/><text x="${x(data.now) + 10}" y="${y(data.online) + 4}" style="fill:var(--text);font-weight:600">${angka(data.online)}</text>`;
+	g.innerHTML = `<svg>${s}</svg>`;
+	if (aktif === null) return;
+	const tip = buat("div", undefined, [buat("b", angka(n) + " PC"), t === data.now ? " sekarang" : " pukul " + pukul(t)]);
+	tip.id = "tip";
+	g.append(tip);
+	tip.style.left = Math.max(0, Math.min(W - tip.offsetWidth, x(t) - tip.offsetWidth / 2)) + "px";
+}
+g.onpointermove = e => {
+	if (!data) return;
+	const r = g.getBoundingClientRect(), t = data.now - 86400 + (e.clientX - r.left - 34) / (r.width - 72) * 86400;
+	const semua = [...data.chart.map(c => c[0]), data.now];
+	aktif = semua.reduce((b, c, i) => Math.abs(c - t) < Math.abs(semua[b] - t) ? i : b, 0);
+	grafik();
+};
+g.onpointerleave = g.onblur = () => { aktif = null; grafik(); };
+g.onkeydown = e => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d && data) { e.preventDefault(); aktif = Math.max(0, Math.min(data.chart.length, (aktif ?? data.chart.length) + d)); grafik(); } };
+onresize = grafik;
+
+function sesi() {
+	if (!data) return;
+	const lewat = Math.floor((performance.now() - tiba) / 1000);
+	$("daftar").replaceChildren(...data.sessions.length ? data.sessions.map(s => baris([buat("td", s.id, [buat("small", s.on || "–")]), s.from || "–", s.route, lama(s.secs + lewat)])) : [kosong(4, "Tidak ada yang sedang diremote.")]);
+}
+function tampil() {
+	$("online").textContent = angka(data.online);
+	$("terdaftar").textContent = `dari ${angka(data.known)} yang terdaftar`;
+	$("sesi").textContent = angka(data.sessions.length);
+	$("melapor").textContent = `${angka(jumlah(data.apps.filter(a => a[0]).map(a => a[2])))} PC bisa melapor`;
+	$("coba").textContent = angka(data.tries);
+	const versi = [...new Set(data.apps.map(a => a[0]))].sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+	const n = (v, s) => jumlah(data.apps.filter(a => a[0] === v && (!s || a[1] === s)).map(a => a[2]));
+	$("versi").replaceChildren(...versi.length ? versi.map(v => baris([v || "0.6.0 atau lebih lama", v ? angka(n(v, "Windows")) : "?", v ? angka(n(v, "Mac")) : "?", angka(n(v))])) : [kosong(4, "Belum ada PC yang online.")]);
+	sesi(); grafik();
+}
+async function ambil() {
+	if (document.hidden) return;
+	try {
+		const r = await fetch("/admin/data", { signal: AbortSignal.timeout(8000) });
+		if (!r.ok) throw r.status;
+		data = await r.json(); tiba = performance.now();
+		$("waktu").textContent = "Diperbarui " + new Date().toLocaleTimeString("id-ID"); $("waktu").className = "";
+		tampil();
+	} catch { $("waktu").textContent = "Server tidak menjawab, mencoba lagi"; $("waktu").className = "putus"; }
+}
+async function unduhan() {
+	if (document.hidden) return;
+	try {
+		const r = await fetch("https://api.github.com/repos/falehjamal/faldesk/releases?per_page=100", { signal: AbortSignal.timeout(15000) });
+		if (!r.ok) throw r.status;
+		const semua = (await r.json()).filter(v => /^v\d/.test(v.tag_name)).map(v => [v.tag_name.slice(1), ...[".exe", ".apk", ".dmg"].map(a => jumlah(v.assets.filter(f => f.name.endsWith(a)).map(f => f.download_count)))]);
+		const kolom = b => [1, 2, 3].map(i => jumlah(b.map(v => v[i]))), total = kolom(semua), terbanyak = Math.max(1, ...total);
+		const isi = (nama, k) => baris([nama, ...k.map(angka), angka(jumlah(k))]);
+		const tabel = semua.slice(0, 5).map(v => isi(v[0], v.slice(1)));
+		if (semua.length > 5) tabel.push(isi("Lebih lama", kolom(semua.slice(5))));
+		const akhir = isi("Total", total);
+		akhir.className = "total";
+		$("rilis").replaceChildren(...tabel, akhir);
+		$("unduhan").textContent = angka(jumlah(total));
+		$("batang").replaceChildren(...["Windows", "Android", "Mac"].flatMap((nama, i) => { const b = buat("span"); b.style.width = total[i] / terbanyak * 100 + "%"; return [buat("div", nama), b, buat("b", angka(total[i]))]; }));
+	} catch { if ($("unduhan").textContent === "–") $("rilis").replaceChildren(kosong(5, "GitHub tidak menjawab. Dicoba lagi beberapa menit lagi.")); }
+}
+document.onvisibilitychange = () => { ambil(); };
+setInterval(ambil, 3000); setInterval(sesi, 1000); setInterval(unduhan, 300000);
+ambil(); unduhan();
+</script>
+</body>
+</html>

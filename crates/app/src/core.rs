@@ -401,7 +401,7 @@ async fn serve(i: &Arc<Inner>, source: Source) -> Result<()> {
     let me = host.endpoint.id();
     tokio::select! {
         r = crate::host::serve(&host, source, i.control.clone()) => r,
-        _ = stay_online(&host, &name, &mut file, |r| i.edit(|v| match r {
+        _ = stay_online(&host, &name, &mut file, &i.control, |r| i.edit(|v| match r {
             Ok(id) => (v.id, v.net) = (Some(id), Net::Online),
             Err(_) => v.net = Net::Offline,
         })), if server.is_some() => Ok(()),
@@ -411,11 +411,11 @@ async fn serve(i: &Arc<Inner>, source: Source) -> Result<()> {
 
 /// Menjaga host tetap terdaftar di server. Tidak pernah selesai; tanpa internet
 /// host tetap melayani LAN.
-pub async fn stay_online(node: &Node, name: &str, file: &mut store::IdFile, on: impl Fn(Result<u32, String>)) {
+pub async fn stay_online(node: &Node, name: &str, file: &mut store::IdFile, control: &Control, on: impl Fn(Result<u32, String>)) {
     let mut wait = 1;
     loop {
         let began = std::time::Instant::now();
-        let r = node.register(|new| {
+        let r = node.register(control.live(), |new| {
             if file.id != Some(new) {
                 if let Err(e) = file.save(new).and_then(|_| node.announce(name, Some(new))) { tracing::warn!("menyimpan ID: {e:#}"); }
             }

@@ -2,11 +2,12 @@
 //! semua sistem.
 use crate::trust::{Known, Trust};
 use anyhow::{Result, bail, ensure};
-use rf_net::{Connection, ConnectionError, EndpointId, Route, path};
+use rf_net::{Connection, ConnectionError, EndpointId, Live, Route, path};
+use rf_proto::msg::System;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 /// Kode tutup koneksi: viewer tidak boleh menyambung ulang sendiri.
 pub const CLOSE_REPLACED: u32 = 1;
@@ -25,6 +26,8 @@ pub struct Control {
     /// Ada yang menampilkan permintaan izin ke orang di PC ini.
     askable: AtomicBool,
     guest: Mutex<Option<Guest>>,
+    /// Bagian dari `guest` yang dilaporkan ke server; hanya diubah selagi `guest` dikunci.
+    live: watch::Sender<Option<Live>>,
     request: Mutex<Option<Waiting>>,
     trust: Mutex<Trust>,
     #[cfg(not(target_os = "android"))]
@@ -48,7 +51,7 @@ enum Cover { Own(rf_media::cover::Cover), #[cfg(windows)] Far(crate::agent::FarC
 
 /// Viewer yang sedang terhubung.
 #[derive(Clone)]
-pub struct Guest { pub name: String, pub since: Instant, pub(crate) conn: Connection }
+pub struct Guest { pub name: String, pub since: Instant, pub(crate) from: System, pub(crate) conn: Connection }
 
 impl Guest { pub fn path(&self) -> Option<rf_net::Path> { path(&self.conn) } }
 
@@ -69,7 +72,7 @@ impl Control {
     pub fn new(pin: String, input: bool, trust: Trust, changed: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
             pin: Mutex::new(pin), input: input.into(), open: true.into(), askable: false.into(),
-            guest: Mutex::new(None), request: Mutex::new(None), trust: Mutex::new(trust), #[cfg(not(target_os = "android"))] files: Default::default(), #[cfg(not(target_os = "android"))] dark: Default::default(), changed: Box::new(changed),
+            guest: Mutex::new(None), live: watch::Sender::new(None), request: Mutex::new(None), trust: Mutex::new(trust), #[cfg(not(target_os = "android"))] files: Default::default(), #[cfg(not(target_os = "android"))] dark: Default::default(), changed: Box::new(changed),
         })
     }
 
@@ -86,6 +89,7 @@ impl Control {
     pub fn open(&self) -> bool { self.open.load(Relaxed) }
     pub fn set_askable(&self, on: bool) { self.askable.store(on, Relaxed); }
     pub fn guest(&self) -> Option<Guest> { self.guest.lock().unwrap().clone() }
+    pub fn live(&self) -> watch::Receiver<Option<Live>> { self.live.subscribe() }
     pub fn request(&self) -> Option<Request> { self.request.lock().unwrap().as_ref().map(|w| w.ask.clone()) }
 
     /// Login yang tersimpan di PC ini, yang terbaru dulu.
@@ -155,7 +159,8 @@ impl Control {
 
     pub(crate) fn enter(&self, g: Guest) {
         let key = g.conn.remote_id();
-        let old = self.guest.lock().unwrap().replace(g);
+        let live = Live { since: g.since, from: g.from, route: g.path().map_or(Route::Relay, |p| p.route) };
+        let old = { let mut here = self.guest.lock().unwrap(); self.live.send_replace(Some(live)); here.replace(g) };
         if let Some(old) = old {
             // Viewer yang sama menyambung ulang: izinnya tetap berlaku.
             if old.conn.remote_id() != key { self.trust.lock().unwrap().end_once(old.conn.remote_id()); }
@@ -166,8 +171,16 @@ impl Control {
         (self.changed)();
     }
 
+    /// Jalur yang sekarang dipakai viewer ini.
+    pub(crate) fn moved(&self, conn: &Connection, to: Route) {
+        let here = self.guest.lock().unwrap();
+        if here.as_ref().is_some_and(|g| g.conn.stable_id() == conn.stable_id()) {
+            self.live.send_if_modified(|l| l.as_mut().is_some_and(|l| std::mem::replace(&mut l.route, to) != to));
+        }
+    }
+
     pub(crate) fn leave(&self, conn: &Connection) {
-        self.guest.lock().unwrap().take_if(|g| g.conn.stable_id() == conn.stable_id());
+        { let mut here = self.guest.lock().unwrap(); if here.take_if(|g| g.conn.stable_id() == conn.stable_id()).is_some() { self.live.send_replace(None); } }
         let key = conn.remote_id();
         if !self.is_here(key) {
             let mut t = self.trust.lock().unwrap();

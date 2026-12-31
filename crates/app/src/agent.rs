@@ -281,8 +281,8 @@ async fn host(me: &Agent) -> Result<()> {
         sleep(SETTLE).await;
     });
     let r = tokio::select! {
-        r = host::serve(&node, Source::Screen(0), control) => r,
-        _ = core::stay_online(&node, &prefs.name, &mut file, |_| {}), if server.is_some() => Ok(()),
+        r = host::serve(&node, Source::Screen(0), control.clone()) => r,
+        _ = core::stay_online(&node, &prefs.name, &mut file, &control, |_| {}), if server.is_some() => Ok(()),
         _ = taken.wait_for(|n| *n > 0) => Ok(()),
         _ = settled => Ok(()),
     };

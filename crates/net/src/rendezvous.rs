@@ -4,10 +4,11 @@ use anyhow::{Context, Result, bail};
 use iroh::endpoint::Connection;
 use iroh::{EndpointAddr, EndpointId, Watcher};
 use rf_proto::ID_ALPN;
-use rf_proto::msg::{FromServer, ToServer};
+use rf_proto::msg::{FromServer, Route, Session, System, ToServer};
 use std::net::IpAddr;
-use std::time::Duration;
-use tokio::time::timeout;
+use std::time::{Duration, Instant};
+use tokio::sync::watch;
+use tokio::time::{sleep, timeout};
 
 /// Kenapa sebuah PC tidak ditemukan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +28,10 @@ impl std::fmt::Display for Missing {
 }
 
 impl std::error::Error for Missing {}
+
+/// Sesi yang sedang berjalan di PC ini, untuk dihitung server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Live { pub since: Instant, pub from: System, pub route: Route }
 
 impl Node {
     async fn call_server(&self) -> Result<(Connection, String)> {
@@ -57,18 +62,20 @@ impl Node {
     }
 
     /// Mendaftar ke server dan tetap terhubung supaya terlihat online.
-    /// Baru kembali saat hubungan ke server atau relay-nya terputus.
-    pub async fn register(&self, on_id: impl FnOnce(u32)) -> Result<()> {
+    /// Baru kembali saat hubungan ke server atau relay-nya terputus. `sessions`
+    /// dilaporkan tiap kali berubah.
+    pub async fn register(&self, sessions: watch::Receiver<Option<Live>>, on_id: impl FnOnce(u32)) -> Result<()> {
         // PC lain selalu mulai lewat relay. Tanpa itu PC ini terdaftar tapi tidak
         // bisa dihubungi, jadi lebih baik tidak mengaku online.
         timeout(Duration::from_secs(10), self.endpoint.online()).await.context("relay tidak menjawab").context(Missing::NoNet)?;
         let (conn, token) = self.call_server().await?;
-        match ask(&conn, &ToServer::Register { token }).await? {
-            FromServer::Registered { id } => on_id(id),
+        let reports = match ask(&conn, &ToServer::Register { token, system: System::THIS, version: env!("CARGO_PKG_VERSION").into() }).await? {
+            FromServer::Registered { id, reports } => { on_id(id); reports }
             other => bail!("server menolak pendaftaran: {other:?}"),
-        }
+        };
         tokio::select! {
             e = conn.closed() => Err(e.into()),
+            never = report(&conn, sessions), if reports => match never {},
             _ = self.relay_lost() => { conn.close(0u32.into(), b""); bail!("hubungan ke relay terputus") }
         }
     }
@@ -112,6 +119,20 @@ impl Node {
                 Err(e) => timeout(Duration::from_secs(4), lan).await.map_err(|_| e.context("tidak ada di LAN")),
             },
         }
+    }
+}
+
+/// Laporan yang gagal tidak boleh memutus pendaftaran, jadi hanya diulang.
+async fn report(conn: &Connection, mut sessions: watch::Receiver<Option<Live>>) -> std::convert::Infallible {
+    let mut told = None;
+    loop {
+        let now = *sessions.borrow_and_update();
+        if now != told {
+            let s = now.map(|l| Session { secs: l.since.elapsed().as_secs() as u32, from: l.from, route: l.route });
+            if let Err(e) = ask(conn, &ToServer::Session(s)).await { tracing::debug!("laporan sesi: {e:#}"); sleep(Duration::from_secs(5)).await; continue; }
+            told = now;
+        }
+        if sessions.changed().await.is_err() { std::future::pending::<()>().await; }
     }
 }
 

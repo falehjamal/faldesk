@@ -66,6 +66,15 @@ echo "Berjalan."
 
 step "Mengatur nginx"
 install -d /var/www/faldesk
+# Kata sandi halaman admin dibuat sekali. Yang disimpan hanya sidiknya, dan sandinya
+# acak 24 huruf, jadi berkas ini aman dibaca nginx apa pun nama penggunanya.
+admin=
+if [ ! -s /etc/nginx/faldesk-admin ]; then
+	admin=$(openssl rand -hex 12)
+	printf 'admin:%s\n' "$(printf '%s' "$admin" | openssl passwd -apr1 -stdin)" >/etc/nginx/faldesk-admin
+	chmod 644 /etc/nginx/faldesk-admin
+	echo "Halaman admin: nama pengguna admin, kata sandi $admin"
+fi
 cp -r web/. /var/www/faldesk/
 sed "s/__DOMAIN__/$domain/" nginx.conf >"$site"
 [ "$site" = /etc/nginx/conf.d/faldesk.conf ] || ln -sfn "$site" /etc/nginx/sites-enabled/faldesk
@@ -100,4 +109,13 @@ $(cat /var/lib/faldesk/kode.txt)
 Lihat lagi kapan saja:   sudo cat /var/lib/faldesk/kode.txt
 Cadangkan kunci ini:     /var/lib/faldesk/server.key dan ids.txt
 Bila hilang, semua aplikasi yang sudah dibagikan tidak bisa memakai internet lagi.
+
+Halaman admin:           https://$domain/admin
 END
+if [ -n "$admin" ]; then
+	echo "Nama pengguna:           admin"
+	echo "Kata sandi:              $admin"
+	echo "Simpan sekarang, karena tidak ditampilkan lagi."
+else
+	echo "Kata sandinya tetap yang lama. Untuk menggantinya: sudo rm /etc/nginx/faldesk-admin, lalu jalankan skrip ini lagi."
+fi

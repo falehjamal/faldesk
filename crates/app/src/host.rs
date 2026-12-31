@@ -17,7 +17,7 @@ use rf_media::desktop;
 use rf_media::{RECT, Texture, permit};
 use rf_net::{AbortOnDrop, Budget, Connection, Node, pair, path, read_msg, wake, write_msg};
 use rf_proto::files::hidden;
-use rf_proto::msg::{Input, ToHost, ToViewer};
+use rf_proto::msg::{Input, System, ToHost, ToViewer};
 use rf_proto::pacer::Pacer;
 use rf_proto::rate::{RateController, Sample};
 use rf_proto::video::Packetizer;
@@ -95,8 +95,8 @@ impl Drop for StopOnDrop {
 async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<Control>, guard: &Guards, budget: Arc<Budget>) -> Result<()> {
     let (mut tx, mut rx) = timeout(Duration::from_secs(10), conn.accept_bi()).await.context("viewer diam")??;
     let real = matches!(source, Source::Screen(_));
-    let name = match authenticate(&conn, &mut tx, &mut rx, me, control, guard, real).await {
-        Ok(name) => name,
+    let (name, from) = match authenticate(&conn, &mut tx, &mut rx, me, control, guard, real).await {
+        Ok(who) => who,
         Err(why) => {
             let _ = write_msg(&mut tx, &ToViewer::Rejected { reason: format!("{why:#}") }).await;
             let _ = tx.finish();
@@ -109,7 +109,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
     // Juga layarnya: yang padam tidak bisa ditangkap.
     let _awake = Awake::new(true);
     let saved = control.saved(conn.remote_id());
-    let guest = Guest { name: name.clone(), since: Instant::now(), conn: conn.clone() };
+    let guest = Guest { name: name.clone(), since: Instant::now(), from, conn: conn.clone() };
     control.enter(guest.clone());
 
     let rtt = path(&conn).map_or(Duration::from_millis(50), |p| p.rtt);
@@ -149,7 +149,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
 
     let mut rate = RateController::new(start_bps);
     let (mut last, mut last_sent) = (Instant::now(), 0);
-    let mut on = path(&conn).map(|p| p.remote);
+    let mut on = path(&conn).map(|p| { control.moved(&conn, p.route); p.remote });
     loop {
         let m = read_msg::<ToHost>(&mut rx).await?;
         if live.silent() { live.want_key.store(true, Relaxed); }
@@ -173,6 +173,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
                     tracing::info!("jalur sekarang {}, {:.1} ms", p.route, p.rtt.as_secs_f64() * 1000.0);
                     on = Some(p.remote.clone());
                     rate.path_changed();
+                    control.moved(&conn, p.route);
                 }
                 let (sent, dt) = (live.sent.load(Relaxed), last.elapsed().as_secs_f64().max(0.05));
                 let sample = Sample {
@@ -191,7 +192,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
     }
 }
 
-async fn authenticate(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut rf_net::RecvStream, me: [u8; 32], control: &Control, guard: &Guards, real: bool) -> Result<String> {
+async fn authenticate(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut rf_net::RecvStream, me: [u8; 32], control: &Control, guard: &Guards, real: bool) -> Result<(String, System)> {
     const SLOW: &str = "pairing terlalu lama";
     const PATIENCE: Duration = Duration::from_secs(15);
     let first = timeout(PATIENCE, read_msg(rx)).await.context(SLOW)??;
@@ -204,7 +205,7 @@ async fn authenticate(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut r
     ensure!(!real || permit::screen(), "Mac tujuan belum memberi FalDesk izin Perekaman Layar");
     match first {
         ToHost::PairStart { spake } => timeout(PATIENCE, with_pin(conn, tx, rx, me, control, guard, spake)).await.context(SLOW)?,
-        ToHost::Enter { name, ask } => without_pin(conn, control, guard, tidy(name), ask).await,
+        ToHost::Enter { name, ask, from } => Ok((without_pin(conn, control, guard, tidy(name), ask).await?, from)),
         _ => bail!("urutan pairing salah"),
     }
 }
@@ -221,18 +222,18 @@ async fn without_pin(conn: &Connection, control: &Control, guard: &Guards, name:
     Ok(name)
 }
 
-async fn with_pin(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut rf_net::RecvStream, me: [u8; 32], control: &Control, guard: &Guards, spake: Vec<u8>) -> Result<String> {
+async fn with_pin(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut rf_net::RecvStream, me: [u8; 32], control: &Control, guard: &Guards, spake: Vec<u8>) -> Result<(String, System)> {
     ensure!(!control.login_only(), NOT_IN_YET);
     if let Err(left) = guard.pin.lock().unwrap().begin(Instant::now()) { bail!("terlalu banyak PIN salah, coba lagi dalam {} detik", left.as_secs() + 1); }
     let (s, reply) = pair::start(&control.pin(), *conn.remote_id().as_bytes(), me, true);
     let proof = s.finish(&spake)?;
     write_msg(tx, &ToViewer::PairReply { spake: reply, mac: proof.mac(true) }).await?;
-    let ToHost::PairConfirm { mac, name, save } = read_msg(rx).await? else { bail!("urutan pairing salah") };
+    let ToHost::PairConfirm { mac, name, save, from } = read_msg(rx).await? else { bail!("urutan pairing salah") };
     ensure!(proof.verify(&mac, false), WRONG_PIN);
     guard.pin.lock().unwrap().success();
     let name = tidy(name);
     if save { control.save(&name, conn.remote_id()); }
-    Ok(name)
+    Ok((name, from))
 }
 
 /// Nama datang dari PC lain: batasi panjangnya dan buang karakter kontrol, juga

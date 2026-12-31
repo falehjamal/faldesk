@@ -32,6 +32,10 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   yang dipakai langsung `swarm-discovery`, lewat semua kartu jaringan, dengan format yang sama dengan versi 0.1.0.
 - **PC hanya mengaku online bila relay-nya tersambung.** Sambungan lewat internet selalu dimulai dari relay, jadi
   terdaftar di server saja tidak cukup.
+- **Sesi dilaporkan oleh PC yang diremote** (`report` di `rendezvous.rs`), lewat koneksi pendaftaran yang memang selalu
+  terbuka, dan hanya saat sesinya mulai, berpindah jalur, atau selesai. Server tidak bisa menyimpulkannya sendiri, karena
+  P2P dan LAN tidak melewatinya. Identitas yang mengendalikan sengaja tidak ikut, dan `admin.rs` menyamarkan ID sebelum
+  keluar dari server.
 - **TCP lewat nginx, UDP langsung.** nginx tidak perlu tahu soal UDP, dan jaringan yang hanya mengizinkan HTTPS tetap
   bisa memakai relay.
 - **Isian pesan baru hanya ditambahkan di akhir** (`msg.rs`), jadi versi lama dan baru tetap saling mengerti. Jenis
@@ -216,6 +220,7 @@ Menggulir sambil mengambil file dari host:
   melupakannya tiap FalDesk diperbarui. Layar kunci dan layar login tidak bisa dikendalikan.
 - Dari Mac ke Mac, Control kiri terbaca sebagai Command; yang menjadi Control adalah Command kanan.
 - Baru diuji di satu PC (host, viewer, dan server di mesin yang sama) dengan GPU Intel. NVIDIA, AMD, dan dua PC fisik belum.
+- Halaman admin baru diuji di PC ini, termasuk lewat nginx. Pemasangan kata sandinya oleh `install.sh` belum dicoba di VPS.
 - P2P menembus NAT di internet sungguhan belum diuji.
 - PC di LAN tidak saling terlihat bila WiFi-nya mengisolasi klien, misalnya WiFi tamu. ID tetap bisa dipakai lewat
   internet.
