@@ -162,6 +162,13 @@ impl Encoder {
     }
 }
 
+/// Encoder GPU menahan memorinya sampai dimatikan; melepasnya saja tidak cukup.
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        if let Ok(s) = self.mft.cast::<IMFShutdown>() { unsafe { let _ = s.Shutdown(); } }
+    }
+}
+
 /// Dibaca dari bitstream karena penanda dari driver tidak selalu ada.
 fn has_idr(data: &[u8]) -> bool { data.windows(4).any(|w| w[..3] == [0, 0, 1] && w[3] & 0x1f == 5) }
 

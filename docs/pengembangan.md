@@ -192,6 +192,9 @@ selesai decode.
 Jaringan putus 3 detik: gambar kembali 0,3 detik setelah pulih. Putus 10 detik: 2,3 detik, tanpa memasukkan PIN lagi.
 LAN mati di tengah sesi: gambar berhenti sekitar 2 detik, lalu lanjut lewat relay tanpa menyambung ulang.
 
+RAM host (private): 4 MB saat menunggu, sekitar 150 MB selama sesi, dan kembali ke 13-17 MB sesudahnya. Encoder GPU harus
+dimatikan lewat `IMFShutdown`; bila hanya dilepas, tiap sesi meninggalkan sekitar 94 MB (`media/tests/release.rs`).
+
 Menggulir sambil mengambil file dari host:
 
 | Jaringan | Gulir tanpa file | Gulir sambil transfer | Laju file |
