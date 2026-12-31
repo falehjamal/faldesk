@@ -160,8 +160,8 @@ Menggulir sambil mengambil file dari host:
 
 ## Batasan saat ini
 
-- Versi Mac belum pernah dijalankan di Mac sungguhan. Yang untuk mengendalikan sudah lolos kompilator dan tes logika di
-  GitHub; yang untuk dikendalikan dan transfer filenya baru lolos pemeriksaan tipe dari Windows.
+- Versi Mac belum pernah dipakai orang di Mac sungguhan. Encoder, sesi, transfer file, relay, dan pencarian di jaringan
+  lokal lolos tes di Mac milik GitHub Actions; tangkapan layar asli, mouse, keyboard, dan jendelanya belum.
 - Touchpad dan transfer file Android belum dicoba di HP; gerakannya baru diuji dengan sentuhan tiruan.
 - Android baru diuji di satu HP (vivo V2207, Android 14), dan hanya dibuat untuk arm64. Di Android 10 ke bawah,
   keyboard mengecilkan gambar alih-alih menggesernya.

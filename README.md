@@ -143,7 +143,7 @@ kodenya di Pengaturan.
 
 FalDesk masih prototipe. Yang perlu diketahui:
 
-- Versi Mac belum pernah dijalankan di Mac sungguhan, baik untuk mengendalikan maupun dikendalikan.
+- Versi Mac sudah lolos tes otomatis, tapi belum pernah dicoba orang di Mac sungguhan.
 - Android hanya bisa mengendalikan. Belum ada clipboard dan audio.
 - Layar UAC dan layar login Windows belum bisa dikendalikan.
 
