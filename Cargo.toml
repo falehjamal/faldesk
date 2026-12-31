@@ -35,6 +35,9 @@ getrandom = "0.3"
 # Tanpa "clipboard", salin dan tempel hanya bekerja di dalam aplikasi sendiri.
 # Tanpa "default_fonts": yang dipakai huruf sistem, dan exe berkurang 0,7 MB.
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow"] }
+# Keduanya sudah dibawa `eframe`, dengan fitur yang sama.
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
 # Sudah dibawa `iroh`; di sini untuk mengunduh pembaruan.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }

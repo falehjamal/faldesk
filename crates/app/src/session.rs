@@ -1,4 +1,5 @@
 //! Satu sesi mengendalikan PC lain: jaringan, jendela, dan penampil.
+use crate::clip;
 use crate::files::{self, News};
 use crate::viewer::{self, SHOW_QUEUE, Shared, Show, Status, Target};
 use anyhow::{Result, anyhow};
@@ -59,8 +60,8 @@ type Keys = tokio::sync::mpsc::UnboundedSender<rf_proto::msg::Input>;
 
 type OnClick = Box<dyn Fn(Click) + Send + Sync>;
 
-/// Menjalankan transfer file selama sesi terbuka, dan menghubungkannya dengan bilah.
-fn transfers(shared: &Shared, bar: &Bar, window: &Arc<OnceLock<Window>>) -> Result<(rf_net::AbortOnDrop, OnClick)> {
+/// Menjalankan transfer file dan clipboard selama sesi terbuka, dan menghubungkannya dengan jendelanya.
+fn transfers(shared: &Shared, bar: &Bar, window: &Arc<OnceLock<Window>>) -> Result<([rf_net::AbortOnDrop; 2], OnClick)> {
     let (wish, wishes) = tokio::sync::mpsc::unbounded_channel();
     let (stop, place) = (Arc::new(tokio::sync::Notify::new()), Arc::new(Mutex::new(None)));
     let (b, w, p) = (bar.clone(), window.clone(), place.clone());
@@ -70,13 +71,16 @@ fn transfers(shared: &Shared, bar: &Bar, window: &Arc<OnceLock<Window>>) -> Resu
         if let Some(w) = w.get() { w.refresh(); }
     };
     let task = tokio::spawn(files::run(shared.link.subscribe(), wishes, stop.clone(), crate::store::downloads()?, news));
+    let (front, used) = tokio::sync::watch::channel(false);
+    let copies = tokio::spawn(clip::run(shared.link.subscribe(), used, Arc::new(clip::System)));
     let click = move |c| match c {
+        Click::Front(on) => { front.send_replace(on); }
         Click::Wish(w) => { let _ = wish.send(w); }
         Click::Act(Act::Stop) => stop.notify_waiters(),
         // Yang diambil ada di PC ini; yang dikirim ada di sana.
         Click::Act(Act::Show) => match &*place.lock().unwrap() { Some(p) => files::reveal(p), None => { let _ = wish.send(Wish::Reveal); } },
     };
-    Ok((rf_net::AbortOnDrop(task), Box::new(click)))
+    Ok(([task, copies].map(rf_net::AbortOnDrop), Box::new(click)))
 }
 
 /// Jendela Win32 hidup di thread yang membuatnya, jadi thread ini miliknya.

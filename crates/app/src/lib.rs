@@ -2,6 +2,7 @@
 //! Android hanya mengendalikan, dan punya antarmukanya sendiri.
 #[cfg(windows)]
 pub mod bench;
+pub mod clip;
 pub mod control;
 #[cfg(not(target_os = "android"))]
 pub mod core;

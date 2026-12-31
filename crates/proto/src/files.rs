@@ -1,4 +1,4 @@
-//! Percakapan transfer file. Tiap kiriman memakai satu aliran QUIC sendiri yang
+//! Percakapan transfer file dan clipboard. Tiap kiriman memakai satu aliran QUIC sendiri yang
 //! dibuka viewer, jadi tidak pernah menghalangi video, input, atau pesan sesi.
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,20 @@ pub enum Errand {
     Fetch { id: u64, folder: bool },
     /// Tunjukkan kiriman terakhir di layar host.
     Reveal,
+    /// Viewer menyalin sesuatu. Isinya menyusul, lalu host menjawab `Receipt::Done`
+    /// setelah bisa ditempel di sana. Hanya untuk host yang mengumumkan `clip`.
+    Copied(Clip),
+    /// Host menjawab dengan `Clip` dan isinya begitu ada yang disalin di sana.
+    /// `fresh`: yang sudah disalin sebelum ini tidak ikut.
+    Watch { fresh: bool },
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Kind { /** UTF-8, dengan baris baru `\n`. */ Text, /** PNG. */ Image }
+
+/// Isi clipboard: diikuti `bytes` byte tanpa awalan panjang.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clip { pub kind: Kind, pub bytes: u32 }
 
 /// Dari pihak yang mengirim isi.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

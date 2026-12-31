@@ -6,7 +6,7 @@ import android.os.Looper
 import android.view.Surface
 
 /** Urutannya sama dengan `Event` di `crates/android/src/lib.rs`. */
-enum class Event { Peers, Connecting, Connected, Live, Lost, Ended, Broken, Size, Access, Update, Files }
+enum class Event { Peers, Connecting, Connected, Live, Lost, Ended, Broken, Size, Access, Update, Files, Clip }
 
 /** Cara masuk; urutannya sama dengan di `Core_connect` di `crates/android/src/lib.rs`. */
 enum class Way { Pin, PinAndSave, Ask, Login }
@@ -59,6 +59,12 @@ object Core {
     external fun fetchFiles(folder: Boolean)
     external fun revealFiles()
     external fun stopFiles()
+
+    /** Menaruh teks UTF-8 atau gambar PNG di clipboard PC tujuan, lalu menempelkannya. Yang gagal dikabarkan lewat [Event.Clip]. */
+    external fun paste(image: Boolean, data: ByteArray)
+
+    /** FalDesk sedang di depan. Selagi tidak, yang disalin di PC tidak menimpa clipboard HP ini. */
+    external fun front(on: Boolean)
 
     /** Dipanggil Rust, dari thread mana pun. */
     private fun onEvent(kind: Int, text: String) { main.post { listener?.invoke(Event.entries[kind], text) } }

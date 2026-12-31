@@ -438,6 +438,7 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE => f.layout(hwnd),
             WM_SETFOCUS => { let _ = SetFocus(Some(f.video)); }
+            WM_ACTIVATE => { (f.click)(Click::Front(wp.0 & 0xffff != 0)); return DefWindowProcW(hwnd, msg, wp, lp); }
             REFRESH => {
                 // Kursor "dilarang" muncul sendiri bila PC tujuan tidak menerima file.
                 let (on, busy) = { let i = f.bar.0.lock().unwrap(); (i.files, i.moving.as_ref().is_some_and(|m| m.act == Some(Act::Stop))) };

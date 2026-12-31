@@ -403,7 +403,10 @@ define_class!(
 
     unsafe impl NSWindowDelegate for Delegate {
         #[unsafe(method(windowDidResignKey:))]
-        fn window_did_resign_key(&self, _: &NSNotification) { self.ivars().view.release_all(); }
+        fn window_did_resign_key(&self, _: &NSNotification) { self.ivars().view.release_all(); self.front(false); }
+
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn window_did_become_key(&self, _: &NSNotification) { self.front(true); }
 
         #[unsafe(method(windowShouldClose:))]
         fn window_should_close(&self, _: &NSWindow) -> bool {
@@ -422,6 +425,7 @@ define_class!(
 );
 
 impl Delegate {
+    fn front(&self, on: bool) { (self.ivars().view.ivars().click)(Click::Front(on)); }
     fn act(&self) -> Option<Act> { self.ivars().bar.0.lock().unwrap().moving.as_ref().and_then(|m| m.act) }
 
     fn new(mtm: MainThreadMarker, id: u64, view: Retained<View>, bar: Bar) -> Retained<Self> {

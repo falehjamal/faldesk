@@ -13,8 +13,12 @@ pub mod keys;
 pub mod android;
 
 #[cfg(any(windows, target_os = "macos"))]
+pub mod awake;
+#[cfg(any(windows, target_os = "macos"))]
 #[cfg_attr(target_os = "macos", path = "mac/capture.rs")]
 pub mod capture;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod clip;
 #[cfg(any(windows, target_os = "macos"))]
 #[cfg_attr(target_os = "macos", path = "mac/gpu.rs")]
 pub mod gpu;

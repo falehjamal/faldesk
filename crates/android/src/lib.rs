@@ -7,10 +7,11 @@
 mod log;
 
 use anyhow::{Context, Result, anyhow};
-use jni::objects::{GlobalRef, JIntArray, JObject, JObjectArray, JString, JValue};
+use jni::objects::{GlobalRef, JByteArray, JIntArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jint};
 use jni::{JNIEnv, JavaVM};
 use ndk::native_window::NativeWindow;
+use rf_app::clip::{self, Board, Content};
 use rf_app::files::{self, News};
 use rf_app::store::{self, Prefs, Recent};
 use rf_app::update::{self, Offer};
@@ -20,6 +21,7 @@ use rf_media::android::Player;
 use rf_media::bar::{Act, Wish};
 use rf_media::keys::typed;
 use rf_net::{AbortOnDrop, Missing, Node, Options, Peer, ServerCode};
+use rf_proto::files::Kind;
 use rf_proto::id;
 use rf_proto::msg::{Button, Input};
 use std::fs::File;
@@ -29,12 +31,15 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::AbortHandle;
 
 /// Jenis kabar; angkanya sama dengan di `Core.kt`.
 #[derive(Clone, Copy)]
-enum Event { Peers = 0, Connecting = 1, Connected = 2, Live = 3, Lost = 4, Ended = 5, Broken = 6, Size = 7, Access = 8, Update = 9, Files = 10 }
+enum Event { Peers = 0, Connecting = 1, Connected = 2, Live = 3, Lost = 4, Ended = 5, Broken = 6, Size = 7, Access = 8, Update = 9, Files = 10, Clip = 11 }
+
+/// Gambar yang disalin di PC, di folder data; sama dengan `ApkProvider.PICTURE`.
+const PICTURE: &str = "salinan.png";
 
 struct App {
     rt: tokio::runtime::Runtime,
@@ -49,6 +54,8 @@ struct App {
     player: Player,
     session: Mutex<Option<Session>>,
     offer: Mutex<Option<Offer>>,
+    /// FalDesk sedang di depan.
+    front: watch::Sender<bool>,
     /// Kode server diganti: jaringan dibuka ulang.
     restart: Notify,
 }
@@ -136,7 +143,7 @@ extern "system" fn Java_id_faleh_faldesk_Core_start(mut env: JNIEnv, core: JObje
         unsafe { rf_net::install_android_jni_context(vm.get_java_vm_pointer().cast(), context.as_obj().as_raw().cast()); }
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let core = env.new_global_ref(core)?;
-        let app = App { rt, vm, core, me, node: Mutex::default(), lan: Mutex::default(), prefs: Mutex::new(Prefs::load()), player: Player::default(), session: Mutex::default(), offer: Mutex::default(), restart: Notify::new() };
+        let app = App { rt, vm, core, me, node: Mutex::default(), lan: Mutex::default(), prefs: Mutex::new(Prefs::load()), player: Player::default(), session: Mutex::default(), offer: Mutex::default(), front: watch::Sender::new(true), restart: Notify::new() };
         ensure_first(APP.set(app))?;
         let app = self::app()?;
         app.rt.spawn(network(app));
@@ -147,6 +154,27 @@ extern "system" fn Java_id_faleh_faldesk_Core_start(mut env: JNIEnv, core: JObje
         });
         Ok(())
     });
+}
+
+/// Clipboard HP. Dari sini hanya bisa diisi: Android hanya mengizinkan membacanya
+/// atas permintaan orangnya, lewat `Core_paste`.
+struct Phone(&'static App);
+impl Board for Phone {
+    fn count(&self) -> u64 { 0 }
+    fn read(&self) -> Result<Option<Content>> { Ok(None) }
+    fn put(&self, c: &Content) -> Result<()> {
+        match c.kind {
+            Kind::Text => self.0.tell(Event::Clip, &format!("teks\t{}", std::str::from_utf8(&c.data).context("teks rusak")?)),
+            Kind::Image => {
+                // Diganti sekaligus, supaya yang sedang menempel gambar sebelumnya tidak membaca separuhnya.
+                let (to, part) = (store::data_dir()?.join(PICTURE), store::data_dir()?.join("salinan.tmp"));
+                std::fs::write(&part, &c.data)?;
+                std::fs::rename(part, to)?;
+                self.0.tell(Event::Clip, "gambar\t");
+            }
+        }
+        Ok(())
+    }
 }
 
 fn ensure_first(r: Result<(), App>) -> Result<()> { r.map_err(|_| anyhow!("inti disiapkan dua kali")) }
@@ -170,8 +198,9 @@ extern "system" fn Java_id_faleh_faldesk_Core_connect(mut env: JNIEnv, _: JObjec
             app.tell(Event::Connecting, if matches!(pass, Pass::Ask) { "izin" } else { "" });
             // Kiriman yang belum selesai ikut berhenti bersama sesinya.
             let files = store::downloads().map(|dir| AbortOnDrop(tokio::spawn(files::run(s.link.subscribe(), wishes, st, dir, |n| app.tell_files(n)))));
+            let copies = AbortOnDrop(tokio::spawn(clip::run(s.link.subscribe(), app.front.subscribe(), Arc::new(Phone(app)))));
             let r = session(app, &to, pass, s, l, t, keys).await;
-            drop(files);
+            drop((files, copies));
             app.tell_files(News::Idle);
             tracing::info!("sesi berakhir: {}", r.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default());
             let why = r.err().map(|e| explain(&e)).unwrap_or_default();
@@ -297,6 +326,33 @@ extern "system" fn Java_id_faleh_faldesk_Core_revealFiles(_: JNIEnv, _: JObject)
 #[unsafe(no_mangle)]
 extern "system" fn Java_id_faleh_faldesk_Core_stopFiles(_: JNIEnv, _: JObject) { with_session("membatalkan transfer", |s| s.stop.notify_waiters()); }
 
+/// Menaruh salinan HP di clipboard PC tujuan, lalu menekan Ctrl+V di sana.
+#[unsafe(no_mangle)]
+extern "system" fn Java_id_faleh_faldesk_Core_paste(env: JNIEnv, _: JObject, image: jboolean, data: JByteArray) {
+    guard("menempel", || {
+        let c = Content { kind: if image != 0 { Kind::Image } else { Kind::Text }, data: env.convert_byte_array(&data)? };
+        let app = app()?;
+        with_session("menempel", |s| {
+            // Tidak ikut memegang `input`, supaya sesinya tetap bisa berakhir di tengah kiriman.
+            let (line, input) = (s.shared.link.borrow().clone(), s.input.downgrade());
+            app.rt.spawn(async move {
+                let r = match &line { Some(l) => clip::give(l, &c).await, None => Err(anyhow!("belum tersambung")) };
+                if let Err(e) = r {
+                    tracing::warn!("menempel: {e:#}");
+                    return app.tell(Event::Clip, &format!("gagal\tTidak bisa menempel: {e:#}."));
+                }
+                // Baru sekarang, setelah clipboard di sana benar-benar berisi.
+                let ctrl = |down| Input::Key { scancode: 0x1D, extended: false, down };
+                if let Some(to) = input.upgrade() { for i in [ctrl(true)].into_iter().chain(typed('v', true, true)).chain([ctrl(false)]) { let _ = to.send(i); } }
+            });
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_id_faleh_faldesk_Core_front(_: JNIEnv, _: JObject, on: jboolean) { guard("latar belakang", || { app()?.front.send_replace(on != 0); Ok(()) }); }
+
 /// Posisi 0..=65535 di layar PC tujuan.
 #[unsafe(no_mangle)]
 extern "system" fn Java_id_faleh_faldesk_Core_move(_: JNIEnv, _: JObject, x: jint, y: jint) {
@@ -406,7 +462,11 @@ async fn session(app: &'static App, to: &str, pass: Pass, shared: Shared, live: 
             live.store(true, Relaxed);
             app.tell(Event::Connected, "");
         }
-        Status::Access { input, text, files } => { knows_text.store(text, Relaxed); app.tell(Event::Access, match (input, files) { (true, true) => "kendali dan file", (true, false) => "kendali", _ => "lihat" }); }
+        Status::Access { input, text, files, clip } => {
+            knows_text.store(text, Relaxed);
+            let can: Vec<&str> = [("kendali", true), ("file", files), ("clip", clip)].into_iter().filter(|c| input && c.1).map(|c| c.0).collect();
+            app.tell(Event::Access, &can.join(" "));
+        }
         Status::Live { rtt, route } => app.tell(Event::Live, &format!("{route}  {} ms", rtt.as_millis().max(1))),
         Status::Lost(e) => {
             tracing::warn!("koneksi terputus: {e}");

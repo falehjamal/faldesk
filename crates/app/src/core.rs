@@ -1,5 +1,6 @@
 //! Otak aplikasi jendela: menjalankan host dan mencari PC lain di latar
 //! belakang. Antarmuka hanya membaca [`Core::view`] dan memanggil perintah.
+use crate::clip;
 use crate::control::{Answer, Control, Guest, Request, Source};
 use crate::session;
 use crate::store::{self, Look, Prefs, Recent};
@@ -8,6 +9,7 @@ use crate::viewer::{Pass, Refused, Target};
 use crate::update::{self, Offer};
 use crate::words::{FORGOTTEN, TOO_OLD, explain};
 use anyhow::{Context, Result, bail};
+use rf_media::awake;
 use rf_net::{EndpointId, Missing, Node, Options, Peer, ServerCode, pair};
 use rf_proto::id;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -91,6 +93,9 @@ impl Inner {
         (self.wake)();
         r
     }
+
+    /// PC yang sedang tidak menerima koneksi tidak perlu ditahan bangun.
+    fn stay_ready(&self) { awake::stay_ready(self.view.lock().unwrap().prefs.ready && self.control.open()); }
 }
 
 pub struct Core { rt: tokio::runtime::Runtime, inner: Arc<Inner>, restart: mpsc::UnboundedSender<()> }
@@ -105,6 +110,8 @@ impl Core {
         let control = Control::new(pair::random_pin()?, !prefs.view_only, Trust::open()?, move || w());
         let view = View { prefs, server, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, note: None, broken: None, sessions: 0, update: None };
         let inner = Arc::new(Inner { view: Mutex::new(view), control, wake, viewer: Mutex::new(None), joining: Mutex::new(None), endpoints: Mutex::default(), offer: Mutex::new(None), shows: AtomicBool::new(false), stopping: AtomicBool::new(false) });
+        inner.stay_ready();
+        if !inner.view.lock().unwrap().prefs.clip { clip::set_on(false); }
         let (restart, restarts) = mpsc::unbounded_channel();
         rt.spawn(engine(inner.clone(), source, restarts));
         let i = inner.clone();
@@ -122,7 +129,10 @@ impl Core {
     pub fn pin(&self) -> String { self.inner.control.pin() }
     pub fn new_pin(&self) { if let Ok(p) = pair::random_pin() { self.inner.control.set_pin(p); } }
     pub fn accepting(&self) -> bool { self.inner.control.open() }
-    pub fn set_accepting(&self, on: bool) { self.inner.control.set_open(on); }
+    pub fn set_accepting(&self, on: bool) { self.inner.control.set_open(on); self.inner.stay_ready(); }
+    /// Tidak tidur sendiri selagi tercolok listrik, supaya selalu bisa dihubungi.
+    pub fn set_ready(&self, on: bool) { self.save(|p| p.ready = on); self.inner.stay_ready(); }
+    pub fn set_clip(&self, on: bool) { self.save(|p| p.clip = on); clip::set_on(on); }
     pub fn input_allowed(&self) -> bool { self.inner.control.input() }
     pub fn guest(&self) -> Option<Guest> { self.inner.control.guest() }
     /// File yang sedang atau terakhir dipindahkan tamu; kosong bila belum ada.

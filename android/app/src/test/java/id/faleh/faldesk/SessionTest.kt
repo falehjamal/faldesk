@@ -98,4 +98,8 @@ class SessionTest {
         d.commit("a")
         assertEquals("emoji dihapus sebagai satu huruf", "a😀<", log.all.toString())
     }
+
+    @Test fun onlyPicturesLargerThanAPhotoAreShrunk() {
+        for ((w, h, by) in listOf(Triple(1080, 2400, 1), Triple(4000, 3000, 1), Triple(8000, 6000, 2), Triple(16320, 12240, 4), Triple(1, 50000, 1))) assertEquals("$w x $h", by, Clip.shrink(w, h))
+    }
 }

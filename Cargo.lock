@@ -4660,8 +4660,10 @@ name = "rf-media"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "block2 0.6.2",
  "dispatch2",
+ "image",
  "ndk",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

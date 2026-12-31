@@ -1,3 +1,4 @@
+use crate::clip::{self, Board, Content};
 use crate::control::{Answer, Control, Source};
 use crate::files::{self, News};
 use crate::host;
@@ -7,12 +8,13 @@ use rf_media::bar::Wish;
 use rf_media::input::{Injector, cursor, is_down};
 use rf_net::emulate::{HOST_BIND, VIEWER_BIND, free_port};
 use rf_net::{EndpointAddr, Node, Options, Route, SecretKey, ServerCode, emulate::{Link, Spec}};
+use rf_proto::files::Kind;
 use rf_proto::msg::Input;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, RwLock, watch};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
@@ -184,6 +186,171 @@ async fn a_transfer_continues_after_the_session_reconnects() {
     assert!(std::fs::read(m.here.join("a.bin")).unwrap() == noise(8_000_000), "isi rusak setelah disambung");
     assert_eq!(names(&m.here), ["a.bin"]);
     std::fs::remove_dir_all(src).unwrap();
+}
+
+/// Clipboard tiruan, supaya tes tidak mengganti isi clipboard orang yang menjalankannya.
+#[derive(Default)]
+struct Paper { now: Mutex<(u64, Option<Content>)>, /** Yang datang dari seberang. */ came: Mutex<Vec<Content>> }
+
+impl Paper {
+    fn copy(&self, c: Content) { let mut n = self.now.lock().unwrap(); *n = (n.0 + 1, Some(c)); }
+    fn came(&self) -> Vec<Content> { self.came.lock().unwrap().clone() }
+}
+
+impl Board for Paper {
+    fn count(&self) -> u64 { self.now.lock().unwrap().0 }
+    fn read(&self) -> anyhow::Result<Option<Content>> { Ok(self.now.lock().unwrap().1.clone()) }
+    fn put(&self, c: &Content) -> anyhow::Result<()> { self.copy(c.clone()); self.came.lock().unwrap().push(c.clone()); Ok(()) }
+}
+
+fn text(t: &str) -> Content { Content { kind: Kind::Text, data: t.into() } }
+fn image(len: usize) -> Content { Content { kind: Kind::Image, data: noise(len) } }
+
+/// Mematikan clipboard berlaku untuk seluruh proses, jadi tesnya tidak boleh bersamaan dengan yang lain.
+static SHARING: RwLock<()> = RwLock::const_new(());
+
+/// Dua clipboard di atas `Rig`. `front`: jendela sesinya sedang dipakai.
+struct Desk { rig: Rig, here: Arc<Paper>, there: Arc<Paper>, front: watch::Sender<bool> }
+
+impl Desk {
+    /// Kedua clipboard sudah berisi sesuatu sebelum sesinya dimulai.
+    async fn new(spec: Spec, input: bool, front: bool) -> Self {
+        let (here, there, control) = (Arc::<Paper>::default(), Arc::<Paper>::default(), host_with(input));
+        here.copy(text("lama di sini"));
+        there.copy(text("lama di sana"));
+        let _ = control.files.board.set(there.clone());
+        let rig = rig_on(spec, Source::Synthetic(Duration::ZERO), control, pin("123456"), None).await;
+        let (front, used) = watch::channel(front);
+        tokio::spawn(clip::run(rig.shared.link.subscribe(), used, here.clone()));
+        until("sesi mengenal clipboard", || rig.shared.link.borrow().as_ref().is_some_and(|l| l.clip == input)).await;
+        Self { rig, here, there, front }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_copied_on_one_side_can_be_pasted_on_the_other() {
+    let _shared = SHARING.read().await;
+    let d = Desk::new(Spec::default(), true, true).await;
+    // Yang disalin sebelum tersambung boleh langsung ditempel di sana, tapi tidak sebaliknya.
+    until("salinan lama sampai di host", || d.there.came() == [text("lama di sini")]).await;
+    assert!(d.here.came().is_empty(), "isi clipboard host bocor begitu tersambung");
+    d.here.copy(text("satu\ndua é 你 😀"));
+    until("teks sampai di host", || d.there.came().last() == Some(&text("satu\ndua é 你 😀"))).await;
+    d.there.copy(image(700_000));
+    until("gambar sampai di sini", || d.here.came() == [image(700_000)]).await;
+    d.there.copy(text(&"panjang ".repeat(40_000)));
+    until("teks panjang sampai di sini", || d.here.came().len() == 2).await;
+    assert!(d.here.came()[1] == text(&"panjang ".repeat(40_000)));
+    // Yang kosong dan yang terlalu besar tidak dikirim, dan tidak menghentikan yang berikutnya.
+    d.here.copy(text(""));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    d.here.copy(text(&"x".repeat(5 << 20)));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    d.here.copy(text("akhir"));
+    until("yang terakhir sampai", || d.there.came().last() == Some(&text("akhir"))).await;
+    // Tidak ada yang dikirim balik.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!((d.there.came().len(), d.here.came().len()), (3, 2), "salinan berputar");
+    assert!(d.rig.frames.try_iter().count() > 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_in_the_background_leaves_the_clipboard_alone() {
+    let _shared = SHARING.read().await;
+    let d = Desk::new(Spec::default(), true, false).await;
+    d.here.copy(text("pribadi"));
+    d.there.copy(text("orang di sana"));
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(d.here.came().is_empty() && d.there.came().is_empty());
+    // Jendelanya dipakai: yang terakhir disalin di sini ikut, yang lama di sana tidak menimpanya.
+    d.front.send_replace(true);
+    until("salinan ikut ke host", || d.there.came() == [text("pribadi")]).await;
+    // Pindah jendela tepat setelah menyalin di host.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    d.there.copy(text("untuk dibawa"));
+    d.front.send_replace(false);
+    until("salinan ikut dibawa", || d.here.came() == [text("untuk dibawa")]).await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    d.there.copy(text("sesudah ditinggal"));
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(d.here.came().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_who_may_only_watch_never_sees_the_clipboard() {
+    let _shared = SHARING.read().await;
+    let d = Desk::new(Spec::default(), false, true).await;
+    d.there.copy(text("rahasia"));
+    d.here.copy(text("titipan"));
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    d.rig.control.set_input(true);
+    until("salinan di sini sampai", || d.there.came() == [text("titipan")]).await;
+    assert!(d.here.came().is_empty(), "yang disalin selagi dilarang ikut terkirim");
+    // Izin yang dicabut berlaku seketika, juga untuk yang tidak bertanya dulu.
+    let line = d.rig.shared.link.borrow().clone().unwrap();
+    d.rig.control.set_input(false);
+    assert!(clip::give(&line, &text("memaksa")).await.unwrap_err().to_string().contains("tidak berbagi"));
+    d.there.copy(text("rahasia lagi"));
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(d.here.came().is_empty() && d.there.came().len() == 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sharing_can_be_switched_off_during_a_session() {
+    let _alone = SHARING.write().await;
+    let d = Desk::new(Spec::default(), true, true).await;
+    until("salinan pertama sampai", || d.there.came().len() == 1).await;
+    clip::set_on(false);
+    until("viewer diberi tahu", || d.rig.shared.link.borrow().as_ref().is_some_and(|l| !l.clip)).await;
+    d.here.copy(text("satu"));
+    d.there.copy(text("dua"));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let quiet = d.here.came().is_empty() && d.there.came().len() == 1;
+    clip::set_on(true);
+    assert!(quiet, "clipboard tetap dibagikan setelah dimatikan");
+    until("dibagikan lagi", || d.there.came().last() == Some(&text("satu"))).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_on_its_way_stops_when_control_is_taken_back() {
+    let _shared = SHARING.read().await;
+    let d = Desk::new(Spec { kbps: 8000, ..Default::default() }, true, true).await;
+    until("salinan pertama sampai", || d.there.came().len() == 1).await;
+    let line = d.rig.shared.link.borrow().clone().unwrap();
+    let picture = image(3_000_000);
+    let (r, _) = tokio::join!(clip::give(&line, &picture), async { tokio::time::sleep(Duration::from_millis(800)).await; d.rig.control.set_input(false); });
+    assert!(r.is_err() && d.there.came().len() == 1, "gambar tetap terpasang setelah izinnya dicabut");
+}
+
+/// Gambar besar di jaringan lambat tidak menahan salinan berikutnya, di kedua arah.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_copy_replaces_one_still_on_its_way() {
+    let _shared = SHARING.read().await;
+    let d = Desk::new(Spec { kbps: 4000, ..Default::default() }, true, true).await;
+    until("salinan pertama sampai", || d.there.came().len() == 1).await;
+    for (from, to) in [(&d.here, &d.there), (&d.there, &d.here)] {
+        from.copy(image(8_000_000));
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        from.copy(text("lebih baru"));
+        until("yang lebih baru sampai", || to.came().last() == Some(&text("lebih baru"))).await;
+        assert!(to.came().iter().all(|c| c.kind == Kind::Text), "gambarnya sudah sampai, jadi tidak ada yang diuji");
+        // Isi yang sama tidak dikirim balik, jadi arah berikutnya perlu isi lain.
+        from.copy(text("jeda"));
+        until("jeda sampai", || to.came().last() == Some(&text("jeda"))).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_made_while_disconnected_arrives_after_reconnecting() {
+    let _shared = SHARING.read().await;
+    let d = Desk::new(Spec::default(), true, true).await;
+    until("salinan pertama sampai", || d.there.came().len() == 1).await;
+    d.rig.link.down.store(true, Relaxed);
+    d.here.copy(text("selagi putus"));
+    let t = Instant::now();
+    while d.rig.shared.link.borrow().is_some() { assert!(t.elapsed() < Duration::from_secs(20), "sesi tidak dinyatakan putus"); tokio::time::sleep(Duration::from_millis(50)).await; }
+    d.rig.link.down.store(false, Relaxed);
+    until("sampai setelah tersambung", || d.there.came().last() == Some(&text("selagi putus"))).await;
 }
 
 async fn until(what: &str, ok: impl Fn() -> bool) {

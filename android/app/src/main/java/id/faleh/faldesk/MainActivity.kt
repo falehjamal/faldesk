@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     private var backAt = 0L
     private lateinit var updater: Updater
     private val files = Files(this, { session?.moving(it) }) { if (!started) away() }
+    private lateinit var clip: Clip
     private var started = false
     private val leave = Runnable { Core.disconnect() }
 
@@ -60,17 +61,19 @@ class MainActivity : Activity() {
         multicast = applicationContext.getSystemService(WifiManager::class.java).createMulticastLock("faldesk")
         build()
         updater = Updater(this)
+        clip = Clip(this)
         Core.listener = ::on
         Core.start(applicationContext, filesDir.path, Files.downloads().path, Settings.Global.getString(contentResolver, "device_name") ?: Build.MODEL)
     }
 
-    override fun onStart() { super.onStart(); started = true; files.visible = true; multicast.acquire(); window.decorView.removeCallbacks(leave) }
+    override fun onStart() { super.onStart(); started = true; files.visible = true; Core.front(true); multicast.acquire(); window.decorView.removeCallbacks(leave) }
     override fun onResume() { super.onResume(); updater.resume() }
 
     override fun onStop() {
         multicast.release()
         started = false
         files.visible = false
+        Core.front(false)
         away()
         super.onStop()
     }
@@ -102,8 +105,9 @@ class MainActivity : Activity() {
             Event.Size -> { size = text.split('x').let { (w, h) -> w.toInt() to h.toInt() }; session?.resize(size) }
             Event.Connected -> { busy(false, ""); if (session == null) open(); session?.say("Terhubung") }
             Event.Live -> session?.say(text)
-            Event.Access -> session?.access(text != "lihat", text == "kendali dan file")
+            Event.Access -> text.split(' ').let { session?.access("kendali" in it, "file" in it, "clip" in it) }
             Event.Files -> files.on(text)
+            Event.Clip -> clip.on(text)
             Event.Lost -> session?.say("Terputus, menyambung ulang...")
             Event.Ended -> { close(); busy(false, text) }
             Event.Update -> updater.on(text)
@@ -237,7 +241,7 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- sesi
 
     private fun open() {
-        val view = SessionView(this, size, files::menu)
+        val view = SessionView(this, size, files::menu, clip::paste)
         session = view
         home.visibility = View.GONE
         updater.busy = true

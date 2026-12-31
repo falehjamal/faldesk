@@ -37,6 +37,7 @@ impl Shots {
             let way = if name.starts_with("izin") { Way::Consent } else { Way::Login };
             app.ask = Some(Ask { to: To::Peer(f.view.lan[0].clone()), way, pin: String::new(), save: false, send: false, sent: true, wrong: None, focus: false });
         }
+        f.view.prefs.ready = name.starts_with("pengaturan-gelap");
         // Login yang tersimpan, di daftar PC dan di Pengaturan.
         if name.starts_with("daftar-login") || name.starts_with("pengaturan") {
             f.view.prefs.recent[0].key = Some(f.view.lan[0].addr.id);

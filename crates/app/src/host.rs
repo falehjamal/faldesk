@@ -1,8 +1,10 @@
 //! Sisi yang dikendalikan: menerima viewer, mengirim layar, menjalankan input.
 use crate::control::{Control, Guest, Source, now_us};
+use crate::clip;
 use crate::files::{self, Line};
 use crate::words::{FORGOTTEN, WRONG_PIN};
 use anyhow::{Context, Result, bail, ensure};
+use rf_media::awake::Awake;
 use rf_media::capture::{Capture, Grab};
 use rf_media::gpu::Gpu;
 use rf_media::input::Injector;
@@ -97,6 +99,8 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
         }
     };
     let _timer = rf_media::FineTimer::start();
+    // Juga layarnya: yang padam tidak bisa ditangkap.
+    let _awake = Awake::new(true);
     let saved = control.saved(conn.remote_id());
     control.enter(Guest { name: name.clone(), since: Instant::now(), conn: conn.clone() });
 
@@ -129,7 +133,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
     }));
     let (l, c) = (live.clone(), control.clone());
     let _input = AbortOnDrop(tokio::spawn(async move { let _ = inputs(&l, &c).await; }));
-    let _files = AbortOnDrop(tokio::spawn(files::serve(Line { conn: conn.clone(), budget }, control.clone(), name)));
+    let _files = AbortOnDrop(tokio::spawn(files::serve(Line { conn: conn.clone(), budget, clip: true }, control.clone(), name)));
     let mut told_access = None;
 
     let mut rate = RateController::new(start_bps);
@@ -141,7 +145,8 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
         live.heard_us.store(now_us(), Relaxed);
         // Di Mac, mouse dan keyboard juga perlu izin macOS.
         let input = control.input() && permit::input();
-        if told_access != Some(input) { told_access = Some(input); let _ = live.to_viewer.send(ToViewer::Access { input, text: true, files: true }); }
+        let access = (input, control.input() && clip::on());
+        if told_access != Some(access) { told_access = Some(access); let _ = live.to_viewer.send(ToViewer::Access { input, text: true, files: true, clip: access.1 }); }
         match m {
             ToHost::Nack { frame, missing } => {
                 let mut o = live.out.lock().unwrap();

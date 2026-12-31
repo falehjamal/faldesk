@@ -72,22 +72,24 @@ class Updater(private val activity: Activity) {
     }
 }
 
-/** Meminjamkan APK yang sudah diperiksa ke pemasang Android, dan hanya itu. */
+/** Meminjamkan APK yang sudah diperiksa ke pemasang Android, gambar yang disalin di PC ke aplikasi tempat menempelnya, dan hanya itu. */
 class ApkProvider : ContentProvider() {
-    companion object { const val NAME = "FalDesk.apk" }
+    companion object {
+        const val NAME = "FalDesk.apk"
 
-    private fun apk(uri: Uri): File {
-        if (uri.lastPathSegment != NAME) throw FileNotFoundException()
-        return File(context!!.filesDir, "pembaruan/$NAME")
+        /** Ditulis oleh Rust; sama dengan `PICTURE` di `crates/android/src/lib.rs`. */
+        const val PICTURE = "salinan.png"
     }
 
-    override fun onCreate() = true
-    override fun getType(uri: Uri) = "application/vnd.android.package-archive"
-    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor = ParcelFileDescriptor.open(apk(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+    private fun file(uri: Uri) = File(context!!.filesDir, when (uri.lastPathSegment) { NAME -> "pembaruan/$NAME"; PICTURE -> PICTURE; else -> throw FileNotFoundException() })
 
-    /** Pemasang menanyakan nama dan ukurannya. */
+    override fun onCreate() = true
+    override fun getType(uri: Uri) = if (uri.lastPathSegment == PICTURE) "image/png" else "application/vnd.android.package-archive"
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor = ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+
+    /** Yang membukanya menanyakan nama dan ukurannya. */
     override fun query(uri: Uri, columns: Array<String>?, where: String?, args: Array<String>?, order: String?): Cursor =
-        MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply { addRow(arrayOf(NAME, apk(uri).length())) }
+        MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply { addRow(arrayOf(uri.lastPathSegment, file(uri).length())) }
 
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun update(uri: Uri, values: ContentValues?, where: String?, args: Array<String>?) = 0

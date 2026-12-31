@@ -117,9 +117,9 @@ const RECENT: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Prefs { pub name: String, pub look: Look, pub view_only: bool, /** Dipakai tanpa dipasang. */ pub portable: bool, /** Hanya menerima PIN; orang di PC ini tidak pernah ditanya. */ pub pin_only: bool, /** Sudah diberi tahu bahwa FalDesk tetap berjalan setelah ditutup. */ pub told_tray: bool, pub recent: Vec<Recent> }
+pub struct Prefs { pub name: String, pub look: Look, pub view_only: bool, /** Dipakai tanpa dipasang. */ pub portable: bool, /** Hanya menerima PIN; orang di PC ini tidak pernah ditanya. */ pub pin_only: bool, /** Sudah diberi tahu bahwa FalDesk tetap berjalan setelah ditutup. */ pub told_tray: bool, /** Tidak tidur sendiri selagi tercolok listrik. */ pub ready: bool, /** Berbagi clipboard selama sesi. */ pub clip: bool, pub recent: Vec<Recent> }
 
-impl Default for Prefs { fn default() -> Self { Self { name: pc_name(), look: Look::System, view_only: false, portable: false, pin_only: false, told_tray: false, recent: vec![] } } }
+impl Default for Prefs { fn default() -> Self { Self { name: pc_name(), look: Look::System, view_only: false, portable: false, pin_only: false, told_tray: false, ready: false, clip: true, recent: vec![] } } }
 
 impl Prefs {
     /// Berkas yang hilang atau rusak kembali ke bawaan; isinya hanya selera.

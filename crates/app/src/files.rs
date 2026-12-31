@@ -21,8 +21,8 @@ use tokio::time::{sleep, timeout};
 
 const CHUNK: usize = 64 * 1024;
 /// Penerima melapor sesering ini, atau tiap sekian byte.
-const REPORT: Duration = Duration::from_millis(50);
-const REPORT_BYTES: u64 = 256 * 1024;
+pub(crate) const REPORT: Duration = Duration::from_millis(50);
+pub(crate) const REPORT_BYTES: u64 = 256 * 1024;
 /// Jeda antar kabar ke tampilan.
 const TELL: Duration = Duration::from_millis(250);
 /// Hasil atau galat tetap terlihat selama ini.
@@ -33,19 +33,19 @@ const TRICKLE: Duration = Duration::from_millis(200);
 const CANCELLED: u32 = 1;
 const SUFFIX: &str = ".faldesk";
 
-/// Sambungan yang sedang hidup, dan jatah jaringannya.
+/// Sambungan yang sedang hidup, dan jatah jaringannya. `clip`: host sedang berbagi clipboard.
 #[derive(Clone)]
-pub struct Line { pub conn: Connection, pub budget: Arc<Budget> }
+pub struct Line { pub conn: Connection, pub budget: Arc<Budget>, pub clip: bool }
 
 /// Nama yang sedang berjalan, byte yang sudah tersimpan di penerima, dan jumlah seluruhnya.
-type Tell<'a> = &'a (dyn Fn(&str, u64, u64) + Send + Sync);
+pub(crate) type Tell<'a> = &'a (dyn Fn(&str, u64, u64) + Send + Sync);
 
 /// Aliran yang ditinggalkan di tengah jalan harus terlihat batal, bukan selesai.
-pub(crate) struct Out { tx: SendStream, finished: bool }
+pub(crate) struct Out { pub tx: SendStream, finished: bool }
 
 impl Out {
     pub fn new(tx: SendStream) -> Self { Self { tx, finished: false } }
-    fn finish(&mut self) { self.finished = true; let _ = self.tx.finish(); }
+    pub fn finish(&mut self) { self.finished = true; let _ = self.tx.finish(); }
 }
 
 impl Drop for Out { fn drop(&mut self) { if !self.finished { let _ = self.tx.reset(CANCELLED.into()); } } }
@@ -126,13 +126,28 @@ fn and_more(first: String, more: usize) -> String { if more == 0 { first } else 
 
 /// Yang sudah didengar dari penerima.
 #[derive(Default)]
-struct Heard { from: Option<(u32, u64, u64)>, got: u64, end: Option<Result<(), String>> }
+pub(crate) struct Heard { from: Option<(u32, u64, u64)>, got: u64, pub end: Option<Result<(), String>> }
+
+/// Mendengarkan jawaban penerima selama yang kedua masih dipegang.
+pub(crate) fn hear(mut rx: RecvStream) -> (watch::Receiver<Heard>, AbortOnDrop) {
+    let (hear, heard) = watch::channel(Heard::default());
+    (heard, AbortOnDrop(tokio::spawn(async move {
+        while let Ok(m) = read_msg(&mut rx).await {
+            hear.send_modify(|h| match m {
+                Receipt::From { item, at, bytes } => h.from = Some((item, at, bytes)),
+                Receipt::Got { bytes } => h.got = bytes,
+                Receipt::Done => h.end = Some(Ok(())),
+                Receipt::Failed { reason } => h.end = Some(Err(reason)),
+            });
+        }
+    })))
+}
 
 /// Menahan pengiriman supaya hanya sisa jaringan yang terpakai.
-struct Pace<'a> { line: &'a Line, spare: Spare, at: Option<rf_net::Path>, credit: f64, last: Instant, sent: u64, /** Potongan terakhir dikirim. */ moved: Instant, heard: watch::Receiver<Heard>, measured: (Instant, u64), told: Instant, before: u64, total: u64, tell: Tell<'a> }
+pub(crate) struct Pace<'a> { line: &'a Line, spare: Spare, at: Option<rf_net::Path>, credit: f64, last: Instant, sent: u64, /** Potongan terakhir dikirim. */ moved: Instant, heard: watch::Receiver<Heard>, measured: (Instant, u64), told: Instant, before: u64, total: u64, tell: Tell<'a> }
 
 impl<'a> Pace<'a> {
-    fn new(line: &'a Line, heard: watch::Receiver<Heard>, before: u64, total: u64, tell: Tell<'a>) -> Self {
+    pub fn new(line: &'a Line, heard: watch::Receiver<Heard>, before: u64, total: u64, tell: Tell<'a>) -> Self {
         let (now, at) = (Instant::now(), path(&line.conn));
         Self { line, spare: Spare::new(at.as_ref().map_or(Duration::from_millis(50), |p| p.rtt)), at, credit: 0.0, last: now, sent: 0, moved: now, heard, measured: (now, 0), told: now - TELL, before, total, tell }
     }
@@ -152,8 +167,11 @@ impl<'a> Pace<'a> {
         if now - self.told >= TELL { self.told = now; (self.tell)(name, self.before + self.got(), self.total); }
     }
 
+    /// Potongan kecil di jaringan lambat, supaya tidak menjadi antrean.
+    pub fn portion(&self, left: u64) -> usize { ((self.spare.rate() * 0.01) as usize).clamp(4096, CHUNK).min(left.min(CHUNK as u64) as usize) }
+
     /// Menunggu sampai `n` byte boleh dikirim.
-    async fn wait(&mut self, n: usize, name: &str) -> Result<()> {
+    pub async fn wait(&mut self, n: usize, name: &str) -> Result<()> {
         loop {
             if self.heard.borrow().end.is_some() { bail!("penerima berhenti") }
             let now = Instant::now();
@@ -177,19 +195,9 @@ impl<'a> Pace<'a> {
 impl Drop for Pace<'_> { fn drop(&mut self) { self.line.budget.files.store(0, Relaxed); } }
 
 /// Mengirim seluruh `load`, atau sisanya bila penerima sudah punya sebagian.
-async fn push(line: &Line, out: &mut Out, mut rx: RecvStream, load: &Load, tell: Tell<'_>) -> Result<()> {
+async fn push(line: &Line, out: &mut Out, rx: RecvStream, load: &Load, tell: Tell<'_>) -> Result<()> {
     out.tx.set_priority(-10)?;
-    let (hear, mut heard) = watch::channel(Heard::default());
-    let _reader = AbortOnDrop(tokio::spawn(async move {
-        while let Ok(m) = read_msg(&mut rx).await {
-            hear.send_modify(|h| match m {
-                Receipt::From { item, at, bytes } => h.from = Some((item, at, bytes)),
-                Receipt::Got { bytes } => h.got = bytes,
-                Receipt::Done => h.end = Some(Ok(())),
-                Receipt::Failed { reason } => h.end = Some(Err(reason)),
-            });
-        }
-    }));
+    let (mut heard, _reader) = hear(rx);
     let r = send_all(line, out, load, heard.clone(), tell).await;
     // Penerima yang menyerah menutup alirannya sambil mengirim alasannya.
     let why = timeout(Duration::from_secs(1), heard.wait_for(|h| h.end.is_some())).await;
@@ -220,8 +228,7 @@ async fn send_all(line: &Line, out: &mut Out, load: &Load, mut heard: watch::Rec
         write_msg(&mut out.tx, &Parcel::File { path, size, modified, at }).await?;
         let mut left = size - at;
         while left > 0 {
-            // Potongan kecil di jaringan lambat, supaya tidak menjadi antrean.
-            let want = ((pace.spare.rate() * 0.01) as usize).clamp(4096, CHUNK).min(left.min(CHUNK as u64) as usize);
+            let want = pace.portion(left);
             pace.wait(want, &name).await?;
             let got = block_in_place(|| file.read(&mut buf[..want])).map_err(|e| reason(&e, &i.path))?;
             ensure!(got > 0, "file {name} berubah selagi dikirim, coba lagi");
@@ -549,6 +556,7 @@ pub use host::{Office, serve};
 #[cfg(not(target_os = "android"))]
 mod host {
     use super::*;
+    use crate::clip::{self, Board, Side};
     use crate::control::Control;
     use crate::store;
     use rf_net::EndpointId;
@@ -562,9 +570,10 @@ mod host {
         outbox: Slot<Option<(EndpointId, u64, Arc<Load>)>>,
         /// Milik tamu yang mana, kabarnya, dan kiriman terakhir yang tiba.
         seen: Mutex<Option<(EndpointId, String, Option<PathBuf>)>>,
-        /// Untuk pengujian: folder tujuan, dan pengganti pemilih file.
+        /// Untuk pengujian: folder tujuan, pengganti pemilih file, dan pengganti clipboard.
         pub dir: OnceLock<PathBuf>,
         pub preset: OnceLock<Vec<PathBuf>>,
+        pub board: OnceLock<Arc<dyn Board>>,
     }
 
     impl Office {
@@ -583,17 +592,24 @@ mod host {
     /// Melayani transfer selama sesi berjalan.
     pub async fn serve(line: Line, control: Arc<Control>, who: String) {
         let mut jobs = tokio::task::JoinSet::new();
+        let side = Arc::new(Side::new(control.files.board.get().cloned().unwrap_or_else(|| Arc::new(clip::System))));
         while let Ok((tx, rx)) = line.conn.accept_bi().await {
             while jobs.try_join_next().is_some() {}
-            let (line, control, who) = (line.clone(), control.clone(), who.clone());
-            jobs.spawn(async move { if let Err(e) = job(&line, &control, &who, Out::new(tx), rx).await { tracing::info!("transfer file: {e:#}"); } });
+            let (line, control, who, side) = (line.clone(), control.clone(), who.clone(), side.clone());
+            jobs.spawn(async move { if let Err(e) = job(&line, &control, &who, &side, Out::new(tx), rx).await { tracing::info!("transfer: {e:#}"); } });
         }
     }
 
-    async fn job(line: &Line, control: &Control, who: &str, mut out: Out, mut rx: RecvStream) -> Result<()> {
+    async fn job(line: &Line, control: &Control, who: &str, side: &Side, mut out: Out, mut rx: RecvStream) -> Result<()> {
         const DENIED: &str = "PC tujuan hanya mengizinkan melihat";
         let errand = timeout(Duration::from_secs(10), read_msg(&mut rx)).await.context("viewer diam")??;
         let (office, key) = (&control.files, line.conn.remote_id());
+        let shares = || control.input() && clip::on();
+        match errand {
+            Errand::Copied(c) => return clip::take(&mut out, &mut rx, c, side, shares).await,
+            Errand::Watch { fresh } => return clip::answer(line, &mut out, rx, fresh, side, shares).await,
+            _ => {}
+        }
         if !control.input() {
             match errand { Errand::Fetch { .. } => write_msg(&mut out.tx, &Parcel::Nothing { reason: DENIED.into() }).await?, _ => write_msg(&mut out.tx, &Receipt::Failed { reason: DENIED.into() }).await? }
             out.finish();
@@ -661,6 +677,7 @@ mod host {
                 out.finish();
                 Ok(())
             }
+            Errand::Copied(_) | Errand::Watch { .. } => unreachable!("sudah dijawab di atas"),
         }
     }
 }

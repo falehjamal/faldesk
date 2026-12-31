@@ -293,7 +293,7 @@ impl App {
         ui.add_space(6.0);
         ui.add(egui::Label::new(egui::RichText::new(&g.name).font(semi(24.0)).color(i.text)).truncate());
         ui.add_space(4.0);
-        if f.input { dim(ui, "Bisa memakai mouse dan keyboard, serta mengirim dan mengambil file."); } else { dim(ui, format!("Hanya melihat layar {HERE}.")); }
+        if f.input { dim(ui, format!("Bisa memakai mouse{}, serta mengirim dan mengambil file.", if f.view.prefs.clip { ", keyboard, dan clipboard" } else { " dan keyboard" })); } else { dim(ui, format!("Hanya melihat layar {HERE}.")); }
         ui.add_space(2.0);
         dim(ui, g.detail());
         if g.saved { ui.add_space(2.0); dim(ui, "Bisa masuk lagi tanpa PIN."); }
@@ -432,6 +432,20 @@ impl App {
             say(ui, format!("Nama {HERE}"), semi(13.5), i.text);
             ui.add_space(6.0);
             field(ui, &mut e.name, "Nama yang dilihat PC lain", ui.available_width());
+            ui.add_space(18.0);
+            say(ui, "Tetap siap", semi(13.5), i.text);
+            ui.add_space(4.0);
+            let ready = f.view.prefs.ready;
+            if toggle(ui, &format!("{HERE} tidak tidur selama tercolok listrik"), ready) { self.tell(|c| c.set_ready(!ready)); }
+            ui.add_space(4.0);
+            dim(ui, "Supaya selalu bisa dihubungi. Layarnya tetap boleh mati.");
+            ui.add_space(18.0);
+            say(ui, "Salin-tempel", semi(13.5), i.text);
+            ui.add_space(4.0);
+            let clip = f.view.prefs.clip;
+            if toggle(ui, "Berbagi clipboard selama sesi", clip) { self.tell(|c| c.set_clip(!clip)); }
+            ui.add_space(4.0);
+            dim(ui, "Teks dan gambar, hanya dengan yang boleh mengendalikan.");
             ui.add_space(18.0);
             // Versi yang dibagikan sudah membawa servernya sendiri.
             if store::built_in().is_none() || f.view.server != store::built_in() {

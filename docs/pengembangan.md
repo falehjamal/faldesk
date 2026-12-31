@@ -53,6 +53,14 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   dan hasilnya ditandai sebagai unduhan supaya Windows dan macOS memeriksanya.
 - **File dari HP dikirim sebagai file yang sudah terbuka** (`Wish::Give`), karena Android memberi isi, bukan letaknya. Yang
   hanya bisa dibaca berurutan disalin dulu, supaya kiriman yang terputus bisa dilanjutkan dari tengah.
+- **Clipboard menumpang aliran yang sama dengan file** (`clip.rs`), dan semuanya dibuka viewer. `Errand::Watch` menunggu
+  sampai ada yang disalin di host; `Errand::Copied` membawa salinan viewer dan baru dijawab setelah terpasang, jadi HP
+  bisa langsung menekan Ctrl+V. Yang di atas 16 KB hanya memakai sisa jaringan, dan ditinggalkan bila ada salinan baru.
+- **Clipboard hanya berpindah selama jendela sesinya dipakai.** Sesi di latar belakang tidak menimpa apa pun, dan isi
+  clipboard host dari sebelum sesinya dipakai tidak pernah dikirim. Isi clipboard viewer dikirim begitu jendelanya dibuka,
+  supaya yang sudah disalin sebelumnya bisa langsung ditempel.
+- **Perubahan clipboard dilihat dari hitungannya**, lima kali per detik dan hanya selama sesi. Isi yang terakhir berpindah
+  diingat, supaya tidak dikirim balik tanpa henti, misalnya bila host dan viewer ada di komputer yang sama.
 - **Layar HP adalah touchpad**, bukan layar sentuh. Kursornya digambar di HP (`Viewport.kt`) dan posisinya dikirim sebagai
   titik mutlak, jadi tidak menunggu jaringan dan host lama pun mengenalnya.
 - **Layar Mac dikirim dalam HD** (`picture` di `bar.rs`), tidak pernah lebih kasar dari ukuran tampilannya. macOS yang
@@ -64,6 +72,11 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   dan keyframe diminta.
 - **Huruf memakai milik sistem**, tanpa bawaan `egui`, supaya exe lebih kecil.
 - **CRT ditautkan statis** (`.cargo/config.toml`), supaya exe tidak butuh VCRUNTIME140.dll.
+- **Selama sesi, kedua komputer ditahan supaya tidak tidur** (`awake.rs`). Hanya menonton atau menunggu file tidak dihitung
+  sistem sebagai pemakaian. Di host layarnya ikut ditahan, karena layar yang padam tidak memberi gambar sama sekali; di
+  viewer hanya sistemnya, dan hanya selama tersambung.
+- **"Tetap siap" menunggu kabar listrik dari sistem**, tidak memeriksanya berkala, dan tidak menahan apa pun saat memakai
+  baterai atau saat FalDesk tidak menerima koneksi. Bawaannya mati, karena menambah pemakaian listrik.
 - **PIN tidak pernah dikirim** (SPAKE2). Lima tebakan salah mengunci pairing, makin lama tiap kali.
 - **Login tersimpan bukan kata sandi** (`trust.rs`). Host mencatat kunci publik viewer, yang kepemilikannya sudah
   dibuktikan TLS di setiap sambungan. Viewer mencatat kunci publik host, jadi PC lain dengan nama atau ID yang sama
@@ -136,7 +149,7 @@ Kode Mac bisa diperiksa dari Windows, tanpa hasil yang bisa dijalankan, dengan
 
 ## Hasil ukur
 
-Versi rilis (`FalDesk.exe` 16,8 MB), Intel UHD 620 dengan daya baterai, 1920x1080. Isinya halaman teks yang digulir terus, lalu diam.
+Versi rilis (`FalDesk.exe` 17,0 MB), Intel UHD 620 dengan daya baterai, 1920x1080. Isinya halaman teks yang digulir terus, lalu diam.
 Ketajaman dalam dB terhadap gambar asli; di atas 35 teks sulit dibedakan. Delay dihitung dari capture sampai
 selesai decode.
 
@@ -162,7 +175,7 @@ Menggulir sambil mengambil file dari host:
 
 - Versi Mac belum pernah dipakai orang di Mac sungguhan. Encoder, sesi, transfer file, relay, dan pencarian di jaringan
   lokal lolos tes di Mac milik GitHub Actions; tangkapan layar asli, mouse, keyboard, dan jendelanya belum.
-- Touchpad dan transfer file Android belum dicoba di HP; gerakannya baru diuji dengan sentuhan tiruan.
+- Touchpad, transfer file, dan tombol Tempel di Android belum dicoba di HP; gerakannya baru diuji dengan sentuhan tiruan.
 - Android baru diuji di satu HP (vivo V2207, Android 14), dan hanya dibuat untuk arm64. Di Android 10 ke bawah,
   keyboard mengecilkan gambar alih-alih menggesernya.
 - Mac yang dikendalikan perlu izin Perekaman Layar dan Aksesibilitas. Tanpa tanda tangan Developer ID, macOS bisa
@@ -173,6 +186,8 @@ Menggulir sambil mengambil file dari host:
 - PC di LAN tidak saling terlihat bila WiFi-nya mengisolasi klien, misalnya WiFi tamu. ID tetap bisa dipakai lewat
   internet.
 - Izin mengendalikan atau melihat saja berlaku untuk siapa pun yang tersambung, belum bisa dibedakan per viewer.
+- PC yang sudah tidur belum bisa dibangunkan dari jauh. "Tetap siap" hanya mencegah tidur karena lama tidak dipakai, dan di
+  laptop yang mengunci diri begitu layarnya mati, sesinya tertahan di layar kunci.
 - Belum mulai otomatis bersama sistem; setelah PC dinyalakan, FalDesk harus dibuka sekali.
 - Siapa pun yang tahu PIN bisa menyimpan loginnya sendiri. Itu terlihat di kartu tamu dan di Pengaturan, tapi tidak
   ditanyakan dulu.
@@ -184,7 +199,9 @@ Menggulir sambil mengambil file dari host:
 - Bentuk kursor mengikuti PC pengendali, bukan host. Di Android selalu panah, dan letaknya tidak ikut berubah bila
   mouse digerakkan orang di host.
 - Warna dikirim 4:2:0, jadi teks kecil berwarna bisa sedikit pudar di tepinya.
-- Belum ada clipboard, audio, dan monitor yang diputar.
+- Clipboard hanya membawa teks polos sampai 4 MB dan gambar sampai 8K; huruf tebal, tabel, dan file tidak ikut.
+- macOS versi baru bisa bertanya dulu sebelum FalDesk boleh membaca clipboard. Itu belum pernah dilihat di Mac sungguhan.
+- Belum ada audio dan monitor yang diputar.
 - Tautan simbolik di dalam folder dilewati saat transfer file. Dari HP hanya file yang bisa dikirim, bukan folder.
 - PIN acak tiap kali aplikasi dibuka. Kunci identitas disimpan di `%LOCALAPPDATA%\FalDesk` tanpa enkripsi tambahan, jadi
   siapa pun yang bisa menyalin `viewer.key` dari akun Windows itu bisa memakai login yang tersimpan.

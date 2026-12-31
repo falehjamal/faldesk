@@ -22,7 +22,7 @@ import kotlin.math.roundToInt
 
 /** Layar PC tujuan beserta kursor, touchpad, keyboard, dan baris tombolnya. */
 @SuppressLint("ViewConstructor")
-class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> Unit) : ViewGroup(context), SurfaceHolder.Callback, Typist {
+class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> Unit, pasteHere: () -> Unit) : ViewGroup(context), SurfaceHolder.Callback, Typist {
     private val port = Viewport().apply { video(video.first, video.second) }
     private val gestures = Gestures(this, port, ::place) { typing.restart() }
     private val screen = SurfaceView(context).apply { holder.addCallback(this@SessionView); pivotX = 0f; pivotY = 0f }
@@ -33,6 +33,7 @@ class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> U
     private val status = label()
     private val keyboard = label().apply { text = "⌨"; textSize = 22f; contentDescription = "Keyboard"; visibility = GONE; setOnClickListener { togglePanel() } }
     private val file = label().apply { text = "File"; textSize = 16f; gravity = Gravity.CENTER_VERTICAL; visibility = GONE; setOnClickListener(fileMenu) }
+    private val paste = label().apply { text = "Tempel"; textSize = 16f; gravity = Gravity.CENTER_VERTICAL; visibility = GONE; setOnClickListener { pasteHere() } }
 
     /** Kabar transfer file, di samping tombolnya. */
     private val moving = label().apply { textSize = 13f; gravity = Gravity.CENTER_VERTICAL; maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE; visibility = GONE }
@@ -41,7 +42,7 @@ class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> U
 
     init {
         setBackgroundColor(Color.BLACK)
-        for (v in listOf(screen, typing, status, keyboard, file, moving, cursor, bar)) addView(v)
+        for (v in listOf(screen, typing, status, keyboard, file, paste, moving, cursor, bar)) addView(v)
         if (Build.VERSION.SDK_INT >= 30) setOnApplyWindowInsetsListener { _, insets ->
             val new = insets.getInsets(WindowInsets.Type.ime()).bottom
             if (new != ime) { ime = new; requestLayout() }
@@ -55,9 +56,10 @@ class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> U
     /** Kosong berarti tidak ada yang perlu dikabarkan. */
     fun moving(text: String) { moving.text = text; moving.visibility = if (text.isEmpty()) GONE else VISIBLE }
 
-    /** [files]: PC tujuan mengenal transfer file. */
-    fun access(control: Boolean, files: Boolean) {
+    /** [files]: PC tujuan mengenal transfer file; [clip]: PC tujuan berbagi clipboard. */
+    fun access(control: Boolean, files: Boolean, clip: Boolean) {
         file.visibility = if (files) VISIBLE else GONE
+        paste.visibility = if (clip) VISIBLE else GONE
         gestures.viewOnly = !control
         for (v in listOf(keyboard, cursor)) v.visibility = if (control) VISIBLE else GONE
         if (control) hint() else closePanel()
@@ -105,8 +107,8 @@ class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> U
         val (free, exact) = MeasureSpec.makeMeasureSpec(w, MeasureSpec.AT_MOST) to { n: Int -> MeasureSpec.makeMeasureSpec(n, MeasureSpec.EXACTLY) }
         for (v in listOf(status, keyboard, cursor)) v.measure(free, MeasureSpec.makeMeasureSpec(h, MeasureSpec.AT_MOST))
         // Setinggi tombol keyboard; kabarnya mendapat sisa tempat sampai status di kanan.
-        file.measure(free, exact(keyboard.measuredHeight))
-        moving.measure(MeasureSpec.makeMeasureSpec((w - keyboard.measuredWidth - file.measuredWidth - status.measuredWidth - dp(24)).coerceAtLeast(0), MeasureSpec.AT_MOST), exact(keyboard.measuredHeight))
+        for (v in listOf(file, paste)) v.measure(free, exact(keyboard.measuredHeight))
+        moving.measure(MeasureSpec.makeMeasureSpec((w - keyboard.measuredWidth - file.measuredWidth - width(paste) - status.measuredWidth - dp(24)).coerceAtLeast(0), MeasureSpec.AT_MOST), exact(keyboard.measuredHeight))
         bar.measure(exact(w), exact(dp(44)))
         typing.measure(exact(1), exact(1))
         val under = ime + if (bar.visibility == VISIBLE) bar.measuredHeight else 0
@@ -121,7 +123,7 @@ class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> U
         status.layout(w - status.measuredWidth, 0, w, status.measuredHeight)
         keyboard.layout(0, 0, keyboard.measuredWidth, keyboard.measuredHeight)
         var left = keyboard.measuredWidth
-        for (v in listOf(file, moving)) { v.layout(left, 0, left + v.measuredWidth, v.measuredHeight); left += v.measuredWidth }
+        for (v in listOf(file, paste, moving)) if (v.visibility != GONE) { v.layout(left, 0, left + v.measuredWidth, v.measuredHeight); left += v.measuredWidth }
         cursor.layout(0, 0, cursor.measuredWidth, cursor.measuredHeight)
         bar.layout(0, h - ime - bar.measuredHeight, w, h - ime)
         place()
@@ -180,6 +182,7 @@ class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> U
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
     override fun surfaceDestroyed(holder: SurfaceHolder) = Core.surface(null)
 
+    private fun width(v: View) = if (v.visibility == GONE) 0 else v.measuredWidth
     private fun label() = TextView(context).apply { setTextColor(Color.WHITE); setBackgroundColor(0x99000000.toInt()); setPadding(dp(10), dp(4), dp(10), dp(4)) }
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 }

@@ -1,3 +1,4 @@
+use crate::awake::light_up;
 use crate::gpu::Gpu;
 use anyhow::{Context, Result, bail};
 use std::time::Duration;
@@ -25,6 +26,8 @@ pub struct Capture {
 impl Capture {
     /// Membuka monitor ke-`index`, dengan GPU yang memiliki monitor itu.
     pub fn open(index: usize) -> Result<(Gpu, Self)> {
+        // Selama layarnya padam, Windows tidak memberi gambar apa pun.
+        light_up();
         unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
             let outputs = (0..).map_while(|a| factory.EnumAdapters1(a).ok())

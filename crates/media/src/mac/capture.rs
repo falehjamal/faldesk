@@ -1,5 +1,6 @@
 //! Menangkap layar dengan ScreenCaptureKit. macOS mengecilkan layar Retina dan
 //! mengubah warnanya di GPU, dan hanya mengirim gambar saat isinya berubah.
+use crate::awake::light_up;
 use crate::bar::picture;
 use crate::gpu::{Gpu, RECT, Texture};
 use crate::permit;
@@ -9,11 +10,11 @@ use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
-use objc2_core_foundation::{CFDictionary, CFString};
+use objc2_core_foundation::CFDictionary;
 use objc2_core_graphics::{CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGMainDisplayID, kCGColorSpaceSRGB};
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange};
-use objc2_foundation::{NSActivityOptions, NSArray, NSError, NSNumber, NSObject, NSProcessInfo, NSString};
+use objc2_foundation::{NSArray, NSError, NSNumber, NSObject};
 use objc2_screen_capture_kit::*;
 use std::ptr;
 use std::sync::mpsc::{Sender, channel};
@@ -101,8 +102,6 @@ pub struct Capture {
     looked: Instant,
     last: Option<Texture>,
     size: (u32, u32),
-    /// Selama hidup, layarnya tidak padam sendiri.
-    awake: Retained<ProtocolObject<dyn NSObjectProtocol>>,
 }
 
 fn said(e: *mut NSError) -> Option<String> {
@@ -117,7 +116,8 @@ impl Capture {
     /// Membuka monitor ke-`index`; 0 selalu monitor utama.
     pub fn open(index: usize) -> Result<(Gpu, Self)> {
         ensure!(permit::screen(), "izin Perekaman Layar belum diberikan");
-        wake_display();
+        // Layar yang padam tidak bisa ditangkap.
+        light_up();
         let display = find(index)?;
         // SAFETY: semua objeknya hidup sampai `Capture` dilepas, dan konstantanya
         // ada sejak macOS 12.3, versi terendah yang didukung.
@@ -146,8 +146,7 @@ impl Capture {
             let (tx, rx) = channel();
             stream.startCaptureWithCompletionHandler(Some(&report(tx)));
             if let Some(e) = rx.recv_timeout(PATIENCE).context("macOS tidak memulai tangkapan layar")? { bail!("tangkapan layar: {e}"); }
-            let awake = NSProcessInfo::processInfo().beginActivityWithOptions_reason(NSActivityOptions::UserInitiated | NSActivityOptions::IdleDisplaySleepDisabled, &NSString::from_str("Layar sedang dikendalikan"));
-            Ok((Gpu, Self { stream, _output: output, _queue: queue, mail, display: id, shape, looked: Instant::now(), last: None, size, awake }))
+            Ok((Gpu, Self { stream, _output: output, _queue: queue, mail, display: id, shape, looked: Instant::now(), last: None, size }))
         }
     }
 
@@ -178,8 +177,6 @@ impl Drop for Capture {
         unsafe { self.stream.stopCaptureWithCompletionHandler(Some(&report(tx))); }
         // Ditunggu, supaya tidak ada gambar yang datang setelah kotak suratnya dilepas.
         let _ = rx.recv_timeout(Duration::from_secs(2));
-        // SAFETY: pasangan `beginActivityWithOptions_reason`.
-        unsafe { NSProcessInfo::processInfo().endActivity(&self.awake) };
     }
 }
 
@@ -202,14 +199,4 @@ fn find(index: usize) -> Result<Retained<SCDisplay>> {
     // SAFETY: penutupnya disalin macOS selama masih dibutuhkan.
     unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&done) };
     rx.recv_timeout(PATIENCE).context("macOS tidak menjawab daftar layar")?.map(|m| m.0).map_err(|e| anyhow!("daftar layar: {e}"))
-}
-
-/// Layar yang padam tidak bisa ditangkap, jadi dinyalakan seperti saat mouse digerakkan.
-fn wake_display() {
-    #[link(name = "IOKit", kind = "framework")]
-    unsafe extern "C" { fn IOPMAssertionDeclareUserActivity(name: &CFString, kind: i32, id: *mut u32) -> i32; }
-    let mut id = 0;
-    // SAFETY: `id` ditulis selama pemanggilan; 0 berarti pengguna di komputer ini.
-    let r = unsafe { IOPMAssertionDeclareUserActivity(&CFString::from_static_str("FalDesk"), 0, &mut id) };
-    if r != 0 { tracing::debug!("menyalakan layar: {r}"); }
 }

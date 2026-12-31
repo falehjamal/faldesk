@@ -34,7 +34,7 @@ pub enum Act { Stop, Show }
 
 /// Klik yang bukan input untuk PC tujuan.
 #[derive(Debug, Clone)]
-pub enum Click { Wish(Wish), Act(Act) }
+pub enum Click { Wish(Wish), Act(Act), /** Jendelanya mulai atau berhenti dipakai. */ Front(bool) }
 
 /// Kabar transfer file. `part`: 0 sampai 1 selama berjalan.
 #[derive(Debug, Clone, PartialEq)]

@@ -23,8 +23,10 @@ Kendalikan PC Windows atau Mac dari Windows, Mac, atau HP Android. Ditulis denga
 - **Tanpa server di jaringan lokal.** PC lain di jaringan yang sama ditemukan otomatis.
 - **Lewat internet** dengan P2P, atau relay di [server milik sendiri](docs/server.md) bila P2P tidak bisa.
 - **Transfer file dan folder.** Seret ke jendela sesi untuk mengirim, dan layar tetap lancar selama file berjalan.
+- **Salin-tempel antar komputer.** Teks dan gambar yang disalin di satu komputer bisa langsung ditempel di yang lain.
 - **Teks tetap tajam** di jaringan lambat; yang dikurangi fps, bukan ketajaman.
 - **Tetap siap di latar belakang.** Jendela yang ditutup menyisakan ikon di dekat jam, dan PC tetap bisa dikendalikan.
+- **Tidak tertidur di tengah sesi**, dan bisa disetel supaya selalu siap dihubungi selama tercolok listrik.
 - **PIN, izin, atau login tersimpan.** Orang di PC tujuan bisa mengizinkan dengan satu klik.
 - **Terenkripsi.** Relay tidak bisa melihat layar, dan PIN tidak pernah dikirim.
 
@@ -66,6 +68,11 @@ kirimannya tetap berjalan walau FalDesk ditinggalkan. Semuanya masuk ke folder D
 kiriman yang terputus dilanjutkan sendiri. Kedua sisi perlu FalDesk yang mengenal transfer file (Windows sejak 0.4.0, Mac
 dan Android sejak 0.5.0), dan komputer tujuan harus mengizinkan **Mengendalikan**.
 
+**Salin-tempel.** Salin teks atau gambar di satu komputer, lalu tempel di yang lain seperti biasa. Isinya hanya berpindah
+selama jendela sesinya sedang dipakai, dan hanya bila boleh **Mengendalikan**. Dari HP, pilih **Tempel** untuk menempelkan
+salinan HP di komputer itu; yang disalin di sana masuk sendiri ke clipboard HP. Salinan yang ditandai rahasia oleh
+pengelola password tidak ikut. Bisa dimatikan di Pengaturan, dan kedua sisi perlu FalDesk yang lebih baru dari 0.5.0.
+
 **Mac yang dikendalikan.** macOS meminta dua izin, dan FalDesk mengantar Anda ke halamannya: **Perekaman Layar** supaya
 layarnya terlihat, dan **Aksesibilitas** supaya mouse dan keyboard bisa dipakai. Setelah FalDesk diperbarui, macOS bisa
 menganggapnya aplikasi baru; bila izinnya tampak menyala tapi tidak bekerja, hapus FalDesk dari kedua daftar itu lalu
@@ -73,6 +80,11 @@ izinkan lagi. Menutup jendela hanya menyimpannya ke Dock; untuk berhenti, tekan 
 
 **Masuk tanpa PIN.** Nyalakan **Simpan login** saat mengisi PIN, atau centang **Selalu izinkan PC ini** di kartu izin.
 Berikutnya cukup klik nama PC-nya. Daftar yang boleh masuk ada di Pengaturan PC tujuan, dan bisa dihapus kapan saja.
+
+**Tetap siap.** Selama sesi berjalan, kedua komputer tidak tidur sendiri. Di luar itu, PC yang tertidur tidak bisa dihubungi
+sampai ada yang menyalakannya. Untuk mencegahnya, nyalakan **Tetap siap** di Pengaturan PC tujuan: PC itu tidak tidur
+selama tercolok listrik, dan layarnya tetap boleh mati. Saat memakai baterai tidurnya seperti biasa, dan menutup laptop
+atau memilih Tidur tetap menidurkannya. Bila PC-nya juga terkunci, layar kuncinya belum bisa dikendalikan.
 
 **Di latar belakang (Windows).** Menutup jendela tidak menghentikan FalDesk. Ikonnya ada di dekat jam, di balik panah
 kecil; klik untuk membuka, klik kanan untuk berhenti menerima koneksi atau **Keluar**. Selama ada yang tersambung, tombol
@@ -92,6 +104,7 @@ Layar HP menjadi touchpad: letak jari tidak berpengaruh, semuanya terjadi di tem
 | Geser dua jari | Gulir |
 | Cubit | Perbesar, sampai 6 kali; gambarnya bergeser mengikuti kursor |
 | Tombol keyboard di kiri atas | Mengetik, serta Ctrl, Alt, Shift, Win, Esc, Tab, panah, dan F1 sampai F12 |
+| Tombol Tempel | Menempelkan yang disalin di HP |
 
 Tekan Kembali dua kali untuk mengakhiri sesi.
 
@@ -144,7 +157,7 @@ kodenya di Pengaturan.
 FalDesk masih prototipe. Yang perlu diketahui:
 
 - Versi Mac sudah lolos tes otomatis, tapi belum pernah dicoba orang di Mac sungguhan.
-- Android hanya bisa mengendalikan. Belum ada clipboard dan audio.
+- Android hanya bisa mengendalikan. Belum ada audio.
 - Layar UAC dan layar login Windows belum bisa dikendalikan.
 
 Daftar lengkapnya ada di [batasan saat ini](docs/pengembangan.md#batasan-saat-ini).
