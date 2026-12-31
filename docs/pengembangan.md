@@ -220,8 +220,9 @@ Menggulir sambil mengambil file dari host:
 - PC di LAN tidak saling terlihat bila WiFi-nya mengisolasi klien, misalnya WiFi tamu. ID tetap bisa dipakai lewat
   internet.
 - Izin mengendalikan atau melihat saja berlaku untuk siapa pun yang tersambung, belum bisa dibedakan per viewer.
-- Service sudah dicoba di satu PC (Windows 11): dipasang, dijalankan, dihapus, dan halaman masuk di layar kunci terlihat tanpa
-  sesinya putus. Mengetik di halaman itu, UAC, dan layar login setelah PC dinyalakan ulang baru diuji dengan layar tiruan.
+- Service sudah dicoba di satu PC (Windows 11): dipasang, dijalankan, dihapus, halaman masuk di layar kunci terlihat, dan UAC
+  terlihat serta bisa dijawab dari jauh, semuanya tanpa sesinya putus. Memasukkan PIN sungguhan di halaman masuk belum
+  dicoba, dan layar login setelah PC dinyalakan ulang baru diuji dengan layar tiruan.
 - Membangunkan PC baru diuji sampai paketnya terkirim ke jaringan, belum sampai PC sungguhan terbangun. PC yang dimatikan
   lewat Shut down tidak bisa dibangunkan.
 - Dengan beberapa pengguna yang masuk bergantian (Switch user), yang bisa dihubungi hanya FalDesk pengguna yang layarnya tampil.
