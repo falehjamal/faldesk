@@ -22,43 +22,47 @@ import java.io.File
 import kotlin.concurrent.thread
 
 /** Transfer file dari sisi HP: memilih, membuka, dan mengabarkannya. Pengirimannya di Rust. */
-class Files(private val on: Activity, private val show: (String) -> Unit, private val changed: () -> Unit) {
-    /** `jalan`, `di sini`, `di sana`, `gagal`, atau kosong; sama dengan di `tell_files`. */
-    private var state = ""
+class Files(private val on: Activity, private val show: (String, Int) -> Unit, private val changed: () -> Unit) {
+    /** Jalur kirim dan ambil: `tawaran`, `jalan`, `selesai`, `gagal`, atau kosong; sama dengan di `tell_files`. */
+    private var states = listOf("", "")
 
     /** Pemilih file sedang di depan, jadi FalDesk-nya sendiri tampak ditinggalkan. */
     var picking = false
         private set
-    val moving get() = state == "jalan"
+    val moving get() = "jalan" in states
+
+    /** Boleh mengendalikan, jadi boleh juga mengirim dan mengambil. Tawaran dari sana bisa dijawab tanpa itu. */
+    var canMove = false
 
     /** Aplikasi sedang terlihat; bila tidak, hasilnya dikabarkan lewat notifikasi. */
     var visible = true
-    private var fetchFolder = false
+    /** Dilanjutkan setelah izin penyimpanan diberikan. */
+    private var pending = {}
 
     fun menu(at: View) {
         PopupMenu(on, at).apply {
             fun add(label: String, go: () -> Unit) = menu.add(label).setOnMenuItemClickListener { go(); true }
-            when (state) {
-                "jalan" -> add("Batalkan transfer", Core::stopFiles)
-                "di sini" -> add("Buka folder Download", ::openDownloads)
-                "di sana" -> add("Tunjukkan di PC itu", Core::revealFiles)
-            }
+            val (send, get) = states
+            if (get == "tawaran") { add("Terima file itu") { store(Core::acceptFiles) }; add("Tolak") { Core.stopFiles(false) } }
+            if (send == "jalan") add("Batalkan pengiriman") { Core.stopFiles(true) }
+            if (get == "jalan") add("Batalkan pengambilan") { Core.stopFiles(false) }
+            if (get == "selesai") add("Buka folder Download", ::openDownloads)
+            if (send == "selesai") add("Tunjukkan di PC itu", Core::revealFiles)
+            if (!canMove) return@apply
             add("Kirim file ke PC", ::pick)
-            add("Ambil file dari PC") { fetch(false) }
-            add("Ambil folder dari PC") { fetch(true) }
+            add("Ambil file dari PC") { store { Core.fetchFiles(false) } }
+            add("Ambil folder dari PC") { store { Core.fetchFiles(true) } }
         }.show()
     }
 
     fun on(text: String) {
-        val (kind, line) = text.split('\t', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
-        val before = moving
-        state = kind
-        show(line)
-        if (moving) TransferService.show(on, line) else if (before) {
-            TransferService.stop(on, line.takeUnless { visible })
-            // Android 10 ke bawah tidak mendaftarkan file baru dengan sendirinya.
-            if (kind == "di sini" && Build.VERSION.SDK_INT <= 29) MediaScannerConnection.scanFile(on, arrayOf(downloads().path), null, null)
-        }
+        val (send, get, percent, line) = text.split('\t', limit = 4)
+        val (before, old) = moving to states
+        states = listOf(send, get)
+        show(if (get == "tawaran") "$line. Ketuk untuk menjawab" else line, percent.toInt())
+        if (moving) TransferService.show(on, line, percent.toInt()) else if (before) TransferService.stop(on, line.takeUnless { visible })
+        // Android 10 ke bawah tidak mendaftarkan file baru dengan sendirinya.
+        if (get == "selesai" && old[1] == "jalan" && Build.VERSION.SDK_INT <= 29) MediaScannerConnection.scanFile(on, arrayOf(downloads().path), null, null)
         changed()
     }
 
@@ -102,16 +106,17 @@ class Files(private val on: Activity, private val show: (String) -> Unit, privat
 
     // ---------------------------------------------------------------- mengambil
 
-    private fun fetch(folder: Boolean) {
-        fetchFolder = folder
+    /** Memastikan file bisa disimpan sebelum [go] memulainya. */
+    private fun store(go: () -> Unit) {
+        pending = go
         if (Build.VERSION.SDK_INT <= 29 && on.checkSelfPermission(WRITE_EXTERNAL_STORAGE) != PERMISSION_GRANTED) return on.requestPermissions(arrayOf(WRITE_EXTERNAL_STORAGE), STORE)
         askToNotify()
-        Core.fetchFiles(folder)
+        go()
     }
 
     fun allowed(request: Int, results: IntArray) {
         if (request != STORE) return
-        if (results.firstOrNull() == PERMISSION_GRANTED) fetch(fetchFolder) else say("Tanpa izin penyimpanan, file dari PC tidak bisa disimpan.")
+        if (results.firstOrNull() == PERMISSION_GRANTED) store(pending) else say("Tanpa izin penyimpanan, file dari PC tidak bisa disimpan.")
     }
 
     private fun openDownloads() {

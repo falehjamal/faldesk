@@ -33,7 +33,7 @@ pub struct Ask { pub no: u64, pub name: String, pub what: String, pub left: Dura
 pub struct Guest { pub since: Instant, pub name: String, pub detail: String, pub note: String }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Click { Open, Quit, Accepting(bool), Answer { no: u64, yes: bool, always: bool }, Kick }
+pub enum Click { Open, Quit, /** Berhenti tanpa bertanya, walau ada sesi. */ Leave, Accepting(bool), Answer { no: u64, yes: bool, always: bool }, Kick }
 
 const CLASS: PCWSTR = w!("faldesk-tray");
 const REFRESH: u32 = WM_APP + 1;
@@ -43,6 +43,7 @@ const SAY: u32 = WM_APP + 3;
 /// antar versi.
 pub(crate) const OPEN: u32 = WM_APP + 10;
 pub(crate) const QUIT: u32 = WM_APP + 11;
+pub(crate) const LEAVE: u32 = WM_APP + 12;
 
 /// Enter atau spasi di ikon baki.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
@@ -55,8 +56,10 @@ const GREET: Duration = Duration::from_secs(6);
 
 /// `false` bila tidak ada FalDesk lain yang punya ikon baki.
 pub(crate) fn tell_other(title: &str, what: u32) -> bool {
-    unsafe { FindWindowW(CLASS, &HSTRING::from(title)).is_ok_and(|w| PostMessageW(Some(w), what, WPARAM(0), LPARAM(0)).is_ok()) }
+    other(title).is_ok_and(|w| unsafe { PostMessageW(Some(w), what, WPARAM(0), LPARAM(0)) }.is_ok())
 }
+
+pub(crate) fn other(title: &str) -> windows::core::Result<HWND> { unsafe { FindWindowW(CLASS, &HSTRING::from(title)) } }
 
 /// Pegangan dari thread lain.
 #[derive(Clone)]
@@ -434,6 +437,7 @@ unsafe extern "system" fn owner_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             SAY => s.speak(),
             OPEN => (s.on)(Click::Open),
             QUIT => (s.on)(Click::Quit),
+            LEAVE => (s.on)(Click::Leave),
             TRAY => match (lp.0 & 0xffff) as u32 {
                 NIN_SELECT | NIN_KEYSELECT | NIN_BALLOONUSERCLICK => (s.on)(Click::Open),
                 WM_CONTEXTMENU => s.menu((wp.0 & 0xffff) as i16 as i32, (wp.0 >> 16 & 0xffff) as i16 as i32),

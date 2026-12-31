@@ -49,8 +49,15 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   izinnya. Yang boleh mengendalikan boleh memindahkan file; yang hanya melihat tidak.
 - **Kiriman dilanjutkan dari byte terakhir** setelah sesinya tersambung lagi. Penerima mengingat bagian yang sudah tiba,
   dan nama aslinya baru dipakai setelah filenya lengkap.
-- **File diambil lewat pemilih file di layar host**, bukan daftar folder jarak jauh. Viewer hanya menerima yang ia minta,
-  dan hasilnya ditandai sebagai unduhan supaya Windows dan macOS memeriksanya.
+- **File diambil lewat pemilih file di layar host**, bukan daftar folder jarak jauh. Viewer hanya menerima yang ia minta
+  atau setujui, dan hasilnya ditandai sebagai unduhan supaya Windows dan macOS memeriksanya.
+- **Transfer punya dua jalur, kirim dan ambil**, yang berjalan bersamaan; di dalam satu jalur tetap satu per satu. Tiap
+  arah memakai jatah jaringan di ujung yang berbeda, jadi keduanya tidak saling berebut (`Spare`).
+- **Kiriman dari orang di host ditawarkan dulu.** Viewer membuka `Errand::Wait` dan menunggu; host menjawab dengan nama dan
+  ukurannya, dan isinya baru dikirim setelah diterima. Yang sudah diterima dilanjutkan lewat `Errand::Take` setelah
+  sesinya putus. Ini tidak bergantung pada izin mengendalikan, karena yang memulai orang di host sendiri.
+- **Sisa waktu dihitung dari rata-rata lima detik** dan dibulatkan, supaya angkanya tidak naik turun terus. Baru muncul
+  setelah dua detik.
 - **File dari HP dikirim sebagai file yang sudah terbuka** (`Wish::Give`), karena Android memberi isi, bukan letaknya. Yang
   hanya bisa dibaca berurutan disalin dulu, supaya kiriman yang terputus bisa dilanjutkan dari tengah.
 - **Clipboard menumpang aliran yang sama dengan file** (`clip.rs`), dan semuanya dibuka viewer. `Errand::Watch` menunggu
@@ -91,6 +98,17 @@ Keputusan yang tidak terlihat langsung dari kodenya:
 - **Ikon baki, kartu izin, dan tombol tamu punya thread sendiri** (`desk.rs`), karena jendela utama tidak digambar selagi
   tersembunyi. Keadaannya selalu dibaca ulang dari inti, bukan dikirim. FalDesk kedua dan pemasang menghubungi yang sedang
   berjalan lewat jendela baki itu, bukan lewat jendela utama.
+- **Penghapusan menutup FalDesk tanpa bertanya, pemasangan tidak** (`close_other` dan `end_other` di `window.rs`). Yang
+  menghapus sudah menyetujuinya, sedangkan pembaruan tidak boleh memutus sesi orang. FalDesk baru ditutup setelah izin
+  administrator diberikan, dan yang tidak menjawab dalam 5 detik dihentikan paksa.
+- **Layar hitam adalah jendela penutup** (`cover.rs`) yang dikecualikan dari tangkapan dan ditembus klik. Efek warna
+  Windows (Magnification API) juga menghitamkan menu Start, tapi ikut tertangkap, dan gamma nol bertahan walau FalDesk
+  mogok. Jendela hilang bersama prosesnya. Menu dan tooltip muncul di atasnya, jadi penutup dinaikkan lagi tiap ada yang
+  muncul.
+- **Layar hitam bertahan saat jaringan putus**, dan hilang saat sesinya diakhiri, izinnya dicabut, atau PC-nya dikunci.
+  Mengunci PC sekaligus mengakhiri sesi, supaya pemiliknya selalu punya jalan keluar tanpa membuka isi layarnya.
+- **Monitor yang diputar ditegakkan di host** (`capture.rs`), karena Windows memberi gambarnya sebelum diputar. Penampil
+  tidak perlu tahu, dan monitor biasa tidak melewati langkah ini.
 
 ## Baris perintah
 
@@ -135,7 +153,7 @@ faldesk-cli bench --kbps 8000 --file 5
 ```
 
 `--file` mengambil file dari host selama layar bergulir, dan `--back` mengirimnya ke arah sebaliknya. Folder tujuan bisa
-diganti dengan `FALDESK_DOWNLOADS`.
+diganti dengan `FALDESK_DOWNLOADS`. `--both` menjalankan kedua arah sekaligus.
 
 Potret semua keadaan antarmuka dengan data contoh, hanya di build pengembangan:
 
@@ -149,7 +167,7 @@ Kode Mac bisa diperiksa dari Windows, tanpa hasil yang bisa dijalankan, dengan
 
 ## Hasil ukur
 
-Versi rilis (`FalDesk.exe` 17,0 MB), Intel UHD 620 dengan daya baterai, 1920x1080. Isinya halaman teks yang digulir terus, lalu diam.
+Versi rilis (`FalDesk.exe` 17,1 MB), Intel UHD 620 dengan daya baterai, 1920x1080. Isinya halaman teks yang digulir terus, lalu diam.
 Ketajaman dalam dB terhadap gambar asli; di atas 35 teks sulit dibedakan. Delay dihitung dari capture sampai
 selesai decode.
 
@@ -169,13 +187,14 @@ Menggulir sambil mengambil file dari host:
 |---|---|---|---|
 | Satu PC, tanpa batas | 58 fps | 57 fps | 50 MB per detik |
 | 8 Mbps, 1% paket hilang | 58 fps | 54 fps | 0,5 MB per detik |
+| 8 Mbps, 1% paket hilang, dua arah | 58 fps | 55 fps | ambil 0,4 dan kirim 0,7 MB per detik |
 | 1,5 Mbps, RTT 40 ms | 27 fps | 23 fps | di bawah 0,1 MB per detik |
 
 ## Batasan saat ini
 
 - Versi Mac belum pernah dipakai orang di Mac sungguhan. Encoder, sesi, transfer file, relay, dan pencarian di jaringan
   lokal lolos tes di Mac milik GitHub Actions; tangkapan layar asli, mouse, keyboard, dan jendelanya belum.
-- Touchpad, transfer file, dan tombol Tempel di Android belum dicoba di HP; gerakannya baru diuji dengan sentuhan tiruan.
+- Touchpad, transfer file, tawaran dari PC, tombol Tempel, tombol ↻, dan layar hitam dari Android belum dicoba di HP; gerakannya baru diuji dengan sentuhan tiruan.
 - Android baru diuji di satu HP (vivo V2207, Android 14), dan hanya dibuat untuk arm64. Di Android 10 ke bawah,
   keyboard mengecilkan gambar alih-alih menggesernya.
 - Mac yang dikendalikan perlu izin Perekaman Layar dan Aksesibilitas. Tanpa tanda tangan Developer ID, macOS bisa
@@ -201,7 +220,10 @@ Menggulir sambil mengambil file dari host:
 - Warna dikirim 4:2:0, jadi teks kecil berwarna bisa sedikit pudar di tepinya.
 - Clipboard hanya membawa teks polos sampai 4 MB dan gambar sampai 8K; huruf tebal, tabel, dan file tidak ikut.
 - macOS versi baru bisa bertanya dulu sebelum FalDesk boleh membaca clipboard. Itu belum pernah dilihat di Mac sungguhan.
-- Belum ada audio dan monitor yang diputar.
+- Belum ada audio.
+- Layar hitam tidak menutupi menu Start, Pencarian, dan pemberitahuan, karena Windows menaruhnya di lapisan yang lebih tinggi;
+  itu butuh Windows service. Mouse dan keyboard di host tidak dikunci. Mac belum bisa dihitamkan.
+- Monitor yang diputar baru diuji dengan putaran tiruan di GPU Intel, belum dengan monitor yang sungguh diputar.
 - Tautan simbolik di dalam folder dilewati saat transfer file. Dari HP hanya file yang bisa dikirim, bukan folder.
 - PIN acak tiap kali aplikasi dibuka. Kunci identitas disimpan di `%LOCALAPPDATA%\FalDesk` tanpa enkripsi tambahan, jadi
   siapa pun yang bisa menyalin `viewer.key` dari akun Windows itu bisa memakai login yang tersimpan.

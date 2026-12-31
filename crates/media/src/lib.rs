@@ -52,6 +52,15 @@ pub mod permit {
 #[cfg(windows)]
 pub mod convert;
 #[cfg(windows)]
+pub mod cover;
+/// Di Mac belum ada layar hitam.
+#[cfg(target_os = "macos")]
+pub mod cover {
+    pub struct Cover(());
+    pub fn possible() -> bool { false }
+    impl Cover { pub fn new(_: &str, _: impl Fn() + Send + 'static) -> anyhow::Result<Self> { anyhow::bail!("belum ada di Mac") } }
+}
+#[cfg(windows)]
 pub mod decoder;
 #[cfg(windows)]
 pub mod desk;

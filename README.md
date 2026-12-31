@@ -22,7 +22,8 @@ Kendalikan PC Windows atau Mac dari Windows, Mac, atau HP Android. Ditulis denga
 - **Satu berkas.** Bisa dipasang atau langsung dipakai, tanpa akun.
 - **Tanpa server di jaringan lokal.** PC lain di jaringan yang sama ditemukan otomatis.
 - **Lewat internet** dengan P2P, atau relay di [server milik sendiri](docs/server.md) bila P2P tidak bisa.
-- **Transfer file dan folder.** Seret ke jendela sesi untuk mengirim, dan layar tetap lancar selama file berjalan.
+- **Transfer file dan folder** dari kedua sisi, dua arah sekaligus, lengkap dengan sisa waktunya. Layar tetap lancar selama
+  file berjalan.
 - **Salin-tempel antar komputer.** Teks dan gambar yang disalin di satu komputer bisa langsung ditempel di yang lain.
 - **Teks tetap tajam** di jaringan lambat; yang dikurangi fps, bukan ketajaman.
 - **Tetap siap di latar belakang.** Jendela yang ditutup menyisakan ikon di dekat jam, dan PC tetap bisa dikendalikan.
@@ -47,7 +48,11 @@ Aplikasinya belum ditandatangani, jadi sistem akan memberi peringatan saat perta
 - **Android:** FalDesk belum ada di Play Store. Di Android terbaru, aplikasi dari pengembang yang belum terdaftar di
   Google mungkin perlu diizinkan dulu lewat Opsi pengembang.
 
-FalDesk menawarkan versi baru sendiri saat dibuka (mulai versi 0.2.0). Untuk menghapus di Windows, lewat Setelan Windows, Aplikasi.
+FalDesk menawarkan versi baru sendiri saat dibuka (mulai versi 0.2.0).
+
+Untuk menghapus di Windows, buka Setelan Windows, **Aplikasi**, cari FalDesk, lalu pilih **Hapus instalan**. FalDesk yang masih
+terbuka ditutup sendiri. Bila dulu memilih **Pakai tanpa memasang**, FalDesk tidak ada di daftar itu; pilih **Keluar** dari
+ikonnya di dekat jam, lalu hapus `FalDesk.exe`.
 
 ## Memakai
 
@@ -65,8 +70,13 @@ Bila Windows Firewall bertanya, izinkan. Di layar penuh, bilah kontrol muncul sa
 **Transfer file.** Seret file atau folder ke jendela sesi untuk mengirimnya, atau pilih **File**. Untuk mengambil, pilih
 **File**, lalu **Ambil file**, dan pilih filenya di layar komputer tujuan. Dari HP keduanya lewat tombol **File**, dan
 kirimannya tetap berjalan walau FalDesk ditinggalkan. Semuanya masuk ke folder Downloads, tidak ada yang ditimpa, dan
-kiriman yang terputus dilanjutkan sendiri. Kedua sisi perlu FalDesk yang mengenal transfer file (Windows sejak 0.4.0, Mac
+kiriman yang terputus dilanjutkan sendiri. Mengirim dan mengambil bisa berjalan bersamaan, dan masing-masing bisa
+dibatalkan sendiri. Kedua sisi perlu FalDesk yang mengenal transfer file (Windows sejak 0.4.0, Mac
 dan Android sejak 0.5.0), dan komputer tujuan harus mengizinkan **Mengendalikan**.
+
+Orang di komputer yang dikendalikan juga bisa mengirim: pilih **Kirim file** di jendela utama FalDesk, atau seret file atau
+folder ke sana. Yang mengendalikan melihat nama dan ukurannya dulu, lalu memilih **Terima** atau menolaknya; di Mac lewat
+tombol **File**, dan di HP dengan mengetuk kabarnya. Ini perlu FalDesk yang lebih baru dari 0.5.0 di kedua sisi.
 
 **Salin-tempel.** Salin teks atau gambar di satu komputer, lalu tempel di yang lain seperti biasa. Isinya hanya berpindah
 selama jendela sesinya sedang dipakai, dan hanya bila boleh **Mengendalikan**. Dari HP, pilih **Tempel** untuk menempelkan
@@ -85,6 +95,13 @@ Berikutnya cukup klik nama PC-nya. Daftar yang boleh masuk ada di Pengaturan PC 
 sampai ada yang menyalakannya. Untuk mencegahnya, nyalakan **Tetap siap** di Pengaturan PC tujuan: PC itu tidak tidur
 selama tercolok listrik, dan layarnya tetap boleh mati. Saat memakai baterai tidurnya seperti biasa, dan menutup laptop
 atau memilih Tidur tetap menidurkannya. Bila PC-nya juga terkunci, layar kuncinya belum bisa dikendalikan.
+
+**Layar hitam (Windows 10 versi 2004 ke atas).** Supaya orang di dekat PC tujuan tidak melihat yang Anda kerjakan. Nyalakan
+dulu izinnya di Pengaturan PC itu, lalu pilih **Layar hitam** di jendela sesi; di Mac lewat tombol **File**, dan di HP lewat
+tombol ↻. Monitornya hitam sampai Anda memilihnya lagi atau mengakhiri sesi, dan tetap hitam bila jaringannya putus. Di
+sana tertulis siapa yang memakainya. Orang di PC itu bisa mengambil alih dengan **Windows+L**: sesinya berakhir dan PC-nya
+terkunci. Menu Start, Pencarian, dan pemberitahuan Windows masih bisa terlihat, dan mouse serta keyboard di sana tetap
+berfungsi. Kedua sisi perlu FalDesk yang lebih baru dari 0.5.0.
 
 **Di latar belakang (Windows).** Menutup jendela tidak menghentikan FalDesk. Ikonnya ada di dekat jam, di balik panah
 kecil; klik untuk membuka, klik kanan untuk berhenti menerima koneksi atau **Keluar**. Selama ada yang tersambung, tombol
@@ -105,6 +122,7 @@ Layar HP menjadi touchpad: letak jari tidak berpengaruh, semuanya terjadi di tem
 | Cubit | Perbesar, sampai 6 kali; gambarnya bergeser mengikuti kursor |
 | Tombol keyboard di kiri atas | Mengetik, serta Ctrl, Alt, Shift, Win, Esc, Tab, panah, dan F1 sampai F12 |
 | Tombol Tempel | Menempelkan yang disalin di HP |
+| Tombol ↻ | Memilih landscape, portrait, atau membalik gambarnya 180°, dan menghitamkan layar PC itu |
 
 Tekan Kembali dua kali untuk mengakhiri sesi.
 

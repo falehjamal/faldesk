@@ -2,6 +2,7 @@
 //! belakang. Antarmuka hanya membaca [`Core::view`] dan memanggil perintah.
 use crate::clip;
 use crate::control::{Answer, Control, Guest, Request, Source};
+use crate::files::Move;
 use crate::session;
 use crate::store::{self, Look, Prefs, Recent};
 use crate::trust::{Known, Trust};
@@ -12,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use rf_media::awake;
 use rf_net::{EndpointId, Missing, Node, Options, Peer, ServerCode, pair};
 use rf_proto::id;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -83,6 +85,8 @@ struct Inner {
     endpoints: Mutex<Vec<rf_net::Endpoint>>,
     offer: Mutex<Option<Offer>>,
     shows: AtomicBool,
+    /// Pemilih file untuk tamu sedang terbuka.
+    picking: AtomicBool,
     /// Aplikasi sedang ditutup: jangan menyalakan host lagi.
     stopping: AtomicBool,
 }
@@ -109,9 +113,11 @@ impl Core {
         let w = wake.clone();
         let control = Control::new(pair::random_pin()?, !prefs.view_only, Trust::open()?, move || w());
         let view = View { prefs, server, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, note: None, broken: None, sessions: 0, update: None };
-        let inner = Arc::new(Inner { view: Mutex::new(view), control, wake, viewer: Mutex::new(None), joining: Mutex::new(None), endpoints: Mutex::default(), offer: Mutex::new(None), shows: AtomicBool::new(false), stopping: AtomicBool::new(false) });
+        let inner = Arc::new(Inner { view: Mutex::new(view), control, wake, viewer: Mutex::new(None), joining: Mutex::new(None), endpoints: Mutex::default(), offer: Mutex::new(None), shows: AtomicBool::new(false), picking: AtomicBool::new(false), stopping: AtomicBool::new(false) });
         inner.stay_ready();
         if !inner.view.lock().unwrap().prefs.clip { clip::set_on(false); }
+        let dark = inner.view.lock().unwrap().prefs.dark;
+        inner.control.set_dark_allowed(dark);
         let (restart, restarts) = mpsc::unbounded_channel();
         rt.spawn(engine(inner.clone(), source, restarts));
         let i = inner.clone();
@@ -133,10 +139,34 @@ impl Core {
     /// Tidak tidur sendiri selagi tercolok listrik, supaya selalu bisa dihubungi.
     pub fn set_ready(&self, on: bool) { self.save(|p| p.ready = on); self.inner.stay_ready(); }
     pub fn set_clip(&self, on: bool) { self.save(|p| p.clip = on); clip::set_on(on); }
+    pub fn set_dark_allowed(&self, on: bool) { self.save(|p| p.dark = on); self.inner.control.set_dark_allowed(on); }
     pub fn input_allowed(&self) -> bool { self.inner.control.input() }
     pub fn guest(&self) -> Option<Guest> { self.inner.control.guest() }
-    /// File yang sedang atau terakhir dipindahkan tamu; kosong bila belum ada.
-    pub fn files(&self, g: &Guest) -> String { self.inner.control.files.line(g.conn.remote_id()) }
+    /// File yang sedang atau terakhir berpindah ke dan dari tamu; kosong bila belum ada.
+    pub fn moves(&self, g: &Guest) -> Vec<Move> { self.inner.control.files.moves(g.conn.remote_id()) }
+    /// Tamu ini bisa ditawari file; versi lama tidak bisa.
+    pub fn can_give(&self, g: &Guest) -> bool { self.inner.control.files.can_give(g.conn.remote_id()) }
+
+    /// Menawarkan file atau folder ke tamu yang sedang tersambung.
+    pub fn give(&self, chosen: Vec<PathBuf>) {
+        let (Some(g), i) = (self.guest().filter(|g| self.can_give(g)), self.inner.clone()) else { return };
+        self.rt.spawn_blocking(move || { i.control.files.give(g.conn.remote_id(), &chosen); (i.wake)(); });
+    }
+
+    /// Seperti `give`, dengan pemilih file.
+    pub fn pick_to_give(&self) {
+        let (Some(g), i) = (self.guest(), self.inner.clone()) else { return };
+        if i.picking.swap(true, Relaxed) { return; }
+        self.rt.spawn(async move {
+            let chosen = rf_media::pick::choose(false, &format!("Kirim ke {}", g.name)).await;
+            i.picking.store(false, Relaxed);
+            if chosen.is_empty() { return; }
+            let _ = tokio::task::spawn_blocking(move || { i.control.files.give(g.conn.remote_id(), &chosen); (i.wake)(); }).await;
+        });
+    }
+
+    /// Membatalkan yang sedang ditawarkan atau dikirim dari sini.
+    pub fn withdraw(&self) { if let Some(g) = self.guest() { self.inner.control.files.withdraw(g.conn.remote_id()); } }
     pub fn kick(&self) { self.inner.control.kick(); }
     pub fn request(&self) -> Option<Request> { self.inner.control.request() }
     pub fn answer(&self, no: u64, a: Answer) { self.inner.control.answer(no, a); }

@@ -4,7 +4,7 @@
 //! Prosedur jendela bisa dipanggil ulang di tengah panggilannya sendiri
 //! (misalnya `SetWindowPos` memicu `WM_SIZE`), jadi semua status memakai `Cell`.
 use crate::bar::to_host;
-pub use crate::bar::{Act, Bar, Click, Moving, Tone, VideoSize, Wish};
+pub use crate::bar::{Act, Bar, Click, LANES, Lane, Moving, Tone, VideoSize, Wish, offers};
 use anyhow::Result;
 use rf_proto::msg::{Button, Input};
 use std::cell::Cell;
@@ -15,7 +15,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, OpenProcess, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE, TerminateProcess};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
@@ -65,7 +65,7 @@ pub fn create(title: &str, size: (u32, u32), bar: Bar, video: VideoSize, send: i
         let dpi = GetDpiForWindow(frame);
         let f = Frame {
             bar, video: child, full, saved: Cell::new(None), shown: Cell::new(true), hover: Cell::new(None), pressed: Cell::new(None),
-            hits: Cell::new([RECT::default(); 4]), click: Arc::new(click), busy: Cell::new(false), dpi: Cell::new(dpi), fonts: Cell::new(Fonts::new(dpi)),
+            hits: Cell::new(NONE), click: Arc::new(click), busy: Cell::new(false), asked: Cell::new(false), dpi: Cell::new(dpi), fonts: Cell::new(Fonts::new(dpi)),
         };
         SetWindowLongPtrW(frame, GWLP_USERDATA, Box::into_raw(Box::new(f)) as isize);
         let (dark, color) = (1i32, BACK.0);
@@ -111,14 +111,37 @@ fn find(title: &str) -> windows::core::Result<HWND> { unsafe { FindWindowW(w!("W
 
 /// Meminta FalDesk lain dengan judul itu berhenti. `false` bila ia tetap terbuka,
 /// misalnya karena pengguna memilih mempertahankan sesinya.
-pub fn close_other(title: &str) -> bool {
+pub fn close_other(title: &str) -> bool { stop_other(title, crate::desk::QUIT) }
+
+/// Menghentikan FalDesk lain dengan judul itu tanpa bertanya, walau ada sesi atau
+/// sedang macet. `false` bila ia tetap terbuka.
+pub fn end_other(title: &str) -> bool {
+    // Dicari dulu, selagi jendelanya masih ada.
+    let mut id = 0;
+    unsafe { if let Ok(w) = crate::desk::other(title).or_else(|_| find(title)) { GetWindowThreadProcessId(w, Some(&mut id)); } }
+    if stop_other(title, crate::desk::LEAVE) { return true; }
+    if id == 0 { return false; }
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_TERMINATE, false, id) else { return false };
+        let _ = TerminateProcess(p, 1);
+        let _ = CloseHandle(p);
+    }
+    gone(title)
+}
+
+fn stop_other(title: &str, how: u32) -> bool {
     unsafe {
         // Versi sebelum ada ikon baki berhenti saat jendelanya ditutup.
-        if !crate::desk::tell_other(title, crate::desk::QUIT) && let Ok(w) = find(title) { let _ = PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0)); }
-        for _ in 0..50 {
-            match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &only(title)) { Ok(m) => { let _ = CloseHandle(m); } Err(_) => return true }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+        if !crate::desk::tell_other(title, how) && let Ok(w) = find(title) { let _ = PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+    }
+    gone(title)
+}
+
+/// Menunggu sampai FalDesk dengan judul itu berhenti, paling lama lima detik.
+fn gone(title: &str) -> bool {
+    for _ in 0..50 {
+        match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &only(title)) } { Ok(m) => { let _ = unsafe { CloseHandle(m) }; } Err(_) => return true }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     false
 }
@@ -141,8 +164,10 @@ pub fn first_instance(title: &str) -> bool {
 
 pub fn alert(title: &str, text: &str) { unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_OK | MB_ICONERROR); } }
 
-/// `true` bila dijawab OK.
-pub fn confirm(title: &str, text: &str) -> bool { unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_OKCANCEL | MB_ICONQUESTION) == IDOK } }
+/// `true` bila dijawab OK. Dibuka dari Setelan Windows, jadi harus tampil di atasnya.
+pub fn confirm(title: &str, text: &str) -> bool { above(title, text, MB_OKCANCEL | MB_ICONQUESTION) == IDOK }
+pub fn inform(title: &str, text: &str) { above(title, text, MB_OK | MB_ICONINFORMATION); }
+fn above(title: &str, text: &str, kind: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT { unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), kind | MB_SETFOREGROUND | MB_TOPMOST) } }
 
 // ---------------------------------------------------------------- bingkai
 
@@ -161,8 +186,11 @@ pub(crate) const END: COLORREF = rgb(196, 49, 46);
 pub(crate) fn px(v: i32, dpi: u32) -> i32 { v * dpi as i32 / 96 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Hit { Full, End, File, Act }
-const HITS: [Hit; 4] = [Hit::Full, Hit::End, Hit::File, Hit::Act];
+enum Hit { Full, End, File, Dark, Act(Lane, Act) }
+
+/// Tombol yang terlihat dan letaknya; sisanya kosong. Paling banyak empat di kanan, dan dua untuk tiap jalur transfer.
+type Hits = [(Hit, RECT); 8];
+const NONE: Hits = [(Hit::Full, RECT { left: 0, top: 0, right: 0, bottom: 0 }); 8];
 
 #[derive(Clone, Copy)]
 pub(crate) struct Fonts { pub text: HFONT, pub bold: HFONT, pub big: HFONT, pub icon: HFONT }
@@ -189,10 +217,12 @@ struct Frame {
     shown: Cell<bool>,
     hover: Cell<Option<Hit>>,
     pressed: Cell<Option<Hit>>,
-    hits: Cell<[RECT; 4]>,
+    hits: Cell<Hits>,
     click: Arc<dyn Fn(Click) + Send + Sync>,
     /// Transfer file sedang berjalan.
     busy: Cell<bool>,
+    /// PC tujuan menawarkan file, dan belum dijawab.
+    asked: Cell<bool>,
     dpi: Cell<u32>,
     fonts: Cell<Fonts>,
 }
@@ -221,8 +251,7 @@ impl Frame {
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<Hit> {
-        let at = self.hits.get();
-        HITS.into_iter().find(|h| { let r = at[*h as usize]; (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y) })
+        self.hits.get().into_iter().find(|(_, r)| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)).map(|(h, _)| h)
     }
 
     /// Bilah yang tersembunyi di layar penuh dimunculkan sebentar, supaya kabarnya terlihat.
@@ -235,7 +264,7 @@ impl Frame {
     }
 
     unsafe fn file_menu(&self, hwnd: HWND) {
-        let r = self.hits.get()[Hit::File as usize];
+        let r = self.hits.get().into_iter().find(|(h, _)| *h == Hit::File).unwrap_or(NONE[0]).1;
         unsafe {
             let Ok(m) = CreatePopupMenu() else { return };
             let add = |id, s: PCWSTR| { let _ = AppendMenuW(m, MF_STRING, id, s); };
@@ -290,7 +319,8 @@ impl Frame {
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
             let _ = ScreenToClient(hwnd, &mut p);
-            if (0..=self.height()).contains(&p.y) { SetTimer(Some(hwnd), HIDE_TIMER, 700, None); return; }
+            // Tawaran yang belum dijawab tidak boleh hilang dari pandangan.
+            if (0..=self.height()).contains(&p.y) || self.asked.get() { SetTimer(Some(hwnd), HIDE_TIMER, 700, None); return; }
             let _ = KillTimer(Some(hwnd), HIDE_TIMER);
             if self.is_full() { self.shown.set(false); self.hover.set(None); self.layout(hwnd); }
         }
@@ -304,22 +334,25 @@ impl Frame {
 
             // Kanan: tombol. Di jendela sempit cukup ikonnya.
             let i = self.bar.0.lock().unwrap();
-            let wide = w >= p(620);
+            let wide = w >= p(if i.moving.iter().flatten().count() == 2 { 900 } else { 620 } + if i.dark.is_some() { 120 } else { 0 });
             let labels = [
                 (Hit::End, "\u{E711}", "Putuskan"),
                 (Hit::Full, if self.is_full() { "\u{E73F}" } else { "\u{E740}" }, if self.is_full() { "Keluar layar penuh" } else { "Layar penuh" }),
                 (Hit::File, "\u{E8A5}", "File"),
+                (Hit::Dark, "\u{ED1A}", "Layar hitam"),
             ];
-            let (mut right, mut hits) = (w - p(8), [RECT::default(); 4]);
+            let (mut right, mut hits, mut n) = (w - p(8), NONE, 0);
+            let mut put = |h: Hit, r: RECT| { hits[n] = (h, r); n += 1; };
             for (hit, icon, label) in labels {
-                if hit == Hit::File && !i.files { continue; }
+                if hit == Hit::File && !i.files || hit == Hit::Dark && i.dark.is_none() { continue; }
+                let color = if hit == Hit::Dark && i.dark == Some(true) { GOOD } else { TEXT };
                 let tw = if wide { width(dc, f.text, label) + p(8) } else { 0 };
                 let r = RECT { left: right - tw - p(37), top: p(6), right, bottom: h - p(6) };
                 let (hot, down) = (self.hover.get() == Some(hit), self.pressed.get() == Some(hit));
                 if hot || down { round(dc, r, p(6), if hit == Hit::End { END } else if down { DOWN } else { HOVER }); }
-                text(dc, f.icon, icon, r.left + p(12), r, TEXT);
-                if wide { text(dc, f.text, label, r.left + p(33), r, TEXT); }
-                hits[hit as usize] = r;
+                text(dc, f.icon, icon, r.left + p(12), r, color);
+                if wide { text(dc, f.text, label, r.left + p(33), r, color); }
+                put(hit, r);
                 right = r.left - p(4);
             }
 
@@ -333,34 +366,40 @@ impl Frame {
                 text(dc, f.bold, &i.name, x, line, TEXT);
                 x += width(dc, f.bold, &i.name) + p(14);
             }
-            // Kabar transfer lebih penting daripada jalurnya, bila tidak muat keduanya.
-            let moving = i.moving.as_ref().map(|m| {
-                let act = m.act.map_or(0, |a| p(8) + if a == Act::Stop { p(30) } else { width(dc, f.text, SHOW) + p(20) });
-                (m, width(dc, f.text, &m.text), act)
-            });
+            // Kabar transfer lebih penting daripada jalurnya, dan dipendekkan bila tidak muat.
+            let news: Vec<(Lane, &Moving)> = LANES.into_iter().filter_map(|l| Some((l, i.moving[l as usize].as_ref()?))).collect();
+            let label = |a: Act| match a { Act::Show => "Tunjukkan", Act::Accept => "Terima", Act::Stop | Act::Refuse => "" };
+            let wide = |a: Act| match label(a) { "" => p(30), s => width(dc, f.text, s) + p(20) };
+            let acts = |m: &Moving| m.acts.iter().map(|a| wide(*a)).sum::<i32>() + if m.acts.is_empty() { 0 } else { p(8) };
+            let need = |brief: bool| news.iter().map(|(_, m)| width(dc, f.text, if brief { &m.brief } else { &m.text }) + acts(m) + p(18)).sum::<i32>();
+            let brief = need(false) > line.right - x;
             let status = width(dc, f.text, &i.status) + p(14);
-            if moving.is_none_or(|(_, tw, act)| x + status + tw + act <= line.right) {
+            if need(brief) + status <= line.right - x || news.is_empty() {
                 text(dc, f.text, &i.status, x, line, if i.tone == Tone::Good { DIM } else { WARN });
                 x += status;
             }
-            if let Some((m, tw, act)) = moving {
-                let end = (x + tw).min(line.right - act);
-                text(dc, f.text, &m.text, x, RECT { right: end, ..line }, if m.tone == Tone::Good { TEXT } else { WARN });
-                if let Some(a) = m.act {
-                    let r = RECT { left: end + p(8), top: p(7), right: end + act, bottom: h - p(7) };
-                    if self.hover.get() == Some(Hit::Act) { round(dc, r, p(6), if self.pressed.get() == Some(Hit::Act) { DOWN } else { HOVER }); }
-                    if a == Act::Stop { text(dc, f.icon, "\u{E711}", r.left + p(9), r, DIM); } else { text(dc, f.text, SHOW, r.left + p(10), r, GOOD); }
-                    hits[Hit::Act as usize] = r;
+            for (k, (l, m)) in news.iter().enumerate() {
+                let (from, t) = (x, if brief { &m.brief } else { &m.text });
+                let end = x + width(dc, f.text, t).min((line.right - x) / (news.len() - k) as i32 - acts(m)).max(0);
+                text(dc, f.text, t, x, RECT { right: end, ..line }, if m.tone == Tone::Good { TEXT } else { WARN });
+                x = end + if m.acts.is_empty() { 0 } else { p(8) };
+                for a in m.acts {
+                    let (r, hit) = (RECT { left: x, top: p(7), right: x + wide(*a), bottom: h - p(7) }, Hit::Act(*l, *a));
+                    if self.hover.get() == Some(hit) { round(dc, r, p(6), if self.pressed.get() == Some(hit) { DOWN } else { HOVER }); }
+                    match label(*a) { "" => text(dc, f.icon, "\u{E711}", r.left + p(9), r, DIM), s => text(dc, f.text, s, r.left + p(10), r, GOOD) }
+                    put(hit, r);
+                    x = r.right;
                 }
-                if let Some(part) = m.part { fill(dc, RECT { left: 0, top: h - p(2), right: (w as f32 * part) as i32, bottom: h }, GOOD); }
-            } else if i.view_only && x < line.right { text(dc, f.text, "Hanya melihat", x, line, DIM); }
+                // Satu kiriman memakai seluruh lebar jendela; dua, masing-masing di bawah kabarnya.
+                let (left, right) = if news.len() == 1 { (0, w) } else { (from, x) };
+                if let Some(part) = m.part { fill(dc, RECT { left, top: h - p(2), right: left + ((right - left) as f32 * part) as i32, bottom: h }, GOOD); }
+                x += p(18);
+            }
+            if news.is_empty() && i.view_only && x < line.right { text(dc, f.text, "Hanya melihat", x, line, DIM); }
             self.hits.set(hits);
         }
     }
 }
-
-/// Tombol di samping kiriman yang sudah selesai.
-const SHOW: &str = "Tunjukkan";
 
 unsafe fn dropped(drop: HDROP) -> Vec<PathBuf> {
     unsafe {
@@ -441,11 +480,16 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             WM_ACTIVATE => { (f.click)(Click::Front(wp.0 & 0xffff != 0)); return DefWindowProcW(hwnd, msg, wp, lp); }
             REFRESH => {
                 // Kursor "dilarang" muncul sendiri bila PC tujuan tidak menerima file.
-                let (on, busy) = { let i = f.bar.0.lock().unwrap(); (i.files, i.moving.as_ref().is_some_and(|m| m.act == Some(Act::Stop))) };
+                let (on, busy, asked) = { let i = f.bar.0.lock().unwrap(); (i.files, offers(&i.moving, Act::Stop), offers(&i.moving, Act::Accept)) };
                 for w in [hwnd, f.video] { DragAcceptFiles(w, on); }
                 f.redraw(hwnd);
                 // Hasilnya juga harus terlihat di layar penuh.
                 if f.busy.replace(busy) && !busy { f.peek(hwnd, 4000); }
+                if !f.asked.replace(asked) && asked {
+                    f.peek(hwnd, 700);
+                    // Orangnya mungkin sedang memakai aplikasi lain.
+                    let _ = FlashWindow(hwnd, true);
+                }
             }
             WM_DROPFILES => {
                 (f.click)(Click::Wish(Wish::Send(dropped(HDROP(wp.0 as *mut _)))));
@@ -466,11 +510,8 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                     Some(Hit::Full) => f.toggle_full(hwnd),
                     Some(Hit::End) => { let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)); }
                     Some(Hit::File) => { f.hover.set(None); f.file_menu(hwnd); f.redraw(hwnd); }
-                    Some(Hit::Act) => {
-                        let act = f.bar.0.lock().unwrap().moving.as_ref().and_then(|m| m.act);
-                        if let Some(a) = act { (f.click)(Click::Act(a)); }
-                        let _ = SetFocus(Some(f.video));
-                    }
+                    Some(Hit::Dark) => { let on = f.bar.0.lock().unwrap().dark; if let Some(on) = on { (f.click)(Click::Dark(!on)); } let _ = SetFocus(Some(f.video)); }
+                    Some(Hit::Act(l, a)) => { (f.click)(Click::Act(l, a)); let _ = SetFocus(Some(f.video)); }
                     None => { let _ = SetFocus(Some(f.video)); }
                 }
             }

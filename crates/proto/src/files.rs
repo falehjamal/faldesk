@@ -18,6 +18,13 @@ pub enum Errand {
     /// Host menjawab dengan `Clip` dan isinya begitu ada yang disalin di sana.
     /// `fresh`: yang sudah disalin sebelum ini tidak ikut.
     Watch { fresh: bool },
+    /// Host menjawab dengan `Parcel::Offer` begitu orang di sana ingin mengirim
+    /// sesuatu, lalu kirimannya seperti biasa. Yang menerima menjawab `Receipt::From`,
+    /// dan yang menolak `Receipt::Failed` tanpa alasan. Hanya untuk host yang
+    /// mengumumkan `gifts`.
+    Wait,
+    /// Melanjutkan tawaran yang sudah diterima, di sambungan berikutnya.
+    Take { id: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -39,6 +46,8 @@ pub enum Parcel {
     End,
     /// Tidak ada yang akan dikirim. `reason` kosong bila pemilihnya ditutup.
     Nothing { reason: String },
+    /// Mendahului `Start` untuk kiriman yang tidak diminta. `what`: namanya, untuk dibaca orang.
+    Offer { id: u64, what: String, bytes: u64 },
 }
 
 /// Dari pihak yang menerima isi.

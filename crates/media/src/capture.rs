@@ -1,10 +1,11 @@
 use crate::awake::light_up;
+use crate::convert::{Converter, Direction, rect};
 use crate::gpu::Gpu;
 use anyhow::{Context, Result, bail};
 use std::time::Duration;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270, DXGI_MODE_ROTATION_ROTATE90};
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::Interface;
 
@@ -21,6 +22,10 @@ pub struct Capture {
     dup: Option<IDXGIOutputDuplication>,
     last: ID3D11Texture2D,
     size: (u32, u32),
+    /// Putaran monitornya; Windows memberi gambarnya sebelum diputar.
+    turn: D3D11_VIDEO_PROCESSOR_ROTATION,
+    /// Yang menegakkannya, dan ukuran gambar sebelum diputar.
+    turner: Option<(Converter, (u32, u32))>,
 }
 
 impl Capture {
@@ -37,7 +42,7 @@ impl Capture {
             let r = output.GetDesc()?.DesktopCoordinates;
             let size = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
             let last = gpu.texture(size.0, size.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET)?;
-            Ok((gpu, Self { output: output.cast()?, dup: None, last, size }))
+            Ok((gpu, Self { output: output.cast()?, dup: None, last, size, turn: D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY, turner: None }))
         }
     }
 
@@ -52,7 +57,7 @@ impl Capture {
     pub fn grab(&mut self, gpu: &Gpu, timeout: Duration) -> Result<Grab> {
         let Some(dup) = self.dup.clone() else {
             match unsafe { self.output.DuplicateOutput(&gpu.device) } {
-                Ok(d) => self.dup = Some(d),
+                Ok(d) => { (self.turn, self.turner) = (turn_of(&d), None); self.dup = Some(d); }
                 // Normal selama UAC, layar kunci, atau ganti resolusi: coba lagi nanti.
                 Err(e) => { tracing::debug!("capture belum tersedia: {e}"); std::thread::sleep(timeout.max(Duration::from_millis(50))); }
             }
@@ -80,12 +85,41 @@ impl Capture {
         let tex: ID3D11Texture2D = res.context("frame kosong")?.cast()?;
         let mut d = D3D11_TEXTURE2D_DESC::default();
         unsafe { tex.GetDesc(&mut d) };
-        let resized = (d.Width, d.Height) != self.size;
+        let from = (d.Width, d.Height);
+        let size = self.prepare(gpu, from);
+        let resized = size != self.size;
         if resized {
-            self.last = gpu.texture(d.Width, d.Height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET)?;
-            self.size = (d.Width, d.Height);
+            self.last = gpu.texture(size.0, size.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET)?;
+            self.size = size;
         }
-        unsafe { gpu.ctx.CopyResource(&self.last, &tex) };
+        match &self.turner {
+            Some((t, _)) => t.run(&tex, 0, rect(from.0, from.1), &self.last, rect(size.0, size.1))?,
+            None => unsafe { gpu.ctx.CopyResource(&self.last, &tex) },
+        }
         Ok(if resized { Grab::Resized } else { Grab::New })
+    }
+
+    /// Menyiapkan pemutar gambar bila monitornya diputar, dan memberi ukuran
+    /// tegaknya. Bila GPU tidak bisa, gambarnya tetap dikirim, hanya miring.
+    fn prepare(&mut self, gpu: &Gpu, from: (u32, u32)) -> (u32, u32) {
+        let to = match self.turn {
+            D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY => return from,
+            D3D11_VIDEO_PROCESSOR_ROTATION_180 => from,
+            _ => (from.1, from.0),
+        };
+        if self.turner.as_ref().is_some_and(|t| t.1 == from) { return to; }
+        match Converter::new(gpu, from, to, Direction::Turn(self.turn)) {
+            Ok(c) => { self.turner = Some((c, from)); to }
+            Err(e) => { tracing::warn!("monitor diputar: {e:#}"); (self.turn, self.turner) = (D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY, None); from }
+        }
+    }
+}
+
+fn turn_of(dup: &IDXGIOutputDuplication) -> D3D11_VIDEO_PROCESSOR_ROTATION {
+    match unsafe { dup.GetDesc() }.Rotation {
+        DXGI_MODE_ROTATION_ROTATE90 => D3D11_VIDEO_PROCESSOR_ROTATION_90,
+        DXGI_MODE_ROTATION_ROTATE180 => D3D11_VIDEO_PROCESSOR_ROTATION_180,
+        DXGI_MODE_ROTATION_ROTATE270 => D3D11_VIDEO_PROCESSOR_ROTATION_270,
+        _ => D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY,
     }
 }

@@ -4,6 +4,7 @@
 use super::{App, Ask, Edit, Face, Visitor, Way, theme};
 use crate::control::Request;
 use crate::core::{Join, Net, Step, To, Update, View};
+use crate::files::Move;
 use crate::store::{Look, Prefs, Recent};
 use eframe::egui::{self, ScreenshotCallback, Ui, ViewportCommand};
 use rf_net::{EndpointAddr, Peer, Route, SecretKey};
@@ -46,7 +47,10 @@ impl Shots {
         }
         if name.starts_with("daftar-login") { f.view.prefs.recent[0].key = Some(f.known[0].key); f.view.prefs.recent[1].key = Some(f.view.lan[0].addr.id); f.view.prefs.recent.swap(0, 1); }
         if name.starts_with("pin-salah") { if let Some(Ask { wrong, .. }) = &mut app.ask { *wrong = Some("PIN salah. Lihat lagi PIN di PC tujuan.".into()); } }
-        if name.starts_with("tamu") || name.starts_with("tutup") { f.guest = Some(Visitor { name: "LAPTOP-RINA".into(), at: Instant::now() - Duration::from_secs(754), link: "P2P, 24 ms".into(), saved: true, files: "Menerima laporan-akhir-tahun.pdf, 43%".into() }); f.view.note = Some("Sesi diakhiri oleh PC tujuan.".into()); }
+        if name.starts_with("tamu") || name.starts_with("tutup") { f.guest = Some(Visitor { name: "LAPTOP-RINA".into(), at: Instant::now() - Duration::from_secs(754), link: "P2P, 24 ms".into(), saved: true, takes: true, moves: vec![
+            Move { title: "Menerima laporan-akhir-tahun.pdf".into(), detail: "43% dari 1,2 GB, 12,3 MB/dtk, sisa 3 menit".into(), part: Some(0.43), stop: false },
+            Move { title: "Ditawarkan: foto-gudang.zip".into(), detail: "88,0 MB, menunggu diterima".into(), part: None, stop: true },
+        ] }); f.view.note = Some("Sesi diakhiri oleh PC tujuan.".into()); }
         if name.starts_with("kosong") { (f.view.id, f.view.net, f.view.lan, f.view.prefs.recent, f.open) = (None, Net::LanOnly, vec![], vec![], false); }
         let step = match *name { "baru-terang" | "nanti-terang" => Some(Step::Offered), "mengunduh-gelap" => Some(Step::Getting(62)), "gagal-baru-terang" => Some(Step::Failed("Unduhan gagal. Periksa koneksi internet, lalu coba lagi.".into())), _ => None };
         f.view.update = step.map(|step| Update { version: "0.3.0".into(), step, later: *name == "nanti-terang" });

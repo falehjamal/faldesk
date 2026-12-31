@@ -18,7 +18,7 @@ pub enum Show { Size(u32, u32), Frame(Frame) }
 pub const SHOW_QUEUE: usize = 120;
 
 #[derive(Debug, Clone)]
-pub enum Status { Connecting, Connected { size: (u32, u32), /** Login tersimpan di host. */ saved: bool }, Access { input: bool, text: bool, files: bool, clip: bool }, Live { rtt: Duration, route: Route }, Lost(String) }
+pub enum Status { Connecting, Connected { size: (u32, u32), /** Login tersimpan di host. */ saved: bool }, Access { input: bool, text: bool, files: bool, clip: bool, /** Monitor host sedang hitam atau tidak; `None` bila tidak bisa. */ dark: Option<bool> }, Live { rtt: Duration, route: Route }, Lost(String) }
 
 /// Penolakan yang tidak akan berubah dengan mencoba lagi, misalnya PIN salah.
 #[derive(Debug)]
@@ -174,9 +174,9 @@ async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &SyncSend
             m = ctl.recv() => match m {
                 Some(ToViewer::Head { frame }) => asm.note_head(frame, Instant::now()),
                 Some(ToViewer::Resized { width, height }) => show.try_send(Show::Size(width, height)).map_err(|_| gone())?,
-                Some(ToViewer::Access { input, text, files, clip }) => {
-                    if files && !shared.link.borrow().as_ref().is_some_and(|l| l.clip == clip) { shared.link.send_replace(Some(crate::files::Line { conn: conn.clone(), budget: node.budget.clone(), clip })); }
-                    status(Status::Access { input, text, files, clip });
+                Some(ToViewer::Access { input, text, files, clip, gifts, dark }) => {
+                    if files && !shared.link.borrow().as_ref().is_some_and(|l| l.clip == clip) { shared.link.send_replace(Some(crate::files::Line { conn: conn.clone(), budget: node.budget.clone(), clip, gifts })); }
+                    status(Status::Access { input, text, files, clip, dark });
                 }
                 Some(m) => tracing::debug!("pesan diabaikan: {m:?}"),
                 None => return Err(conn.close_reason().map_or_else(|| anyhow!("host berhenti mengirim"), Into::into)),

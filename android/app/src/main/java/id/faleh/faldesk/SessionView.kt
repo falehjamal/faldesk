@@ -16,13 +16,15 @@ import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import android.text.TextUtils
 import android.widget.ImageView
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /** Layar PC tujuan beserta kursor, touchpad, keyboard, dan baris tombolnya. */
 @SuppressLint("ViewConstructor")
-class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> Unit, pasteHere: () -> Unit) : ViewGroup(context), SurfaceHolder.Callback, Typist {
+class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> Unit, pasteHere: () -> Unit, turn: (View) -> Unit) : ViewGroup(context), SurfaceHolder.Callback, Typist {
     private val port = Viewport().apply { video(video.first, video.second) }
     private val gestures = Gestures(this, port, ::place) { typing.restart() }
     private val screen = SurfaceView(context).apply { holder.addCallback(this@SessionView); pivotX = 0f; pivotY = 0f }
@@ -34,18 +36,23 @@ class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> U
     private val keyboard = label().apply { text = "⌨"; textSize = 22f; contentDescription = "Keyboard"; visibility = GONE; setOnClickListener { togglePanel() } }
     private val file = label().apply { text = "File"; textSize = 16f; gravity = Gravity.CENTER_VERTICAL; visibility = GONE; setOnClickListener(fileMenu) }
     private val paste = label().apply { text = "Tempel"; textSize = 16f; gravity = Gravity.CENTER_VERTICAL; visibility = GONE; setOnClickListener { pasteHere() } }
+    private val rotate = label().apply { text = "↻"; textSize = 22f; contentDescription = "Layar"; setOnClickListener(turn) }
 
-    /** Kabar transfer file, di samping tombolnya. */
-    private val moving = label().apply { textSize = 13f; gravity = Gravity.CENTER_VERTICAL; maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE; visibility = GONE }
+    /** Kabar transfer file, di samping tombolnya, atau di bawahnya bila HP tegak. */
+    private val moving = label().apply { textSize = 13f; gravity = Gravity.CENTER_VERTICAL; maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE; visibility = GONE; setOnClickListener(fileMenu) }
+    private val progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; visibility = GONE }
     private var ime = 0
+
+    /** Tinggi lubang kamera di tepi atas; hanya ada saat HP tegak. */
+    private var notch = 0
     private var line = ""
 
     init {
         setBackgroundColor(Color.BLACK)
-        for (v in listOf(screen, typing, status, keyboard, file, paste, moving, cursor, bar)) addView(v)
+        for (v in listOf(screen, typing, status, keyboard, file, paste, rotate, moving, progress, cursor, bar)) addView(v)
         if (Build.VERSION.SDK_INT >= 30) setOnApplyWindowInsetsListener { _, insets ->
-            val new = insets.getInsets(WindowInsets.Type.ime()).bottom
-            if (new != ime) { ime = new; requestLayout() }
+            val new = insets.getInsets(WindowInsets.Type.ime()).bottom to insets.getInsets(WindowInsets.Type.displayCutout()).top
+            if (new != ime to notch) { ime = new.first; notch = new.second; requestLayout() }
             insets
         }
     }
@@ -53,8 +60,13 @@ class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> U
     fun resize(size: Pair<Int, Int>) { port.video(size.first, size.second); requestLayout() }
     fun say(text: String) { line = text; showStatus() }
 
-    /** Kosong berarti tidak ada yang perlu dikabarkan. */
-    fun moving(text: String) { moving.text = text; moving.visibility = if (text.isEmpty()) GONE else VISIBLE }
+    /** Kosong berarti tidak ada yang perlu dikabarkan. [percent] negatif bila belum ada yang bisa dihitung. */
+    fun moving(text: String, percent: Int) {
+        moving.text = text
+        moving.visibility = if (text.isEmpty()) GONE else VISIBLE
+        progress.visibility = if (percent < 0) GONE else VISIBLE
+        progress.progress = percent
+    }
 
     /** [files]: PC tujuan mengenal transfer file; [clip]: PC tujuan berbagi clipboard. */
     fun access(control: Boolean, files: Boolean, clip: Boolean) {
@@ -105,10 +117,13 @@ class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> U
         val (w, h) = MeasureSpec.getSize(widthSpec) to MeasureSpec.getSize(heightSpec)
         setMeasuredDimension(w, h)
         val (free, exact) = MeasureSpec.makeMeasureSpec(w, MeasureSpec.AT_MOST) to { n: Int -> MeasureSpec.makeMeasureSpec(n, MeasureSpec.EXACTLY) }
-        for (v in listOf(status, keyboard, cursor)) v.measure(free, MeasureSpec.makeMeasureSpec(h, MeasureSpec.AT_MOST))
-        // Setinggi tombol keyboard; kabarnya mendapat sisa tempat sampai status di kanan.
+        for (v in listOf(keyboard, rotate, cursor)) v.measure(free, MeasureSpec.makeMeasureSpec(h, MeasureSpec.AT_MOST))
+        // Setinggi tombol keyboard; status di kanan, dan kabarnya mendapat sisa tempatnya.
         for (v in listOf(file, paste)) v.measure(free, exact(keyboard.measuredHeight))
-        moving.measure(MeasureSpec.makeMeasureSpec((w - keyboard.measuredWidth - file.measuredWidth - width(paste) - status.measuredWidth - dp(24)).coerceAtLeast(0), MeasureSpec.AT_MOST), exact(keyboard.measuredHeight))
+        val room = (w - listOf(keyboard, file, paste, rotate).sumOf(::width)).coerceAtLeast(0)
+        status.measure(MeasureSpec.makeMeasureSpec(room, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(h, MeasureSpec.AT_MOST))
+        moving.measure(if (h > w) free else MeasureSpec.makeMeasureSpec((room - status.measuredWidth - dp(24)).coerceAtLeast(0), MeasureSpec.AT_MOST), exact(keyboard.measuredHeight))
+        progress.measure(exact(moving.measuredWidth), exact(dp(4)))
         bar.measure(exact(w), exact(dp(44)))
         typing.measure(exact(1), exact(1))
         val under = ime + if (bar.visibility == VISIBLE) bar.measuredHeight else 0
@@ -120,10 +135,13 @@ class SessionView(context: Context, video: Pair<Int, Int>, fileMenu: (View) -> U
         val (w, h) = r - l to b - t
         screen.layout(0, 0, screen.measuredWidth, screen.measuredHeight)
         typing.layout(0, 0, 1, 1)
-        status.layout(w - status.measuredWidth, 0, w, status.measuredHeight)
-        keyboard.layout(0, 0, keyboard.measuredWidth, keyboard.measuredHeight)
-        var left = keyboard.measuredWidth
-        for (v in listOf(file, paste, moving)) if (v.visibility != GONE) { v.layout(left, 0, left + v.measuredWidth, v.measuredHeight); left += v.measuredWidth }
+        status.layout(w - status.measuredWidth, notch, w, notch + status.measuredHeight)
+        var left = 0
+        for (v in listOf(keyboard, file, paste, rotate)) if (v.visibility != GONE) { v.layout(left, notch, left + v.measuredWidth, notch + v.measuredHeight); left += v.measuredWidth }
+        val (x, y) = if (h > w) 0 to notch + max(keyboard.measuredHeight, status.measuredHeight) else left to notch
+        moving.layout(x, y, x + moving.measuredWidth, y + moving.measuredHeight)
+        // Menempel di tepi bawah kabarnya.
+        progress.layout(moving.left, moving.bottom - progress.measuredHeight, moving.right, moving.bottom)
         cursor.layout(0, 0, cursor.measuredWidth, cursor.measuredHeight)
         bar.layout(0, h - ime - bar.measuredHeight, w, h - ime)
         place()

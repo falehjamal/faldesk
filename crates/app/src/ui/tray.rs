@@ -12,13 +12,14 @@ use std::time::Instant;
 
 /// Yang diminta dari luar jendela, dan dikerjakan di `App::logic`.
 #[derive(Default)]
-pub struct Wish { pub show: AtomicBool, pub quit: AtomicBool }
+pub struct Wish { pub show: AtomicBool, pub quit: AtomicBool, pub leave: AtomicBool }
 
 pub fn start(title: &str, core: &Arc<Core>, ctx: &egui::Context, wish: &Arc<Wish>) -> Result<Desk> {
     let (c, ctx, wish) = (core.clone(), ctx.clone(), wish.clone());
     let on = move |click| match click {
         Click::Open => { wish.show.store(true, Relaxed); ctx.request_repaint(); }
         Click::Quit => { wish.quit.store(true, Relaxed); ctx.request_repaint(); }
+        Click::Leave => { wish.leave.store(true, Relaxed); ctx.request_repaint(); }
         Click::Accepting(on) => c.set_accepting(on),
         Click::Kick => c.kick(),
         Click::Answer { no, yes, always } => c.answer(no, match (yes, always) { (false, _) => Answer::No, (true, false) => Answer::Once, (true, true) => Answer::Always }),
@@ -39,6 +40,6 @@ fn scene(core: &Core) -> Scene {
     let ask = core.request().map(|r| {
         Ask { no: r.no, what: wants(&r, input), name: r.name, left: r.until.saturating_duration_since(Instant::now()) }
     });
-    let guest = guest.map(|g| Guest { since: g.at, detail: g.detail(), note: if !g.files.is_empty() { g.files.clone() } else if g.saved { "Bisa masuk lagi tanpa PIN.".into() } else { String::new() }, name: g.name });
+    let guest = guest.map(|g| Guest { since: g.at, detail: g.detail(), note: if let Some(m) = g.moves.iter().find(|m| m.part.is_some()).or(g.moves.first()) { m.brief() } else if g.saved { "Bisa masuk lagi tanpa PIN.".into() } else { String::new() }, name: g.name });
     Scene { tip, accepting: core.accepting(), ask, guest }
 }

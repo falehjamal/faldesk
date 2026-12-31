@@ -4,9 +4,9 @@
 //! terakhir begitu sesinya tersambung lagi.
 use crate::words::capital;
 use anyhow::{Context, Result, bail, ensure};
-use rf_media::bar::{Act, Moving, Tone, Wish};
+use rf_media::bar::{Act, Lane, Moving, Tone, Wish};
 use rf_net::{AbortOnDrop, Budget, Connection, RecvStream, SendStream, path, read_msg, write_msg};
-use rf_proto::files::{Errand, Parcel, Receipt, safe_name};
+use rf_proto::files::{Errand, Parcel, Receipt, hidden, safe_name};
 use rf_proto::rate::Spare;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -15,7 +15,7 @@ use std::pin::pin;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use tokio::sync::{Notify, mpsc::UnboundedReceiver, watch};
+use tokio::sync::{Notify, mpsc::{UnboundedReceiver, unbounded_channel}, watch};
 use tokio::task::block_in_place;
 use tokio::time::{sleep, timeout};
 
@@ -33,9 +33,10 @@ const TRICKLE: Duration = Duration::from_millis(200);
 const CANCELLED: u32 = 1;
 const SUFFIX: &str = ".faldesk";
 
-/// Sambungan yang sedang hidup, dan jatah jaringannya. `clip`: host sedang berbagi clipboard.
+/// Sambungan yang sedang hidup, dan jatah jaringannya. `clip`: host sedang berbagi
+/// clipboard; `gifts`: orang di host bisa menawarkan file.
 #[derive(Clone)]
-pub struct Line { pub conn: Connection, pub budget: Arc<Budget>, pub clip: bool }
+pub struct Line { pub conn: Connection, pub budget: Arc<Budget>, pub clip: bool, pub gifts: bool }
 
 /// Nama yang sedang berjalan, byte yang sudah tersimpan di penerima, dan jumlah seluruhnya.
 pub(crate) type Tell<'a> = &'a (dyn Fn(&str, u64, u64) + Send + Sync);
@@ -201,9 +202,15 @@ async fn push(line: &Line, out: &mut Out, rx: RecvStream, load: &Load, tell: Tel
     let r = send_all(line, out, load, heard.clone(), tell).await;
     // Penerima yang menyerah menutup alirannya sambil mengirim alasannya.
     let why = timeout(Duration::from_secs(1), heard.wait_for(|h| h.end.is_some())).await;
-    if let Ok(Ok(h)) = why && let Some(Err(reason)) = &h.end { bail!("{reason}") }
+    if let Ok(Ok(h)) = why && let Some(Err(reason)) = &h.end { return Err(Said(reason.clone()).into()); }
     r
 }
+
+/// Alasan yang dikirim penerima, dibedakan dari aliran yang putus begitu saja. Kosong berarti ditolak.
+#[derive(Debug)]
+struct Said(String);
+impl std::fmt::Display for Said { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(&self.0) } }
+impl std::error::Error for Said {}
 
 async fn send_all(line: &Line, out: &mut Out, load: &Load, mut heard: watch::Receiver<Heard>, tell: Tell<'_>) -> Result<()> {
     write_msg(&mut out.tx, &Parcel::Start { bytes: load.bytes }).await?;
@@ -419,20 +426,80 @@ async fn receive_all(out: &mut Out, rx: &mut RecvStream, inbox: &mut Inbox, tell
                 }
                 block_in_place(|| inbox.complete())?;
             }
-            Parcel::Start { .. } | Parcel::Nothing { .. } => bail!("urutan kiriman salah"),
+            Parcel::Start { .. } | Parcel::Nothing { .. } | Parcel::Offer { .. } => bail!("urutan kiriman salah"),
         }
     }
 }
 
+// ---------------------------------------------------------------- kabar
+
+/// Kecepatan, dan perkiraan sisa waktunya bila sudah bisa dikira-kira.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rate { pub speed: f64, pub left: Option<Duration> }
+
+/// Menghitung kecepatan yang tidak melompat-lompat. Sisa waktunya memakai rata-rata
+/// yang lebih panjang, supaya angkanya tidak naik turun terus.
+struct Meter(Mutex<Gauge>);
+struct Gauge { began: Instant, at: Instant, done: Option<u64>, fast: f64, calm: f64 }
+
+impl Meter {
+    fn new() -> Self { let now = Instant::now(); Self(Mutex::new(Gauge { began: now, at: now, done: None, fast: 0.0, calm: 0.0 })) }
+
+    fn read(&self, done: u64, total: u64) -> Rate {
+        let mut g = self.0.lock().unwrap();
+        let (now, dt) = (Instant::now(), g.at.elapsed().as_secs_f64());
+        match g.done {
+            Some(old) if done >= old => if dt >= 0.2 {
+                let speed = (done - old) as f64 / dt;
+                let blend = |old: f64, part: f64| if old == 0.0 { speed } else { old + (speed - old) * part };
+                (g.fast, g.calm) = (blend(g.fast, 0.3), blend(g.calm, 1.0 - (-dt / 5.0).exp()));
+                (g.at, g.done) = (now, Some(done));
+            },
+            _ => *g = Gauge { began: now, at: now, done: Some(done), fast: 0.0, calm: 0.0 },
+        }
+        let sure = g.calm > 0.0 && g.began.elapsed() > Duration::from_secs(2);
+        Rate { speed: g.fast, left: sure.then(|| Duration::from_secs_f64((total.saturating_sub(done) as f64 / g.calm).min(1e8))) }
+    }
+}
+
+/// "43% dari 1,2 GB, 12,3 MB/dtk, sisa 3 menit"
+fn tale(done: u64, total: u64, r: Rate) -> String {
+    let mut t = format!("{}% dari {}", percent(done, total), amount(total as f64));
+    if r.speed > 0.0 { t += &format!(", {}/dtk", amount(r.speed)); }
+    if let Some(l) = r.left { t += &format!(", {}", remaining(l)); }
+    t
+}
+
+/// Dibulatkan, karena ini hanya perkiraan.
+fn remaining(t: Duration) -> String {
+    let s = t.as_secs();
+    match s {
+        0..5 => "hampir selesai".into(),
+        5..56 => format!("sisa {} detik", s.div_ceil(5) * 5),
+        56..3570 => format!("sisa {} menit", (s + 30) / 60),
+        3570..172_800 => match (s + 150) / 300 * 5 { m if m % 60 == 0 => format!("sisa {} jam", m / 60), m => format!("sisa {} jam {} menit", m / 60, m % 60) },
+        _ => "sisa lebih dari 2 hari".into(),
+    }
+}
+
+/// Nama panjang dipotong tengahnya, supaya awal dan jenis filenya tetap terbaca.
+fn short(name: &str) -> String {
+    let c: Vec<char> = name.chars().collect();
+    if c.len() <= 32 { return name.into(); }
+    c[..18].iter().chain(['\u{2026}'].iter()).chain(&c[c.len() - 13..]).collect()
+}
+
 // ---------------------------------------------------------------- sisi viewer
 
-/// Yang ditampilkan di bilah sesi.
+/// Yang ditampilkan di bilah sesi, untuk satu jalur.
 #[derive(Debug, Clone, PartialEq)]
 pub enum News {
     Idle,
     /// Pemilih file sedang terbuka di layar PC tujuan.
     Choosing,
-    Moving { sending: bool, name: String, done: u64, total: u64, /** Byte per detik. */ speed: f64, /** Kiriman lain yang mengantre. */ waiting: usize },
+    /// Orang di PC tujuan ingin mengirim ini, dan menunggu jawaban.
+    Offered { what: String, bytes: u64 },
+    Moving { sending: bool, name: String, done: u64, total: u64, rate: Rate, /** Kiriman lain yang mengantre. */ waiting: usize },
     /// Sesinya terputus; dilanjutkan begitu tersambung lagi.
     Paused,
     /// `place`: letaknya di PC ini, bila yang ini penerimanya.
@@ -443,92 +510,164 @@ pub enum News {
 impl News {
     /// Kalimat untuk orang yang mengendalikan; `None` bila tidak ada yang perlu ditampilkan.
     pub fn shown(self) -> Option<Moving> {
-        let (text, tone, part, act) = match self {
+        let plain = |text: String, tone, acts| Moving { brief: text.clone(), text, tone, part: None, acts };
+        Some(match self {
             News::Idle => return None,
-            News::Choosing => ("Pilih di layar PC itu, lalu klik Kirim".into(), Tone::Good, None, Some(Act::Stop)),
-            News::Moving { sending, name, done, total, speed, waiting } => {
-                let mut t = format!("{} {name}, {}%", if sending { "Mengirim" } else { "Mengambil" }, percent(done, total));
-                if speed > 0.0 { t += &format!(", {}/dtk", amount(speed)); }
-                if waiting > 0 { t += &format!(", {waiting} lagi menunggu"); }
-                (t, Tone::Good, Some(done as f32 / total.max(1) as f32), Some(Act::Stop))
+            News::Choosing => plain("Pilih di layar PC itu, lalu klik Kirim".into(), Tone::Good, &[Act::Stop]),
+            News::Offered { what, bytes } => {
+                let brief = format!("{}, {}", short(&what), amount(bytes as f64));
+                Moving { text: format!("PC itu mengirim {brief}"), brief, tone: Tone::Good, part: None, acts: &[Act::Accept, Act::Refuse] }
             }
-            News::Paused => ("Transfer dilanjutkan setelah tersambung".into(), Tone::Warn, None, Some(Act::Stop)),
+            News::Moving { sending, name, done, total, rate, waiting } => {
+                let verb = if sending { "Mengirim" } else { "Mengambil" };
+                let more = if waiting > 0 { format!(", {waiting} lagi menunggu") } else { String::new() };
+                let left = rate.left.map(|l| format!(", {}", remaining(l))).unwrap_or_default();
+                Moving {
+                    text: format!("{verb} {}, {}{more}", short(&name), tale(done, total, rate)), brief: format!("{verb} {}%{left}", percent(done, total)),
+                    tone: Tone::Good, part: Some(done as f32 / total.max(1) as f32), acts: &[Act::Stop],
+                }
+            }
+            News::Paused => plain("Transfer dilanjutkan setelah tersambung".into(), Tone::Warn, &[Act::Stop]),
             News::Done { what, skipped, place } => {
-                let mut t = format!("{what} {}", if place.is_some() { "tersimpan di folder Downloads" } else { "terkirim ke folder Downloads" });
-                if skipped > 0 { t += &format!(", {skipped} tidak bisa dibaca"); }
-                (t, if skipped > 0 { Tone::Warn } else { Tone::Good }, None, Some(Act::Show))
+                let (what, bad) = (short(&what), if skipped > 0 { format!(", {skipped} tidak bisa dibaca") } else { String::new() });
+                let (long, brief) = if place.is_some() { ("tersimpan di folder Downloads", "tersimpan") } else { ("terkirim ke folder Downloads", "terkirim") };
+                Moving { text: format!("{what} {long}{bad}"), brief: format!("{what} {brief}{bad}"), tone: if skipped > 0 { Tone::Warn } else { Tone::Good }, part: None, acts: &[Act::Show] }
             }
-            News::Failed(e) => (e, Tone::Warn, None, None),
-        };
-        Some(Moving { text, tone, part, act })
+            News::Failed(e) => plain(e, Tone::Warn, &[]),
+        })
     }
 }
 
-/// Menghitung kecepatan yang tidak melompat-lompat.
-struct Meter(Mutex<(Instant, u64, f64)>);
+/// Tombol di bilah sesi, untuk kiriman yang sedang berjalan atau ditawarkan.
+#[derive(Default)]
+pub struct Knobs { stop: [Notify; 2], accept: Notify }
 
-impl Meter {
-    fn new() -> Self { Self(Mutex::new((Instant::now(), u64::MAX, 0.0))) }
-    fn read(&self, done: u64) -> f64 {
-        let mut m = self.0.lock().unwrap();
-        let (dt, moved) = (m.0.elapsed().as_secs_f64(), done.saturating_sub(m.1));
-        if m.1 == u64::MAX || done < m.1 { *m = (Instant::now(), done, 0.0); }
-        else if dt >= 0.2 { let now = moved as f64 / dt; *m = (Instant::now(), done, if m.2 == 0.0 { now } else { m.2 * 0.7 + now * 0.3 }); }
-        m.2
+impl Knobs {
+    pub fn turn(&self, l: Lane, a: Act) {
+        match a { Act::Stop | Act::Refuse => self.stop[l as usize].notify_waiters(), Act::Accept => self.accept.notify_waiters(), Act::Show => {} }
     }
 }
 
-/// Mengerjakan permintaan satu per satu, lintas sambungan ulang. Selesai saat
-/// `wishes` atau `link` ditutup.
-pub async fn run(mut link: watch::Receiver<Option<Line>>, mut wishes: UnboundedReceiver<Wish>, stop: Arc<Notify>, dir: PathBuf, news: impl Fn(News) + Send + Sync) {
+/// Tawaran dari orang di PC tujuan, dan aliran tempat menjawabnya.
+struct Gift { line: Line, out: Out, rx: RecvStream, id: u64, what: String, bytes: u64 }
+
+impl Gift {
+    /// `true` bila diterima. Yang ditarik kembali, atau sambungannya mati, dianggap tidak jadi.
+    async fn answered(&mut self, knobs: &Knobs, news: &impl Fn(News)) -> bool {
+        // Didengarkan sebelum ditampilkan, supaya jawaban yang cepat tidak terlewat.
+        let (yes, no) = (knobs.accept.notified(), knobs.stop[Lane::Get as usize].notified());
+        news(News::Offered { what: self.what.clone(), bytes: self.bytes });
+        tokio::select! {
+            _ = yes => return true,
+            _ = no => {}
+            _ = self.rx.received_reset() => return false,
+        }
+        // Alasan kosong berarti memang ditolak, bukan gagal.
+        if write_msg(&mut self.out.tx, &Receipt::Failed { reason: String::new() }).await.is_ok() { self.out.finish(); }
+        false
+    }
+}
+
+enum Job { Wish(Wish), Gift(Box<Gift>) }
+
+/// Mengirim dan mengambil bersamaan, masing-masing satu per satu di jalurnya, lintas
+/// sambungan ulang. Selesai saat `wishes` ditutup.
+pub async fn run(link: watch::Receiver<Option<Line>>, mut wishes: UnboundedReceiver<Wish>, knobs: Arc<Knobs>, dir: PathBuf, news: impl Fn(Lane, News) + Send + Sync) {
+    let ((send, sends), (get, gets)) = (unbounded_channel(), unbounded_channel());
+    let now = link.clone();
+    let split = async move {
+        while let Some(w) = wishes.recv().await {
+            match w {
+                Wish::Send(_) | Wish::Give(_) => { let _ = send.send(w); }
+                Wish::Fetch { .. } => { let _ = get.send(w); }
+                Wish::Reveal => { let line = now.borrow().clone(); if let Some(l) = line && let Err(e) = show_there(&l).await { tracing::info!("menunjukkan file: {e:#}"); } }
+            }
+        }
+    };
+    tokio::join!(split, lane(Lane::Send, link.clone(), sends, &knobs, &dir, &news), lane(Lane::Get, link, gets, &knobs, &dir, &news));
+}
+
+async fn show_there(line: &Line) -> Result<()> {
+    let mut out = Out::new(line.conn.open_bi().await?.0);
+    write_msg(&mut out.tx, &Errand::Reveal).await?;
+    out.finish();
+    Ok(())
+}
+
+async fn lane(l: Lane, mut link: watch::Receiver<Option<Line>>, mut wishes: UnboundedReceiver<Wish>, knobs: &Knobs, dir: &Path, news: &(impl Fn(Lane, News) + Send + Sync)) {
+    let news = |n: News| news(l, n);
     let mut showing = false;
     loop {
-        let next = if showing { timeout(LINGER, wishes.recv()).await } else { Ok(wishes.recv().await) };
-        let wish = match next { Ok(Some(w)) => w, Ok(None) => return, Err(_) => { news(News::Idle); showing = false; continue } };
+        let mut job = tokio::select! {
+            w = wishes.recv() => match w { Some(w) => Job::Wish(w), None => return },
+            g = offered(&mut link), if l == Lane::Get => Job::Gift(Box::new(g)),
+            _ = sleep(LINGER), if showing => { news(News::Idle); showing = false; continue }
+        };
+        if let Job::Gift(g) = &mut job && !g.answered(knobs, &news).await { news(News::Idle); showing = false; continue; }
         let r = tokio::select! {
-            r = work(&mut link, &wishes, wish, &dir, &news) => r,
-            _ = stop.notified() => Ok(Some(News::Idle)),
+            r = work(&mut link, &wishes, job, dir, &news) => r,
+            _ = knobs.stop[l as usize].notified() => Ok(News::Idle),
         };
         showing = true;
-        match r { Ok(Some(n)) => news(n), Ok(None) => {} Err(e) => { tracing::info!("transfer file: {e:#}"); news(News::Failed(capital(&format!("{e:#}")))); } }
+        news(r.unwrap_or_else(|e| { tracing::info!("transfer file: {e:#}"); News::Failed(capital(&format!("{e:#}"))) }));
     }
 }
 
-async fn work(link: &mut watch::Receiver<Option<Line>>, waiting: &UnboundedReceiver<Wish>, wish: Wish, dir: &Path, news: &(impl Fn(News) + Send + Sync)) -> Result<Option<News>> {
-    let id = u64::from_le_bytes(rf_net::SecretKey::generate().to_bytes()[..8].try_into()?);
-    let meter = Meter::new();
-    let sending = matches!(wish, Wish::Send(_) | Wish::Give(_));
-    let tell = |name: &str, done: u64, total: u64| news(News::Moving { sending, name: name.into(), done, total: total.max(done), speed: meter.read(done), waiting: waiting.len() });
-    let (load, mut inbox) = match &wish {
-        Wish::Send(chosen) => {
-            let c = chosen.clone();
-            (Some(tokio::task::spawn_blocking(move || Load::of(&c)).await??), None)
-        }
-        Wish::Give(files) => (Some(Load::given(files)?), None),
-        Wish::Fetch { .. } => (None, Some(Inbox::new(dir.into(), true))),
-        Wish::Reveal => (None, None),
-    };
-    let mut last = None;
+/// Menunggu sampai orang di PC tujuan menawarkan sesuatu.
+async fn offered(link: &mut watch::Receiver<Option<Line>>) -> Gift {
     loop {
-        let line = link.wait_for(|l| l.as_ref().is_some_and(|l| Some(l.conn.stable_id()) != last)).await.context("sesi berakhir")?.clone().context("sesi berakhir")?;
-        last = Some(line.conn.stable_id());
+        let Ok(Some(line)) = link.wait_for(|l| l.as_ref().is_some_and(|l| l.gifts && l.conn.close_reason().is_none())).await.map(|l| l.clone()) else { return std::future::pending().await };
         let r = async {
             let (tx, mut rx) = line.conn.open_bi().await?;
             let mut out = Out::new(tx);
-            match (&wish, &load, &mut inbox) {
-                (_, Some(load), _) => {
-                    write_msg(&mut out.tx, &Errand::Send { id }).await?;
-                    push(&line, &mut out, rx, load, &tell).await?;
-                    Ok(Some(News::Done { what: load.label(), skipped: load.skipped.load(Relaxed), place: None }))
-                }
-                (Wish::Fetch { folder }, _, Some(inbox)) => {
-                    if inbox.item == 0 && inbox.part.is_none() { news(News::Choosing); }
-                    write_msg(&mut out.tx, &Errand::Fetch { id, folder: *folder }).await?;
-                    if !pull(&mut out, &mut rx, inbox, &tell).await? { return Ok(Some(News::Idle)); }
-                    Ok(Some(News::Done { what: inbox.label(), skipped: inbox.skipped, place: inbox.first.clone() }))
-                }
-                _ => { write_msg(&mut out.tx, &Errand::Reveal).await?; out.finish(); Ok(None) }
+            write_msg(&mut out.tx, &Errand::Wait).await?;
+            let Parcel::Offer { id, what, bytes } = read_msg(&mut rx).await? else { bail!("urutan kiriman salah") };
+            // Namanya ditampilkan sebelum ada yang disetujui.
+            let what = what.chars().filter(|c| !hidden(*c)).take(120).collect();
+            anyhow::Ok(Gift { line: line.clone(), out, rx, id, what, bytes })
+        }.await;
+        match r { Ok(g) => return g, Err(e) => { tracing::debug!("menunggu tawaran: {e:#}"); sleep(Duration::from_millis(500)).await; } }
+    }
+}
+
+/// Satu kiriman sampai selesai, disambung lagi setiap kali sesinya terputus.
+async fn work(link: &mut watch::Receiver<Option<Line>>, waiting: &UnboundedReceiver<Wish>, job: Job, dir: &Path, news: &(impl Fn(News) + Send + Sync)) -> Result<News> {
+    let mut id = fresh_id()?;
+    let meter = Meter::new();
+    let sending = matches!(job, Job::Wish(Wish::Send(_) | Wish::Give(_)));
+    let tell = |name: &str, done: u64, total: u64| { let total = total.max(done); news(News::Moving { sending, name: name.into(), done, total, rate: meter.read(done, total), waiting: waiting.len() }) };
+    let load = match &job {
+        Job::Wish(Wish::Send(chosen)) => { let c = chosen.clone(); Some(tokio::task::spawn_blocking(move || Load::of(&c)).await??) }
+        Job::Wish(Wish::Give(files)) => Some(Load::given(files)?),
+        _ => None,
+    };
+    let folder = matches!(job, Job::Wish(Wish::Fetch { folder: true }));
+    let (mut inbox, mut last) = (Inbox::new(dir.into(), true), None);
+    // Tawaran yang baru diterima dijawab di alirannya sendiri.
+    let (gift, mut open) = match job { Job::Gift(g) => { id = g.id; (true, Some((g.line, g.out, g.rx))) } Job::Wish(_) => (false, None) };
+    loop {
+        let (line, open) = match open.take() {
+            Some((line, out, rx)) => (line, Some((out, rx))),
+            None => (link.wait_for(|l| l.as_ref().is_some_and(|l| Some(l.conn.stable_id()) != last)).await.context("sesi berakhir")?.clone().context("sesi berakhir")?, None),
+        };
+        last = Some(line.conn.stable_id());
+        let r = async {
+            let accepted = open.is_some();
+            let (mut out, mut rx) = match open { Some(o) => o, None => { let (tx, rx) = line.conn.open_bi().await?; (Out::new(tx), rx) } };
+            if let Some(load) = &load {
+                write_msg(&mut out.tx, &Errand::Send { id }).await?;
+                push(&line, &mut out, rx, load, &tell).await?;
+                return Ok(News::Done { what: load.label(), skipped: load.skipped.load(Relaxed), place: None });
             }
+            if gift { if !accepted { write_msg(&mut out.tx, &Errand::Take { id }).await?; } } else {
+                if inbox.item == 0 && inbox.part.is_none() { news(News::Choosing); }
+                write_msg(&mut out.tx, &Errand::Fetch { id, folder }).await?;
+            }
+            let got = pull(&mut out, &mut rx, &mut inbox, &tell).await;
+            // Alirannya diputus dari sana, bukan oleh jaringan.
+            if got.is_err() && matches!(timeout(Duration::ZERO, rx.received_reset()).await, Ok(Ok(Some(_)))) { bail!("dibatalkan di PC tujuan"); }
+            if !got? { return Ok(News::Idle); }
+            Ok(News::Done { what: inbox.label(), skipped: inbox.skipped, place: inbox.first.clone() })
         }.await;
         match r {
             // Yang mati sambungannya, bukan kirimannya.
@@ -537,6 +676,9 @@ async fn work(link: &mut watch::Receiver<Option<Line>>, waiting: &UnboundedRecei
         }
     }
 }
+
+/// Nomor kiriman, yang tetap sama saat dilanjutkan.
+fn fresh_id() -> Result<u64> { Ok(u64::from_le_bytes(rf_net::SecretKey::generate().to_bytes()[..8].try_into()?)) }
 
 /// Menampilkan file di pengelola file sistem.
 #[cfg(not(target_os = "android"))]
@@ -551,7 +693,7 @@ pub fn reveal(p: &Path) {
 // ---------------------------------------------------------------- sisi host
 
 #[cfg(not(target_os = "android"))]
-pub use host::{Office, serve};
+pub use host::{Move, Office, serve};
 
 #[cfg(not(target_os = "android"))]
 mod host {
@@ -560,16 +702,40 @@ mod host {
     use crate::control::Control;
     use crate::store;
     use rf_net::EndpointId;
-    use std::sync::OnceLock;
+    use std::collections::VecDeque;
+    use std::sync::{OnceLock, atomic::AtomicBool};
     use tokio::sync::Mutex as Slot;
+
+    /// Satu kiriman, untuk dibaca orang di PC ini. `stop`: ia yang memulainya, jadi ia juga bisa membatalkannya.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Move { pub title: String, pub detail: String, pub part: Option<f32>, pub stop: bool }
+
+    impl Move {
+        fn over(title: String) -> Self { Self { title, detail: String::new(), part: None, stop: false } }
+        fn running(verb: &str, name: &str, done: u64, total: u64, rate: Rate, stop: bool) -> Self {
+            let total = total.max(done);
+            Self { title: format!("{verb} {}", short(name)), detail: tale(done, total, rate), part: Some(done as f32 / total.max(1) as f32), stop }
+        }
+        /// Satu baris pendek.
+        pub fn brief(&self) -> String { self.part.map_or_else(|| self.title.clone(), |p| format!("{}, {}%", self.title, (p * 100.0) as u32)) }
+    }
+
+    /// Milik tamu yang mana, kabar kedua jalurnya, dan kiriman terakhir yang tiba.
+    struct Seen { who: EndpointId, moves: [Option<Move>; 2], last: Option<PathBuf> }
+
+    /// Yang ingin dikirim orang di PC ini, sampai diterima, ditolak, atau dibatalkannya.
+    struct Given { id: u64, to: EndpointId, load: Load, gone: Notify, /** Hanya satu aliran yang mengantarnya dalam satu waktu. */ busy: Slot<()> }
 
     /// Kiriman yang belum selesai bertahan di sini selama sesinya terputus.
     #[derive(Default)]
     pub struct Office {
         inbox: Slot<Option<(EndpointId, u64, Inbox)>>,
         outbox: Slot<Option<(EndpointId, u64, Arc<Load>)>>,
-        /// Milik tamu yang mana, kabarnya, dan kiriman terakhir yang tiba.
-        seen: Mutex<Option<(EndpointId, String, Option<PathBuf>)>>,
+        seen: Mutex<Option<Seen>>,
+        gifts: Mutex<VecDeque<Arc<Given>>>,
+        added: Notify,
+        /// Tamu yang bisa ditawari file; versi lama tidak bisa.
+        taker: Mutex<Option<EndpointId>>,
         /// Untuk pengujian: folder tujuan, pengganti pemilih file, dan pengganti clipboard.
         pub dir: OnceLock<PathBuf>,
         pub preset: OnceLock<Vec<PathBuf>>,
@@ -578,14 +744,54 @@ mod host {
 
     impl Office {
         /// Yang sedang atau terakhir dipindahkan tamu itu, untuk orang di PC ini.
-        pub fn line(&self, who: EndpointId) -> String { self.seen.lock().unwrap().as_ref().filter(|s| s.0 == who).map(|s| s.1.clone()).unwrap_or_default() }
-        fn say(&self, who: EndpointId, line: String, last: Option<PathBuf>) { *self.seen.lock().unwrap() = Some((who, line, last)); }
+        pub fn moves(&self, who: EndpointId) -> Vec<Move> { self.seen.lock().unwrap().as_ref().filter(|s| s.who == who).map(|s| s.moves.iter().flatten().cloned().collect()).unwrap_or_default() }
+
+        fn say(&self, who: EndpointId, l: Lane, m: Option<Move>) { self.edit(who, |s| s.moves[l as usize] = m); }
+        fn edit(&self, who: EndpointId, f: impl FnOnce(&mut Seen)) {
+            let mut s = self.seen.lock().unwrap();
+            if s.as_ref().is_none_or(|s| s.who != who) { *s = None; }
+            f(s.get_or_insert(Seen { who, moves: [None, None], last: None }));
+        }
+
+        pub fn can_give(&self, to: EndpointId) -> bool { *self.taker.lock().unwrap() == Some(to) }
+
+        /// Menawarkan file ke tamu. Menyusun daftarnya bisa lama bila foldernya besar.
+        pub fn give(&self, to: EndpointId, chosen: &[PathBuf]) {
+            let load = match Load::of(chosen) { Ok(l) => l, Err(e) => return self.say(to, Lane::Get, Some(Move::over(capital(&format!("{e:#}"))))) };
+            let Ok(id) = fresh_id() else { return };
+            self.gifts.lock().unwrap().push_back(Arc::new(Given { id, to, load, gone: Notify::new(), busy: Slot::default() }));
+            self.waiting(to);
+            self.added.notify_waiters();
+        }
+
+        fn first(&self, to: EndpointId) -> Option<Arc<Given>> { self.gifts.lock().unwrap().iter().find(|g| g.to == to).cloned() }
+        fn find(&self, to: EndpointId, id: u64) -> Option<Arc<Given>> { self.gifts.lock().unwrap().iter().find(|g| g.to == to && g.id == id).cloned() }
+        fn forget(&self, id: u64) { self.gifts.lock().unwrap().retain(|g| g.id != id); }
+
+        /// Kabar tawaran terdepan, bila belum ada yang berjalan di jalur itu.
+        fn waiting(&self, to: EndpointId) {
+            let Some(g) = self.first(to) else { return };
+            self.edit(to, |s| {
+                let m = &mut s.moves[Lane::Get as usize];
+                if m.as_ref().is_none_or(|m| m.part.is_none()) { *m = Some(Move { title: format!("Ditawarkan: {}", short(&g.load.label())), detail: format!("{}, menunggu diterima", amount(g.load.bytes as f64)), part: None, stop: true }); }
+            });
+        }
+
+        /// Orang di PC ini membatalkan yang sedang ditawarkan atau dikirimnya.
+        pub fn withdraw(&self, to: EndpointId) {
+            let Some(g) = self.first(to) else { return };
+            self.forget(g.id);
+            self.say(to, Lane::Get, None);
+            g.gone.notify_waiters();
+            self.waiting(to);
+        }
 
         /// Tamunya pergi dan tidak akan melanjutkan.
         pub async fn clear(&self) {
             self.inbox.lock().await.take();
             self.outbox.lock().await.take();
-            self.seen.lock().unwrap().take();
+            self.gifts.lock().unwrap().clear();
+            (*self.seen.lock().unwrap(), *self.taker.lock().unwrap()) = (None, None);
         }
     }
 
@@ -608,6 +814,12 @@ mod host {
         match errand {
             Errand::Copied(c) => return clip::take(&mut out, &mut rx, c, side, shares).await,
             Errand::Watch { fresh } => return clip::answer(line, &mut out, rx, fresh, side, shares).await,
+            // Dimulai orang di PC ini, jadi tidak bergantung pada izin mengendalikan.
+            Errand::Wait => return offer(line, &mut out, rx, office).await,
+            Errand::Take { id } => return match office.find(key, id) {
+                Some(g) => { let _busy = g.busy.lock().await; deliver(line, &mut out, rx, office, &g).await }
+                None => { write_msg(&mut out.tx, &Parcel::Nothing { reason: "kiriman itu sudah dibatalkan di sana".into() }).await?; out.finish(); Ok(()) }
+            },
             _ => {}
         }
         if !control.input() {
@@ -617,6 +829,7 @@ mod host {
         }
         // Izin yang dicabut di tengah jalan menghentikan kirimannya juga.
         let revoked = async { while control.input() { sleep(Duration::from_millis(200)).await; } };
+        let meter = Meter::new();
         match errand {
             Errand::Send { id } => {
                 let mut slot = office.inbox.lock().await;
@@ -625,17 +838,17 @@ mod host {
                     *slot = Some((key, id, Inbox::new(dir, false)));
                 }
                 let Some((_, _, inbox)) = slot.as_mut() else { return Ok(()) };
-                let tell = |name: &str, done: u64, total: u64| office.say(key, format!("Menerima {name}, {}%", percent(done, total)), None);
+                let tell = |name: &str, done: u64, total: u64| office.say(key, Lane::Send, Some(Move::running("Menerima", name, done, total, meter.read(done, total), false)));
                 let r = tokio::select! { r = pull(&mut out, &mut rx, inbox, &tell) => r, _ = revoked => {
                     let _ = write_msg(&mut out.tx, &Receipt::Failed { reason: DENIED.into() }).await;
                     out.finish();
                     Err(anyhow::anyhow!(DENIED))
                 } };
                 match &r {
-                    Ok(_) => office.say(key, format!("Diterima: {}", inbox.label()), inbox.first.clone()),
+                    Ok(_) => office.edit(key, |s| (s.moves[Lane::Send as usize], s.last) = (Some(Move::over(format!("Diterima: {}", inbox.label()))), inbox.first.clone())),
                     // Disimpan untuk dilanjutkan.
                     Err(_) if line.conn.close_reason().is_some() => return r.map(drop),
-                    Err(_) => office.say(key, String::new(), None),
+                    Err(_) => office.say(key, Lane::Send, None),
                 }
                 *slot = None;
                 r.map(drop)
@@ -661,24 +874,68 @@ mod host {
                         l
                     }
                 };
-                let tell = |name: &str, done: u64, total: u64| office.say(key, format!("Mengirim {name}, {}%", percent(done, total)), None);
+                let tell = |name: &str, done: u64, total: u64| office.say(key, Lane::Get, Some(Move::running("Mengirim", name, done, total, meter.read(done, total), false)));
                 let r = tokio::select! { r = push(line, &mut out, rx, &load, &tell) => r, _ = revoked => Err(anyhow::anyhow!(DENIED)) };
                 match &r {
-                    Ok(()) => office.say(key, format!("Diambil: {}", load.label()), None),
+                    Ok(()) => office.say(key, Lane::Get, Some(Move::over(format!("Diambil: {}", load.label())))),
                     Err(_) if line.conn.close_reason().is_some() => return r,
-                    Err(_) => office.say(key, String::new(), None),
+                    Err(_) => office.say(key, Lane::Get, None),
                 }
                 *slot = None;
                 r
             }
             Errand::Reveal => {
-                let last = office.seen.lock().unwrap().as_ref().filter(|s| s.0 == key).and_then(|s| s.2.clone());
+                let last = office.seen.lock().unwrap().as_ref().filter(|s| s.who == key).and_then(|s| s.last.clone());
                 if let Some(p) = last { reveal(&p); }
                 out.finish();
                 Ok(())
             }
-            Errand::Copied(_) | Errand::Watch { .. } => unreachable!("sudah dijawab di atas"),
+            Errand::Copied(_) | Errand::Watch { .. } | Errand::Wait | Errand::Take { .. } => unreachable!("sudah dijawab di atas"),
         }
+    }
+
+    /// Viewer siap menerima tawaran berikutnya.
+    async fn offer(line: &Line, out: &mut Out, rx: RecvStream, office: &Office) -> Result<()> {
+        let key = line.conn.remote_id();
+        *office.taker.lock().unwrap() = Some(key);
+        loop {
+            // Didaftarkan sebelum melihat, supaya yang datang di antaranya tidak terlewat.
+            let added = office.added.notified();
+            let Some(g) = office.first(key) else { tokio::select! { _ = added => continue, _ = out.tx.stopped() => return Ok(()) } };
+            // Permintaan ini bisa mendahului penolakan di aliran sebelumnya, yang masih memegangnya.
+            let _busy = g.busy.lock().await;
+            if office.find(key, g.id).is_none() { continue; }
+            office.waiting(key);
+            write_msg(&mut out.tx, &Parcel::Offer { id: g.id, what: g.load.label(), bytes: g.load.bytes }).await?;
+            return deliver(line, out, rx, office, &g).await;
+        }
+    }
+
+    async fn deliver(line: &Line, out: &mut Out, rx: RecvStream, office: &Office, g: &Given) -> Result<()> {
+        let (taken, meter) = (AtomicBool::new(false), Meter::new());
+        let tell = |name: &str, done: u64, total: u64| { taken.store(true, Relaxed); office.say(g.to, Lane::Get, Some(Move::running("Mengirim", name, done, total, meter.read(done, total), true))); };
+        let r = tokio::select! {
+            r = push(line, out, rx, &g.load, &tell) => r,
+            // Sudah dicatat di `withdraw`; melepas alirannya mengabari viewer.
+            _ = g.gone.notified() => return Ok(()),
+        };
+        let name = short(&g.load.label());
+        let end = match &r {
+            Ok(()) => format!("Terkirim: {name}"),
+            // Bertahan untuk dilanjutkan, atau ditawarkan lagi.
+            Err(_) if line.conn.close_reason().is_some() => return r,
+            Err(e) => match (e.downcast_ref::<Said>(), taken.load(Relaxed)) {
+                (Some(s), _) if s.0.is_empty() => format!("Ditolak: {name}"),
+                (Some(s), _) => format!("Tidak sampai: {}", s.0),
+                (None, true) => format!("Dibatalkan di sana: {name}"),
+                // Belum sempat dijawab, misalnya karena viewer sedang mengambil file lain.
+                (None, false) => return r,
+            },
+        };
+        office.forget(g.id);
+        office.say(g.to, Lane::Get, Some(Move::over(end)));
+        office.waiting(g.to);
+        Ok(())
     }
 }
 
@@ -745,5 +1002,25 @@ pub(crate) mod tests {
     fn numbers_read_naturally() {
         assert_eq!([amount(0.0), amount(1_540.0), amount(12_340_000.0), amount(999e6), amount(2.5e9)], ["0 KB", "2 KB", "12,3 MB", "999 MB", "2,5 GB"]);
         assert_eq!([percent(0, 0), percent(999, 1000), percent(5, 5), percent(9, 5)], [100, 99, 100, 100]);
+        let left = |s| remaining(Duration::from_secs(s));
+        assert_eq!([left(0), left(4), left(5), left(41), left(55), left(56), left(89), left(150)], ["hampir selesai", "hampir selesai", "sisa 5 detik", "sisa 45 detik", "sisa 55 detik", "sisa 1 menit", "sisa 1 menit", "sisa 3 menit"]);
+        assert_eq!([left(3569), left(3570), left(3600), left(7500), left(172_799), left(u64::MAX / 2)], ["sisa 59 menit", "sisa 1 jam", "sisa 1 jam", "sisa 2 jam 5 menit", "sisa 48 jam", "sisa lebih dari 2 hari"]);
+        assert_eq!(tale(430, 1000, Rate::default()), "43% dari 1 KB");
+        assert_eq!(tale(516_000_000, 1_200_000_000, Rate { speed: 12_300_000.0, left: Some(Duration::from_secs(170)) }), "43% dari 1,2 GB, 12,3 MB/dtk, sisa 3 menit");
+        assert_eq!(short("laporan.pdf"), "laporan.pdf");
+        assert_eq!(short("laporan-keuangan-tahunan-cabang-surabaya-final.pdf"), "laporan-keuangan-t\u{2026}aya-final.pdf");
+    }
+
+    #[test]
+    fn speed_and_time_left_settle_down() {
+        let m = Meter::new();
+        assert_eq!(m.read(0, 1_000_000), Rate::default());
+        let mut r = Rate::default();
+        for n in 1..=9 { std::thread::sleep(Duration::from_millis(250)); r = m.read(n * 25_000, 1_000_000); }
+        // Timer Windows bisa terlambat, jadi batasnya longgar.
+        assert!((60_000.0..105_000.0).contains(&r.speed), "{r:?}");
+        assert!(r.left.is_some_and(|l| (6..=13).contains(&l.as_secs())), "{r:?}");
+        // Mulai dari awal lagi, misalnya karena filenya berubah: angkanya tidak boleh ngawur.
+        assert_eq!(m.read(10, 1_000_000), Rate::default());
     }
 }

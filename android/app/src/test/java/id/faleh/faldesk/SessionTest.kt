@@ -1,5 +1,6 @@
 package id.faleh.faldesk
 
+import android.content.pm.ActivityInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -101,5 +102,26 @@ class SessionTest {
 
     @Test fun onlyPicturesLargerThanAPhotoAreShrunk() {
         for ((w, h, by) in listOf(Triple(1080, 2400, 1), Triple(4000, 3000, 1), Triple(8000, 6000, 2), Triple(16320, 12240, 4), Triple(1, 50000, 1))) assertEquals("$w x $h", by, Clip.shrink(w, h))
+    }
+
+    /** Layar HP 720x1600 yang tegak: gambar 720x405, kursornya tetap sampai ke semua sudut. */
+    @Test fun uprightPhoneShowsTheWholePicture() {
+        val p = port()
+        p.zoomBy(3f, 1200f, 600f)
+        p.area(720, 1600, 1600)
+        assertTrue("kursor hilang saat HP diputar", p.cursorX in -0.1f..720.1f && p.cursorY in -0.1f..1600.1f)
+        p.zoomBy(0.01f, 0f, 0f)
+        assertEquals(405f, p.baseHeight, 0.01f)
+        assertEquals("di tengah", (1600f - 405f) / 2, p.y, 0.01f)
+        repeat(500) { p.nudge(7f, 7f) }
+        assertEquals(65535 to 65535, p.cursor)
+    }
+
+    @Test fun turningUpsideDownTwiceComesBack() {
+        for (rotation in 0..3) {
+            val once = MainActivity.upsideDown(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, rotation)
+            assertEquals("berlawanan dari yang tampil", if (rotation < 2) ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, once)
+            for (now in listOf(once, ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)) assertEquals(now, MainActivity.upsideDown(MainActivity.upsideDown(now, rotation), rotation))
+        }
     }
 }

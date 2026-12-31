@@ -4,6 +4,7 @@ use crate::files::{self, News};
 use crate::host;
 use crate::paint::{Paint, decode_loop};
 use crate::viewer::{self, Pass, SHOW_QUEUE, Shared, Show, Status, Target};
+use rf_media::bar::{Lane, Wish};
 use anyhow::{Context, Result, ensure};
 use rf_media::convert::{Converter, Direction, rect};
 use rf_media::synth::{SIZE, Synth, page, psnr, view};
@@ -15,7 +16,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
-pub struct Plan { pub spec: Spec, pub secs: u64, pub cut_secs: u64, /** Transfer sebesar ini selama layar bergulir. */ pub file_mb: u64, /** Dari viewer ke host. */ pub back: bool }
+pub struct Plan { pub spec: Spec, pub secs: u64, pub cut_secs: u64, /** Transfer sebesar ini selama layar bergulir. */ pub file_mb: u64, /** Dari viewer ke host. */ pub back: bool, /** Dua arah sekaligus. */ pub both: bool }
 
 struct Seen { shots: Vec<(u64, u64)>, sharpness: f64 }
 
@@ -59,14 +60,17 @@ pub async fn run(plan: Plan) -> Result<()> {
     });
 
     let (wish, wishes) = tokio::sync::mpsc::unbounded_channel();
-    let moved = Arc::new(std::sync::Mutex::new(None));
+    let moved = Arc::new(std::sync::Mutex::new(vec![]));
     let (m, asked) = (moved.clone(), Instant::now());
-    let mover = tokio::spawn(files::run(shared.link.subscribe(), wishes, Default::default(), dir.join("tiba"), move |n| match n {
-        News::Done { .. } => *m.lock().unwrap() = Some(asked.elapsed()),
+    let mover = tokio::spawn(files::run(shared.link.subscribe(), wishes, Default::default(), dir.join("tiba"), move |l, n| match n {
+        News::Done { .. } => m.lock().unwrap().push((l, asked.elapsed())),
         News::Failed(e) => println!("  transfer gagal: {e}"),
         _ => {}
     }));
-    if plan.file_mb > 0 { wish.send(if plan.back { rf_media::bar::Wish::Send(vec![file]) } else { rf_media::bar::Wish::Fetch { folder: false } })?; }
+    if plan.file_mb > 0 {
+        if plan.back || plan.both { wish.send(Wish::Send(vec![file]))?; }
+        if !plan.back || plan.both { wish.send(Wish::Fetch { folder: false })?; }
+    }
 
     let t = Instant::now();
     let mut peak = 0;
@@ -105,8 +109,9 @@ pub async fn run(plan: Plan) -> Result<()> {
         prev * 8 / 1000 / plan.secs, peak * 8 / 1000, shared.key_requests.load(Relaxed), connects.load(Relaxed), back.unwrap_or_else(|| "-".into()), seen.sharpness,
     );
     if plan.file_mb > 0 {
-        let took = *moved.lock().unwrap();
-        println!("  file {} MB: {}", plan.file_mb, took.map_or("belum selesai".into(), |t| format!("{:.1} dtk, rata-rata {:.1} MB/dtk", t.as_secs_f64(), plan.file_mb as f64 / t.as_secs_f64())));
+        let took = moved.lock().unwrap();
+        for (l, t) in took.iter() { println!("  {} {} MB: {:.1} dtk, rata-rata {:.1} MB/dtk", if *l == Lane::Send { "kirim" } else { "ambil" }, plan.file_mb, t.as_secs_f64(), plan.file_mb as f64 / t.as_secs_f64()); }
+        if took.len() < 1 + plan.both as usize { println!("  file {} MB: ada yang belum selesai", plan.file_mb); }
     }
     Ok(())
 }

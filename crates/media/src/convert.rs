@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::Interface;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Direction { RgbToYuv, YuvToRgb }
+pub enum Direction { RgbToYuv, YuvToRgb, /** Warnanya tetap, gambarnya diputar searah jarum jam. */ Turn(D3D11_VIDEO_PROCESSOR_ROTATION) }
 
 /// Konversi warna dan penskalaan oleh unit video GPU, tanpa menyentuh CPU.
 pub struct Converter {
@@ -29,7 +29,7 @@ impl Converter {
             Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
         };
         let (rgb, yuv) = (DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
-        let (from, to) = if dir == Direction::RgbToYuv { (rgb, yuv) } else { (yuv, rgb) };
+        let (from, to) = match dir { Direction::RgbToYuv => (rgb, yuv), Direction::YuvToRgb => (yuv, rgb), Direction::Turn(_) => (rgb, rgb) };
         unsafe {
             let list = vdev.CreateVideoProcessorEnumerator(&desc)?;
             let vp = vdev.CreateVideoProcessor(&list, 0)?;
@@ -37,6 +37,12 @@ impl Converter {
             vctx.VideoProcessorSetOutputColorSpace1(&vp, to);
             // Driver suka menambah denoise/penajaman sendiri yang merusak teks.
             vctx.VideoProcessorSetStreamAutoProcessingMode(&vp, 0, false);
+            if let Direction::Turn(by) = dir {
+                let mut caps = D3D11_VIDEO_PROCESSOR_CAPS::default();
+                list.GetVideoProcessorCaps(&mut caps)?;
+                anyhow::ensure!(caps.FeatureCaps & D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION.0 as u32 != 0, "GPU tidak bisa memutar gambar");
+                vctx.VideoProcessorSetStreamRotation(&vp, 0, true, by);
+            }
             Ok(Self { vdev, vctx, list, vp })
         }
     }

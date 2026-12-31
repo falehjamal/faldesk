@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
+import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -27,6 +28,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -48,10 +50,13 @@ class MainActivity : Activity() {
 
     private var session: SessionView? = null
     private var size = 16 to 9
+
+    /** Monitor PC tujuan sedang hitam atau tidak; `null` bila tidak bisa dihitamkan. */
+    private var dark: Boolean? = null
     private var back: OnBackInvokedCallback? = null
     private var backAt = 0L
     private lateinit var updater: Updater
-    private val files = Files(this, { session?.moving(it) }) { if (!started) away() }
+    private val files = Files(this, { text, percent -> session?.moving(text, percent) }) { if (!started) away() }
     private lateinit var clip: Clip
     private var started = false
     private val leave = Runnable { Core.disconnect() }
@@ -105,7 +110,7 @@ class MainActivity : Activity() {
             Event.Size -> { size = text.split('x').let { (w, h) -> w.toInt() to h.toInt() }; session?.resize(size) }
             Event.Connected -> { busy(false, ""); if (session == null) open(); session?.say("Terhubung") }
             Event.Live -> session?.say(text)
-            Event.Access -> text.split(' ').let { session?.access("kendali" in it, "file" in it, "clip" in it) }
+            Event.Access -> text.split(' ').let { dark = if ("gelap" in it) true else if ("terang" in it) false else null; files.canMove = "file" in it; session?.access("kendali" in it, "file" in it, "clip" in it) }
             Event.Files -> files.on(text)
             Event.Clip -> clip.on(text)
             Event.Lost -> session?.say("Terputus, menyambung ulang...")
@@ -241,17 +246,33 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- sesi
 
     private fun open() {
-        val view = SessionView(this, size, files::menu, clip::paste)
+        val view = SessionView(this, size, files::menu, clip::paste, ::turn)
         session = view
         home.visibility = View.GONE
         updater.busy = true
         addContentView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        requestedOrientation = getPreferences(MODE_PRIVATE).getInt(FACING, ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
         // Keyboard menutupi gambar, tidak mengecilkannya; SessionView menggeser sendiri.
         if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideBars()
         if (Build.VERSION.SDK_INT >= 33) back = OnBackInvokedCallback(::goBack).also { onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it) }
+    }
+
+    /** Arah layar HP, yang berlaku juga untuk sesi berikutnya, dan monitor PC tujuan. */
+    private fun turn(at: View) {
+        PopupMenu(this, at).apply {
+            fun add(label: String, to: () -> Int) = menu.add(label).setOnMenuItemClickListener {
+                requestedOrientation = to()
+                getPreferences(MODE_PRIVATE).edit().putInt(FACING, requestedOrientation).apply()
+                true
+            }
+            add("Landscape") { ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE }
+            add("Portrait") { ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+            @Suppress("DEPRECATION") // Penggantinya baru ada di Android 11.
+            add("Balik 180°") { upsideDown(requestedOrientation, windowManager.defaultDisplay.rotation) }
+            dark?.let { on -> menu.add(if (on) "Tampilkan lagi layar PC itu" else "Hitamkan layar PC itu").setOnMenuItemClickListener { Core.darken(!on); true } }
+        }.show()
     }
 
     private fun hideBars() { if (Build.VERSION.SDK_INT >= 30) window.insetsController?.hide(WindowInsets.Type.systemBars()) }
@@ -289,4 +310,17 @@ class MainActivity : Activity() {
     override fun onBackPressed() { if (session != null) goBack() else @Suppress("DEPRECATION") super.onBackPressed() }
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+
+    companion object {
+        private const val FACING = "arah"
+
+        /** Kebalikan dari yang tampil. [rotation] hanya dilihat selama arahnya masih dipilih sensor. */
+        fun upsideDown(now: Int, rotation: Int) = when (now) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+            ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+            else -> if (rotation == Surface.ROTATION_180 || rotation == Surface.ROTATION_270) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+        }
+    }
 }

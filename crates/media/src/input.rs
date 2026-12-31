@@ -42,6 +42,8 @@ impl Injector {
             }
             Input::ReleaseAll => self.release_all(),
             Input::Text(c) => text(c),
+            // Dikerjakan host sendiri, bukan sebagai input.
+            Input::Dark(_) => {}
         }
     }
 

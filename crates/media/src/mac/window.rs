@@ -4,7 +4,7 @@
 //! AppKit hanya boleh disentuh dari thread utama, jadi jendela disimpan di sana
 //! dan pihak lain memegang nomornya saja.
 use crate::bar::to_host;
-pub use crate::bar::{Act, Bar, Click, Moving, Tone, VideoSize, Wish};
+pub use crate::bar::{Act, Bar, Click, LANES, Lane, Moving, Tone, VideoSize, Wish, offers, summary};
 use crate::h264;
 use crate::keys::{COMMAND, CONTROL, Keyboard, Wheel};
 use anyhow::{Context, Result, ensure};
@@ -18,7 +18,7 @@ use objc2_core_foundation::{CFMutableDictionary, CFRetained, kCFBooleanTrue};
 use objc2_core_media::*;
 use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL};
 use rf_proto::msg::{Button, Input};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::ptr::{self, NonNull};
@@ -47,14 +47,15 @@ fn confirm(mtm: MainThreadMarker, title: &str, text: &str, yes: &str) -> bool {
 /// Klik yang bukan input untuk PC tujuan.
 type OnClick = Arc<dyn Fn(Click) + Send + Sync>;
 
-struct Live { window: Retained<NSWindow>, bar: Bar, view: Retained<View>, /** Tombol File di bilah judul. */ file: Retained<NSTitlebarAccessoryViewController>, _delegate: Retained<Delegate> }
+struct Live { window: Retained<NSWindow>, bar: Bar, view: Retained<View>, /** Tombol File di bilah judul. */ file: Retained<NSTitlebarAccessoryViewController>, /** Sedang menerima file yang diseret. */ drops: Cell<bool>, _delegate: Retained<Delegate> }
 
 impl Live {
     fn refresh(&self) {
         self.window.setSubtitle(&subtitle(&self.bar));
-        let files = self.bar.0.lock().unwrap().files;
-        if self.file.isHidden() != files { return; }
-        self.file.setHidden(!files);
+        // Tawaran dari sana dijawab lewat tombol ini, juga bila hanya boleh melihat.
+        let (files, news) = { let i = self.bar.0.lock().unwrap(); (i.files, i.dark.is_some() || i.moving.iter().any(|m| m.is_some())) };
+        self.file.setHidden(!files && !news);
+        if self.drops.replace(files) == files { return; }
         // SAFETY: konstanta sistem yang selalu ada sejak macOS 10.13.
         if files { self.view.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }])); } else { self.view.unregisterDraggedTypes(); }
     }
@@ -101,7 +102,9 @@ fn subtitle(bar: &Bar) -> Retained<NSString> {
     let i = bar.0.lock().unwrap();
     let mut t = i.status.clone();
     if i.view_only { t += "   Hanya melihat"; }
-    if let Some(m) = &i.moving { t += "   "; t += &m.text; }
+    if i.dark == Some(true) { t += "   Layar di sana hitam"; }
+    if i.moving.iter().any(|m| m.is_some()) { t += "   "; t += &summary(&i.moving); }
+    if offers(&i.moving, Act::Accept) { t += ". Jawab lewat tombol File"; }
     NSString::from_str(&t)
 }
 
@@ -154,7 +157,7 @@ fn build(mtm: MainThreadMarker, id: u64, title: &str, (w, h): (u32, u32), bar: B
     window.center();
     window.makeKeyAndOrderFront(None);
     window.makeFirstResponder(Some(&view));
-    OPEN.with_borrow_mut(|o| o.insert(id, Live { window, bar, view, file, _delegate: delegate }));
+    OPEN.with_borrow_mut(|o| o.insert(id, Live { window, bar, view, file, drops: Cell::new(false), _delegate: delegate }));
     Video { layer: Layer(layer), format: Mutex::default() }
 }
 
@@ -359,7 +362,15 @@ struct DelegateState { id: u64, view: Retained<View>, bar: Bar }
 
 /// Isi menu tombol File; nomornya menjadi `tag`.
 const MENU: [&str; 4] = ["Kirim file...", "Kirim folder...", "Ambil file dari komputer itu...", "Ambil folder dari komputer itu..."];
-const ACT: isize = 9;
+/// Tombol kedua jalur transfer di menu yang sama: nomor ini, ditambah letaknya di sini.
+const ACT: isize = 10;
+/// Menghitamkan monitor di sana, atau menampilkannya lagi.
+const DARK: isize = 8;
+const LIGHT: isize = 9;
+const ACTS: [(Lane, Act, &str); 6] = [
+    (Lane::Get, Act::Accept, "Terima file itu"), (Lane::Get, Act::Refuse, "Tolak"), (Lane::Send, Act::Stop, "Batalkan pengiriman"),
+    (Lane::Get, Act::Stop, "Batalkan pengambilan"), (Lane::Send, Act::Show, "Tunjukkan di komputer itu"), (Lane::Get, Act::Show, "Tunjukkan file"),
+];
 
 define_class!(
     // SAFETY: NSObject tidak punya syarat penurunan, dan kelas ini tidak punya `Drop`.
@@ -384,8 +395,10 @@ define_class!(
                 item.setTag(tag);
                 menu.addItem(&item);
             };
-            match self.act() { Some(Act::Stop) => add("Batalkan transfer", ACT), Some(Act::Show) => add("Tunjukkan file", ACT), None => {} }
-            for (n, t) in MENU.iter().enumerate() { add(t, n as isize); }
+            let (files, dark, now) = { let i = self.ivars().bar.0.lock().unwrap(); (i.files, i.dark, ACTS.map(|(l, a, _)| i.moving[l as usize].as_ref().is_some_and(|m| m.acts.contains(&a)))) };
+            for (n, on) in now.into_iter().enumerate() { if on { add(ACTS[n].2, ACT + n as isize); } }
+            if files { for (n, t) in MENU.iter().enumerate() { add(t, n as isize); } }
+            if let Some(on) = dark { if on { add("Tampilkan lagi layar di sana", LIGHT) } else { add("Hitamkan layar di sana", DARK) } }
             let below = if button.isFlipped() { button.bounds().size.height + 4.0 } else { -4.0 };
             menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, below), Some(button));
         }
@@ -394,7 +407,8 @@ define_class!(
         fn pick_files(&self, item: &NSMenuItem) {
             let click = self.ivars().view.ivars().click.clone();
             match item.tag() {
-                ACT => if let Some(a) = self.act() { click(Click::Act(a)); },
+                n if n >= ACT => { let (l, a, _) = ACTS[(n - ACT) as usize]; click(Click::Act(l, a)); }
+                n @ (DARK | LIGHT) => click(Click::Dark(n == DARK)),
                 n @ (0 | 1) => crate::pick::choose_then(n == 1, "Kirim ke komputer tujuan", move |p| click(Click::Wish(Wish::Send(p)))),
                 n => click(Click::Wish(Wish::Fetch { folder: n == 3 })),
             }
@@ -410,7 +424,7 @@ define_class!(
 
         #[unsafe(method(windowShouldClose:))]
         fn window_should_close(&self, _: &NSWindow) -> bool {
-            self.act() != Some(Act::Stop) || confirm(self.mtm(), "Putuskan sesi?", "Transfer file belum selesai dan akan dibatalkan.", "Putuskan")
+            !offers(&self.ivars().bar.0.lock().unwrap().moving, Act::Stop) || confirm(self.mtm(), "Putuskan sesi?", "Transfer file belum selesai dan akan dibatalkan.", "Putuskan")
         }
 
         #[unsafe(method(windowWillClose:))]
@@ -426,7 +440,6 @@ define_class!(
 
 impl Delegate {
     fn front(&self, on: bool) { (self.ivars().view.ivars().click)(Click::Front(on)); }
-    fn act(&self) -> Option<Act> { self.ivars().bar.0.lock().unwrap().moving.as_ref().and_then(|m| m.act) }
 
     fn new(mtm: MainThreadMarker, id: u64, view: Retained<View>, bar: Bar) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(DelegateState { id, view, bar });

@@ -58,7 +58,15 @@ object Core {
     /** Mengambil file atau folder, yang dipilih di layar PC tujuan. */
     external fun fetchFiles(folder: Boolean)
     external fun revealFiles()
-    external fun stopFiles()
+
+    /** Membatalkan yang sedang dikirim ([sending]) atau diambil, atau menolak yang ditawarkan. */
+    external fun stopFiles(sending: Boolean)
+
+    /** Menerima yang ditawarkan orang di PC tujuan. */
+    external fun acceptFiles()
+
+    /** Menghitamkan monitor PC tujuan, atau menampilkannya lagi. */
+    external fun darken(on: Boolean)
 
     /** Menaruh teks UTF-8 atau gambar PNG di clipboard PC tujuan, lalu menempelkannya. Yang gagal dikabarkan lewat [Event.Clip]. */
     external fun paste(image: Boolean, data: ByteArray)

@@ -11,6 +11,7 @@ mod tray;
 
 use crate::control::{Answer, Request, Source};
 use crate::core::{Core, Join, Net, Step, To, View};
+use crate::files::Move;
 use crate::words::{pasted, to_share};
 use crate::store::{self, Look, Prefs};
 use crate::trust::Known;
@@ -71,14 +72,14 @@ struct Face {
     request: Option<Request>,
 }
 
-/// `at`: sejak kapan; `saved`: bisa masuk lagi tanpa PIN; `files`: file yang dipindahkannya.
+/// `at`: sejak kapan; `saved`: bisa masuk lagi tanpa PIN; `moves`: file yang berpindah; `takes`: bisa ditawari file.
 #[derive(Clone)]
-struct Visitor { name: String, at: Instant, link: String, saved: bool, files: String }
+struct Visitor { name: String, at: Instant, link: String, saved: bool, moves: Vec<Move>, takes: bool }
 
 impl Visitor {
     fn of(core: &Core) -> Option<Self> {
         core.guest().map(|g| Self {
-            at: g.since, saved: core.knows(&g), files: core.files(&g),
+            at: g.since, saved: core.knows(&g), moves: core.moves(&g), takes: core.can_give(&g),
             link: g.path().map_or_else(|| "...".into(), |p| format!("{}, {} ms", p.route, p.rtt.as_millis().max(1))),
             name: g.name,
         })
@@ -293,14 +294,45 @@ impl App {
         ui.add_space(6.0);
         ui.add(egui::Label::new(egui::RichText::new(&g.name).font(semi(24.0)).color(i.text)).truncate());
         ui.add_space(4.0);
-        if f.input { dim(ui, format!("Bisa memakai mouse{}, serta mengirim dan mengambil file.", if f.view.prefs.clip { ", keyboard, dan clipboard" } else { " dan keyboard" })); } else { dim(ui, format!("Hanya melihat layar {HERE}.")); }
+        // Selama ada file, tempatnya untuk progresnya.
+        if !g.moves.is_empty() {} else if f.input { dim(ui, format!("Bisa memakai mouse{}, serta mengirim dan mengambil file.", if f.view.prefs.clip { ", keyboard, dan clipboard" } else { " dan keyboard" })); } else { dim(ui, format!("Hanya melihat layar {HERE}.")); }
         ui.add_space(2.0);
         dim(ui, g.detail());
-        if g.saved { ui.add_space(2.0); dim(ui, "Bisa masuk lagi tanpa PIN."); }
-        if !g.files.is_empty() { ui.add_space(8.0); ui.add(egui::Label::new(egui::RichText::new(&g.files).font(regular(13.0)).color(i.text)).truncate()); }
+        if g.saved && g.moves.is_empty() { ui.add_space(2.0); dim(ui, "Bisa masuk lagi tanpa PIN."); }
+        for m in &g.moves { self.moving(ui, m); }
         ui.add_space(16.0);
-        if button(ui, "Putuskan", None, Kind::Danger, vec2(ui.available_width(), 40.0), true).clicked() { self.tell(Core::kick); }
-        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let w = if g.takes { (ui.available_width() - 8.0) / 2.0 } else { ui.available_width() };
+            if g.takes && button(ui, "Kirim file", None, Kind::Quiet, vec2(w, 40.0), true).clicked() { self.tell(Core::pick_to_give); }
+            if button(ui, "Putuskan", None, Kind::Danger, vec2(w, 40.0), true).clicked() { self.tell(Core::kick); }
+        });
+        let busy = g.moves.iter().any(|m| m.part.is_some());
+        ui.ctx().request_repaint_after(Duration::from_millis(if busy { 250 } else { 1000 }));
+    }
+
+    /// Satu kiriman: namanya, batang progres, lalu ukuran dan sisa waktunya.
+    fn moving(&self, ui: &mut Ui, m: &Move) {
+        let i = ink(ui);
+        ui.add_space(8.0);
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 20.0), Layout::right_to_left(Align::Center), |ui| {
+            if m.stop && icon_button(ui, Icon::Close, "Batalkan kiriman").clicked() { self.tell(Core::withdraw); }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(egui::RichText::new(&m.title).font(regular(13.0)).color(i.text)).truncate()));
+        });
+        if let Some(p) = m.part { ui.add_space(4.0); ui.add(egui::ProgressBar::new(p).desired_height(4.0).fill(i.good)); }
+        if !m.detail.is_empty() { ui.add_space(2.0); ui.add(egui::Label::new(egui::RichText::new(&m.detail).font(regular(12.0)).color(i.dim)).truncate()); }
+    }
+
+    /// File yang diseret ke jendela ini ditawarkan ke tamu.
+    fn drops(&self, ui: &Ui, f: &Face) {
+        let Some(g) = f.guest.as_ref().filter(|g| g.takes) else { return };
+        let (over, dropped): (bool, Vec<_>) = ui.input(|k| (!k.raw.hovered_files.is_empty(), k.raw.dropped_files.iter().map(|d| d.path().to_path_buf()).collect()));
+        if !dropped.is_empty() { self.tell(|c| c.give(dropped)); }
+        if !over { return; }
+        let (i, all) = (ink(ui), ui.ctx().content_rect());
+        let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("seret")));
+        p.rect_filled(all, 0, i.bg.gamma_multiply(0.92));
+        p.text(all.center(), egui::Align2::CENTER_CENTER, format!("Lepaskan untuk mengirim ke {}", g.name), semi(22.0), i.text);
     }
 
     // ------------------------------------------------------------ PC lain
@@ -447,6 +479,15 @@ impl App {
             ui.add_space(4.0);
             dim(ui, "Teks dan gambar, hanya dengan yang boleh mengendalikan.");
             ui.add_space(18.0);
+            if rf_media::cover::possible() {
+                say(ui, "Layar hitam", semi(13.5), i.text);
+                ui.add_space(4.0);
+                let dark = f.view.prefs.dark;
+                if toggle(ui, &format!("Yang mengendalikan boleh menghitamkan layar {HERE}"), dark) { self.tell(|c| c.set_dark_allowed(!dark)); }
+                ui.add_space(4.0);
+                dim(ui, "Untuk mengambil alih di sini, tekan Windows+L.");
+                ui.add_space(18.0);
+            }
             // Versi yang dibagikan sudah membawa servernya sendiri.
             if store::built_in().is_none() || f.view.server != store::built_in() {
                 say(ui, "Kode server", semi(13.5), i.text);
@@ -598,6 +639,7 @@ impl App {
         self.leave_dialog(ui, f);
         self.update_dialog(ui, f);
         self.request_dialog(ui, f);
+        self.drops(ui, f);
     }
 }
 
@@ -625,6 +667,8 @@ impl eframe::App for App {
         }
         #[cfg(windows)]
         let asked = { if self.wish.show.swap(false, Relaxed) { show(); } self.wish.quit.swap(false, Relaxed) };
+        #[cfg(windows)]
+        if self.wish.leave.swap(false, Relaxed) { return self.quit(ctx); }
         #[cfg(not(windows))]
         let asked = false;
         if self.quitting || !(closing || asked) { return; }

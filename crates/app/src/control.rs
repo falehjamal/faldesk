@@ -29,9 +29,17 @@ pub struct Control {
     trust: Mutex<Trust>,
     #[cfg(not(target_os = "android"))]
     pub files: crate::files::Office,
+    #[cfg(not(target_os = "android"))]
+    dark: Mutex<Dark>,
     #[cfg_attr(target_os = "android", allow(dead_code))]
     changed: Box<dyn Fn() + Send + Sync>,
 }
+
+/// Layar hitam: boleh atau tidak, serta siapa yang sedang memintanya dan penutupnya.
+/// Penutupnya kosong bila yang dibagikan bukan layar sungguhan.
+#[cfg(not(target_os = "android"))]
+#[derive(Default)]
+struct Dark { allowed: bool, on: Option<(EndpointId, Option<rf_media::cover::Cover>)> }
 
 /// Viewer yang sedang terhubung.
 #[derive(Clone)]
@@ -56,14 +64,18 @@ impl Control {
     pub fn new(pin: String, input: bool, trust: Trust, changed: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
             pin: Mutex::new(pin), input: input.into(), open: true.into(), askable: false.into(),
-            guest: Mutex::new(None), request: Mutex::new(None), trust: Mutex::new(trust), #[cfg(not(target_os = "android"))] files: Default::default(), changed: Box::new(changed),
+            guest: Mutex::new(None), request: Mutex::new(None), trust: Mutex::new(trust), #[cfg(not(target_os = "android"))] files: Default::default(), #[cfg(not(target_os = "android"))] dark: Default::default(), changed: Box::new(changed),
         })
     }
 
     pub fn pin(&self) -> String { self.pin.lock().unwrap().clone() }
     pub fn set_pin(&self, pin: String) { *self.pin.lock().unwrap() = pin; }
     pub fn input(&self) -> bool { self.input.load(Relaxed) }
-    pub fn set_input(&self, on: bool) { self.input.store(on, Relaxed); }
+    pub fn set_input(&self, on: bool) {
+        self.input.store(on, Relaxed);
+        #[cfg(not(target_os = "android"))]
+        if !on { self.lighten(|_| true); }
+    }
     pub fn open(&self) -> bool { self.open.load(Relaxed) }
     pub fn set_askable(&self, on: bool) { self.askable.store(on, Relaxed); }
     pub fn guest(&self) -> Option<Guest> { self.guest.lock().unwrap().clone() }
@@ -142,6 +154,8 @@ impl Control {
             if old.conn.remote_id() != key { self.trust.lock().unwrap().end_once(old.conn.remote_id()); }
             old.conn.close(CLOSE_REPLACED.into(), b"digantikan viewer lain");
         }
+        #[cfg(not(target_os = "android"))]
+        self.lighten(|k| k != key);
         (self.changed)();
     }
 
@@ -152,10 +166,51 @@ impl Control {
             let mut t = self.trust.lock().unwrap();
             // Pamit berarti selesai; selain itu jaringannya yang putus.
             if let Some(ConnectionError::ApplicationClosed(_)) = conn.close_reason() { t.end_once(key); } else { t.dropped(key, Instant::now()); }
+            drop(t);
+            // Jaringan yang putus tidak boleh memperlihatkan layarnya: tetap hitam
+            // sampai ia kembali, atau sampai orang di PC ini menekan Windows+L.
+            #[cfg(not(target_os = "android"))]
+            if !dropped(conn) { self.lighten(|k| k == key); }
         }
         (self.changed)();
     }
 }
+
+#[cfg(not(target_os = "android"))]
+impl Control {
+    /// Mengizinkan yang mengendalikan menghitamkan monitor PC ini.
+    pub fn set_dark_allowed(&self, on: bool) {
+        self.dark.lock().unwrap().allowed = on;
+        if !on { self.lighten(|_| true); }
+    }
+
+    /// Monitor sedang hitam atau tidak; `None` bila tidak bisa atau tidak boleh.
+    pub(crate) fn dark(&self, real: bool) -> Option<bool> {
+        let d = self.dark.lock().unwrap();
+        (d.allowed && self.input() && (!real || rf_media::cover::possible())).then_some(d.on.is_some())
+    }
+
+    /// `real`: yang dibagikan layar sungguhan.
+    pub(crate) fn darken(self: &Arc<Self>, g: &Guest, on: bool, real: bool) -> Result<()> {
+        if !on { self.lighten(|_| true); return Ok(()); }
+        if self.dark(real) != Some(false) { return Ok(()); }
+        let me = Arc::downgrade(self);
+        let locked = move || if let Some(c) = me.upgrade() { c.kick(); c.lighten(|_| true); };
+        let cover = real.then(|| rf_media::cover::Cover::new(&g.name, locked)).transpose()?;
+        let key = g.conn.remote_id();
+        { let mut d = self.dark.lock().unwrap(); if d.allowed && self.input() { d.on = Some((key, cover)); } }
+        // Sesinya bisa saja berakhir selagi penutupnya disiapkan.
+        if !self.is_here(key) { self.lighten(|k| k == key); }
+        Ok(())
+    }
+
+    /// Menampilkan layarnya lagi bila `whose` cocok dengan yang menghitamkannya.
+    fn lighten(&self, whose: impl FnOnce(EndpointId) -> bool) { drop(self.dark.lock().unwrap().on.take_if(|d| whose(d.0))); }
+}
+
+/// Jaringannya yang putus, jadi viewernya mungkin kembali.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn dropped(c: &Connection) -> bool { matches!(c.close_reason(), Some(ConnectionError::TimedOut | ConnectionError::Reset)) }
 
 /// Menarik permintaan yang sudah tidak ditunggu siapa pun.
 struct Withdraw<'a>(&'a Control, u64);

@@ -12,13 +12,13 @@ use jni::sys::{jboolean, jint};
 use jni::{JNIEnv, JavaVM};
 use ndk::native_window::NativeWindow;
 use rf_app::clip::{self, Board, Content};
-use rf_app::files::{self, News};
+use rf_app::files::{self, Knobs, News};
 use rf_app::store::{self, Prefs, Recent};
 use rf_app::update::{self, Offer};
 use rf_app::viewer::{self, Pass, Refused, SHOW_QUEUE, Shared, Show, Status, Target};
 use rf_app::words::{FORGOTTEN, explain, pasted};
 use rf_media::android::Player;
-use rf_media::bar::{Act, Wish};
+use rf_media::bar::{Act, Lane, Moves, Wish, summary};
 use rf_media::keys::typed;
 use rf_net::{AbortOnDrop, Missing, Node, Options, Peer, ServerCode};
 use rf_proto::files::Kind;
@@ -54,6 +54,8 @@ struct App {
     player: Player,
     session: Mutex<Option<Session>>,
     offer: Mutex<Option<Offer>>,
+    /// Kabar terakhir kedua jalur transfer.
+    moves: Mutex<Moves>,
     /// FalDesk sedang di depan.
     front: watch::Sender<bool>,
     /// Kode server diganti: jaringan dibuka ulang.
@@ -61,8 +63,8 @@ struct App {
 }
 
 /// Melepas `input` mengakhiri sesi dengan pamit. `text`: host mengenal `Input::Text`.
-/// `wish` dan `stop`: transfer file.
-struct Session { input: UnboundedSender<Input>, wish: UnboundedSender<Wish>, stop: Arc<Notify>, task: AbortHandle, shared: Shared, live: Arc<AtomicBool>, text: Arc<AtomicBool> }
+/// `wish` dan `knobs`: transfer file.
+struct Session { input: UnboundedSender<Input>, wish: UnboundedSender<Wish>, knobs: Arc<Knobs>, task: AbortHandle, shared: Shared, live: Arc<AtomicBool>, text: Arc<AtomicBool> }
 
 static APP: OnceLock<App> = OnceLock::new();
 
@@ -75,12 +77,18 @@ impl App {
         if let Some(v) = version { self.tell(Event::Update, &format!("ada\t{v}")); }
     }
 
-    /// Kabar transfer file: jenisnya, tab, lalu kalimatnya. Jenis: `jalan` bisa
-    /// dibatalkan, `di sini` dan `di sana` sudah selesai, `gagal`, atau kosong.
-    fn tell_files(&self, n: News) {
-        let here = matches!(&n, News::Done { place: Some(_), .. });
-        let text = n.shown().map(|m| format!("{}\t{}", match m.act { Some(Act::Stop) => "jalan", Some(Act::Show) if here => "di sini", Some(Act::Show) => "di sana", None => "gagal" }, m.text));
-        self.tell(Event::Files, &text.unwrap_or_default());
+    /// Kabar transfer file, dipisah tab: keadaan jalur kirim, keadaan jalur ambil,
+    /// persennya (atau -1), lalu kalimatnya. Keadaan: `tawaran` menunggu jawaban,
+    /// `jalan` bisa dibatalkan, `selesai`, `gagal`, atau kosong.
+    fn tell_files(&self, l: Lane, n: News) {
+        let mut all = self.moves.lock().unwrap();
+        all[l as usize] = n.shown();
+        let state = all.each_ref().map(|m| m.as_ref().map_or("", |m| match m.acts { [Act::Accept, ..] => "tawaran", [Act::Stop] => "jalan", [Act::Show] => "selesai", _ => "gagal" }));
+        let parts: Vec<f32> = all.iter().flatten().filter_map(|m| m.part).collect();
+        let percent = if parts.is_empty() { -1 } else { (parts.iter().sum::<f32>() / parts.len() as f32 * 100.0) as i32 };
+        let text = format!("{}\t{}\t{percent}\t{}", state[0], state[1], summary(&all));
+        drop(all);
+        self.tell(Event::Files, &text);
     }
 
     /// Satu PC per baris: tujuan, nama, dan `login` bila bisa masuk tanpa PIN.
@@ -143,7 +151,7 @@ extern "system" fn Java_id_faleh_faldesk_Core_start(mut env: JNIEnv, core: JObje
         unsafe { rf_net::install_android_jni_context(vm.get_java_vm_pointer().cast(), context.as_obj().as_raw().cast()); }
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let core = env.new_global_ref(core)?;
-        let app = App { rt, vm, core, me, node: Mutex::default(), lan: Mutex::default(), prefs: Mutex::new(Prefs::load()), player: Player::default(), session: Mutex::default(), offer: Mutex::default(), front: watch::Sender::new(true), restart: Notify::new() };
+        let app = App { rt, vm, core, me, node: Mutex::default(), lan: Mutex::default(), prefs: Mutex::new(Prefs::load()), player: Player::default(), session: Mutex::default(), offer: Mutex::default(), moves: Mutex::default(), front: watch::Sender::new(true), restart: Notify::new() };
         ensure_first(APP.set(app))?;
         let app = self::app()?;
         app.rt.spawn(network(app));
@@ -191,22 +199,22 @@ extern "system" fn Java_id_faleh_faldesk_Core_connect(mut env: JNIEnv, _: JObjec
         let pass = match way { 2 => Pass::Ask, 3 => Pass::Saved, w => Pass::Pin { pin, save: w == 1 } };
         let mut slot = app.session.lock().unwrap();
         if let Some(old) = slot.take() { old.task.abort(); }
-        let ((input, keys), (wish, wishes), stop) = (unbounded_channel(), unbounded_channel(), Arc::<Notify>::default());
+        let ((input, keys), (wish, wishes), knobs) = (unbounded_channel(), unbounded_channel(), Arc::<Knobs>::default());
         let (shared, live, text) = (Shared::default(), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let (s, l, t, st) = (shared.clone(), live.clone(), text.clone(), stop.clone());
+        let (s, l, t, k) = (shared.clone(), live.clone(), text.clone(), knobs.clone());
         let task = app.rt.spawn(async move {
             app.tell(Event::Connecting, if matches!(pass, Pass::Ask) { "izin" } else { "" });
             // Kiriman yang belum selesai ikut berhenti bersama sesinya.
-            let files = store::downloads().map(|dir| AbortOnDrop(tokio::spawn(files::run(s.link.subscribe(), wishes, st, dir, |n| app.tell_files(n)))));
+            let files = store::downloads().map(|dir| AbortOnDrop(tokio::spawn(files::run(s.link.subscribe(), wishes, k, dir, |l, n| app.tell_files(l, n)))));
             let copies = AbortOnDrop(tokio::spawn(clip::run(s.link.subscribe(), app.front.subscribe(), Arc::new(Phone(app)))));
             let r = session(app, &to, pass, s, l, t, keys).await;
             drop((files, copies));
-            app.tell_files(News::Idle);
+            for l in [Lane::Send, Lane::Get] { app.tell_files(l, News::Idle); }
             tracing::info!("sesi berakhir: {}", r.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default());
             let why = r.err().map(|e| explain(&e)).unwrap_or_default();
             app.tell(Event::Ended, &why);
         }).abort_handle();
-        *slot = Some(Session { input, wish, stop, task, shared, live, text });
+        *slot = Some(Session { input, wish, knobs, task, shared, live, text });
         Ok(())
     });
 }
@@ -323,8 +331,17 @@ extern "system" fn Java_id_faleh_faldesk_Core_fetchFiles(_: JNIEnv, _: JObject, 
 #[unsafe(no_mangle)]
 extern "system" fn Java_id_faleh_faldesk_Core_revealFiles(_: JNIEnv, _: JObject) { with_session("menunjukkan file", |s| { let _ = s.wish.send(Wish::Reveal); }); }
 
+/// Membatalkan yang sedang dikirim atau diambil, atau menolak yang ditawarkan.
 #[unsafe(no_mangle)]
-extern "system" fn Java_id_faleh_faldesk_Core_stopFiles(_: JNIEnv, _: JObject) { with_session("membatalkan transfer", |s| s.stop.notify_waiters()); }
+extern "system" fn Java_id_faleh_faldesk_Core_stopFiles(_: JNIEnv, _: JObject, sending: jboolean) { with_session("membatalkan transfer", |s| s.knobs.turn(if sending != 0 { Lane::Send } else { Lane::Get }, Act::Stop)); }
+
+/// Menerima yang ditawarkan orang di PC tujuan.
+#[unsafe(no_mangle)]
+extern "system" fn Java_id_faleh_faldesk_Core_acceptFiles(_: JNIEnv, _: JObject) { with_session("menerima file", |s| s.knobs.turn(Lane::Get, Act::Accept)); }
+
+/// Menghitamkan monitor PC tujuan, atau menampilkannya lagi.
+#[unsafe(no_mangle)]
+extern "system" fn Java_id_faleh_faldesk_Core_darken(_: JNIEnv, _: JObject, on: jboolean) { send([Input::Dark(on != 0)]); }
 
 /// Menaruh salinan HP di clipboard PC tujuan, lalu menekan Ctrl+V di sana.
 #[unsafe(no_mangle)]
@@ -462,9 +479,9 @@ async fn session(app: &'static App, to: &str, pass: Pass, shared: Shared, live: 
             live.store(true, Relaxed);
             app.tell(Event::Connected, "");
         }
-        Status::Access { input, text, files, clip } => {
+        Status::Access { input, text, files, clip, dark } => {
             knows_text.store(text, Relaxed);
-            let can: Vec<&str> = [("kendali", true), ("file", files), ("clip", clip)].into_iter().filter(|c| input && c.1).map(|c| c.0).collect();
+            let can: Vec<&str> = [("kendali", true), ("file", files), ("clip", clip), ("terang", dark == Some(false)), ("gelap", dark == Some(true))].into_iter().filter(|c| input && c.1).map(|c| c.0).collect();
             app.tell(Event::Access, &can.join(" "));
         }
         Status::Live { rtt, route } => app.tell(Event::Live, &format!("{route}  {} ms", rtt.as_millis().max(1))),

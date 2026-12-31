@@ -113,3 +113,33 @@ fn scrolling_is_cheap_at_any_distance() {
     // Baris yang baru terlihat memang butuh data, sekitar 0,2 KB per baris.
     for (d, kb) in cost { assert!(kb <= 12 + d as usize / 5, "gulir {d} piksel butuh {kb} KB"); }
 }
+
+/// Monitor yang diputar: hasilnya harus sama dengan memutar pikselnya sendiri,
+/// dan ukuran tegaknya harus bisa dikirim.
+#[test]
+fn turned_monitors_come_out_upright() {
+    use windows::Win32::Graphics::Direct3D11::{D3D11_VIDEO_PROCESSOR_ROTATION_90 as R90, D3D11_VIDEO_PROCESSOR_ROTATION_180 as R180, D3D11_VIDEO_PROCESSOR_ROTATION_270 as R270};
+    init_thread().unwrap();
+    let gpu = Gpu::new(None).unwrap();
+    let (w, h) = SIZE;
+    let tall = page(h);
+    let px = view(&tall, 0);
+    let src = gpu.upload_bgra(w, h, px).unwrap();
+    for (by, size) in [(R90, (h, w)), (R180, (w, h)), (R270, (h, w))] {
+        let last = gpu.texture(size.0, size.1, BGRA, RENDER_TARGET).unwrap();
+        Converter::new(&gpu, SIZE, size, Direction::Turn(by)).unwrap().run(&src, 0, rect(w, h), &last, rect(size.0, size.1)).unwrap();
+        let mut want = vec![0; px.len()];
+        for y in 0..h {
+            for x in 0..w {
+                let (tx, ty) = match by { R90 => (h - 1 - y, x), R180 => (w - 1 - x, h - 1 - y), _ => (y, w - 1 - x) };
+                let (to, from) = ((ty * size.0 + tx) as usize * 4, (y * w + x) as usize * 4);
+                want[to..to + 4].copy_from_slice(&px[from..from + 4]);
+            }
+        }
+        let db = psnr(&want, &gpu.read_bgra(&last, size.0, size.1).unwrap());
+        println!("putar {}: {db:.1} dB", by.0);
+        assert!(db > 45.0, "putar {}: {db:.1} dB", by.0);
+        let out = Pipeline::new(&gpu, size, 20_000_000).unwrap().encode(&last, 0, true, 20_000_000, 60, true).unwrap();
+        assert!(out[0].key);
+    }
+}

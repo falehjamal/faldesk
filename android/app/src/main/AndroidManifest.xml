@@ -32,6 +32,8 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Tanpa ini tablet dengan Android 16 mengabaikan arah layar yang dipilih di sesi. -->
+            <property android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY" android:value="true" />
         </activity>
         <service
             android:name=".TransferService"

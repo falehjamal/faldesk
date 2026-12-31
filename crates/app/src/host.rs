@@ -1,5 +1,5 @@
 //! Sisi yang dikendalikan: menerima viewer, mengirim layar, menjalankan input.
-use crate::control::{Control, Guest, Source, now_us};
+use crate::control::{Control, Guest, Source, dropped, now_us};
 use crate::clip;
 use crate::files::{self, Line};
 use crate::words::{FORGOTTEN, WRONG_PIN};
@@ -11,7 +11,7 @@ use rf_media::input::Injector;
 use rf_media::pipeline::Pipeline;
 use rf_media::synth::Synth;
 use rf_media::{RECT, Texture, permit};
-use rf_net::{AbortOnDrop, Budget, Connection, ConnectionError, Node, pair, path, read_msg, write_msg};
+use rf_net::{AbortOnDrop, Budget, Connection, Node, pair, path, read_msg, write_msg};
 use rf_proto::files::hidden;
 use rf_proto::msg::{Input, ToHost, ToViewer};
 use rf_proto::pacer::Pacer;
@@ -45,7 +45,7 @@ pub async fn serve(node: &Node, source: Source, control: Arc<Control>) -> Result
             let r = session(conn.clone(), me, source, &control, &guard, budget).await;
             control.leave(&conn);
             // Yang jaringannya putus mungkin kembali untuk melanjutkan kirimannya.
-            if control.guest().is_none() && !matches!(conn.close_reason(), Some(ConnectionError::TimedOut | ConnectionError::Reset)) { control.files.clear().await; }
+            if control.guest().is_none() && !dropped(&conn) { control.files.clear().await; }
             match r {
                 Ok(()) => tracing::info!("viewer {who} selesai"),
                 Err(e) => tracing::info!("viewer {who} terputus: {e:#}"),
@@ -102,7 +102,8 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
     // Juga layarnya: yang padam tidak bisa ditangkap.
     let _awake = Awake::new(true);
     let saved = control.saved(conn.remote_id());
-    control.enter(Guest { name: name.clone(), since: Instant::now(), conn: conn.clone() });
+    let guest = Guest { name: name.clone(), since: Instant::now(), conn: conn.clone() };
+    control.enter(guest.clone());
 
     let rtt = path(&conn).map_or(Duration::from_millis(50), |p| p.rtt);
     let start_bps = if rtt < Duration::from_millis(10) { 8_000_000 } else { 1_000_000 };
@@ -132,8 +133,8 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
         while let Some(m) = messages.recv().await { if write_msg(&mut tx, &m).await.is_err() { break; } }
     }));
     let (l, c) = (live.clone(), control.clone());
-    let _input = AbortOnDrop(tokio::spawn(async move { let _ = inputs(&l, &c).await; }));
-    let _files = AbortOnDrop(tokio::spawn(files::serve(Line { conn: conn.clone(), budget, clip: true }, control.clone(), name)));
+    let _input = AbortOnDrop(tokio::spawn(async move { let _ = inputs(&l, &c, guest, real).await; }));
+    let _files = AbortOnDrop(tokio::spawn(files::serve(Line { conn: conn.clone(), budget, clip: true, gifts: true }, control.clone(), name)));
     let mut told_access = None;
 
     let mut rate = RateController::new(start_bps);
@@ -145,8 +146,8 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
         live.heard_us.store(now_us(), Relaxed);
         // Di Mac, mouse dan keyboard juga perlu izin macOS.
         let input = control.input() && permit::input();
-        let access = (input, control.input() && clip::on());
-        if told_access != Some(access) { told_access = Some(access); let _ = live.to_viewer.send(ToViewer::Access { input, text: true, files: true, clip: access.1 }); }
+        let access = (input, control.input() && clip::on(), control.dark(real));
+        if told_access != Some(access) { told_access = Some(access); let _ = live.to_viewer.send(ToViewer::Access { input, text: true, files: true, clip: access.1, gifts: true, dark: access.2 }); }
         match m {
             ToHost::Nack { frame, missing } => {
                 let mut o = live.out.lock().unwrap();
@@ -224,7 +225,7 @@ fn tidy(name: String) -> String {
     if name.trim().is_empty() { "PC tanpa nama".into() } else { name.trim().into() }
 }
 
-async fn inputs(live: &Live, control: &Control) -> Result<()> {
+async fn inputs(live: &Live, control: &Arc<Control>, guest: Guest, real: bool) -> Result<()> {
     let mut rx = live.conn.accept_uni().await?;
     // Membaca pesan tidak boleh dibatalkan di tengah, jadi punya task sendiri.
     let (tx, mut queue) = mpsc::unbounded_channel::<Input>();
@@ -236,13 +237,17 @@ async fn inputs(live: &Live, control: &Control) -> Result<()> {
     // Untuk mencoba viewer tanpa menggerakkan mouse dan keyboard PC ini.
     #[cfg(debug_assertions)]
     if std::env::var_os("RF_INPUT_LOG").is_some() {
-        while let Some(i) = queue.recv().await { println!("input {i:?}"); }
+        while let Some(i) = queue.recv().await {
+            println!("input {i:?}");
+            if let Input::Dark(on) = i { control.darken(&guest, on, real)?; }
+        }
         return Ok(());
     }
     loop {
         match timeout(Duration::from_millis(100), queue.recv()).await {
             // Izin dicabut di tengah sesi: lepaskan juga yang sedang ditahan.
             Ok(Some(_)) if !control.input() => inj.apply(Input::ReleaseAll),
+            Ok(Some(Input::Dark(on))) => if let Err(e) = control.darken(&guest, on, real) { tracing::warn!("layar hitam: {e:#}"); },
             Ok(Some(i)) => {
                 inj.set_screen(*live.screen.lock().unwrap());
                 inj.apply(i);

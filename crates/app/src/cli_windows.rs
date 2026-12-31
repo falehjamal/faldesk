@@ -32,7 +32,8 @@ const HELP: &str = "FalDesk: remote desktop LAN dan internet
   faldesk-cli bench               uji di jaringan buruk buatan
       --loss 5 --delay 40 --kbps 1000 --cut 0 --secs 15
       --file 100                 sambil mengambil file 100 MB dari host
-      --back                     arah sebaliknya: mengirimnya ke host";
+      --back                     arah sebaliknya: mengirimnya ke host
+      --both                     kedua arah sekaligus";
 
 pub fn main() -> Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,rf_app=info,rf_media=info".into());
@@ -60,7 +61,7 @@ pub fn main() -> Result<()> {
         }
         "bench" => {
             let spec = Spec { loss_pct: args.num("--loss", 0.0)?, delay_ms: args.num("--delay", 0)?, kbps: args.num("--kbps", 0)? };
-            let plan = bench::Plan { spec, secs: args.num("--secs", 15)?, cut_secs: args.num("--cut", 0)?, file_mb: args.num("--file", 0)?, back: args.flag("--back") };
+            let plan = bench::Plan { spec, secs: args.num("--secs", 15)?, cut_secs: args.num("--cut", 0)?, file_mb: args.num("--file", 0)?, back: args.flag("--back"), both: args.flag("--both") };
             args.done()?;
             rt.block_on(bench::run(plan))
         }

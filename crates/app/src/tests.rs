@@ -4,7 +4,7 @@ use crate::files::{self, News};
 use crate::host;
 use crate::viewer::{self, Pass, Refused, Shared, Show, Status, Target};
 use crate::words::{FORGOTTEN, TOO_OLD};
-use rf_media::bar::Wish;
+use rf_media::bar::{Act, Lane, Wish};
 use rf_media::input::{Injector, cursor, is_down};
 use rf_net::emulate::{HOST_BIND, VIEWER_BIND, free_port};
 use rf_net::{EndpointAddr, Node, Options, Route, SecretKey, ServerCode, emulate::{Link, Spec}};
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
-use tokio::sync::{Notify, RwLock, watch};
+use tokio::sync::{RwLock, watch};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 
@@ -49,7 +49,7 @@ async fn rig_on(spec: Spec, source: Source, control: Arc<Control>, pass: Pass, s
 }
 
 /// Transfer file di atas `Rig`: `here` milik viewer, `there` folder unduhan host.
-struct Mover { rig: Rig, here: PathBuf, there: PathBuf, wish: UnboundedSender<Wish>, stop: Arc<Notify>, news: UnboundedReceiver<News> }
+struct Mover { rig: Rig, here: PathBuf, there: PathBuf, wish: UnboundedSender<Wish>, knobs: Arc<files::Knobs>, news: UnboundedReceiver<(Lane, News)> }
 
 impl Mover {
     async fn new(spec: Spec, preset: Vec<PathBuf>) -> Self {
@@ -57,21 +57,29 @@ impl Mover {
         let control = host_with(true);
         let _ = (control.files.dir.set(there.clone()), control.files.preset.set(preset));
         let rig = rig_on(spec, Source::Synthetic(Duration::ZERO), control, pin("123456"), None).await;
-        let ((wish, wishes), (tell, news), stop) = (unbounded_channel(), unbounded_channel(), Arc::<Notify>::default());
-        tokio::spawn(files::run(rig.shared.link.subscribe(), wishes, stop.clone(), here.clone(), move |n| { let _ = tell.send(n); }));
-        Self { rig, here, there, wish, stop, news }
+        let ((wish, wishes), (tell, news), knobs) = (unbounded_channel(), unbounded_channel(), Arc::<files::Knobs>::default());
+        tokio::spawn(files::run(rig.shared.link.subscribe(), wishes, knobs.clone(), here.clone(), move |l, n| { let _ = tell.send((l, n)); }));
+        Self { rig, here, there, wish, knobs, news }
     }
 
     /// Kabar berikutnya yang cocok; semua yang dilewati ikut dikembalikan.
     async fn until(&mut self, ok: impl Fn(&News) -> bool) -> Vec<News> {
         let mut seen = vec![];
         loop {
-            match tokio::time::timeout(Duration::from_secs(30), self.news.recv()).await { Ok(Some(n)) => seen.push(n), _ => panic!("tidak ada kabar yang cocok: {seen:?}") }
+            match tokio::time::timeout(Duration::from_secs(30), self.news.recv()).await { Ok(Some((_, n))) => seen.push(n), _ => panic!("tidak ada kabar yang cocok: {seen:?}") }
             if ok(&seen[seen.len() - 1]) { return seen; }
         }
     }
 
-    fn line(&self) -> String { self.rig.control.guest().map(|g| self.rig.control.files.line(g.conn.remote_id())).unwrap_or_default() }
+    /// Yang dibaca orang di host.
+    fn line(&self) -> String { self.rig.control.guest().map(|g| self.rig.control.files.moves(g.conn.remote_id()).iter().map(|m| m.title.clone()).collect::<Vec<_>>().join(" | ")).unwrap_or_default() }
+
+    /// Orang di host menawarkan file, setelah viewernya siap.
+    async fn give(&self, chosen: &[PathBuf]) {
+        until("viewer siap ditawari", || self.rig.control.guest().is_some_and(|g| self.rig.control.files.can_give(g.conn.remote_id()))).await;
+        self.rig.control.files.give(self.rig.control.guest().unwrap().conn.remote_id(), chosen);
+    }
+    fn withdraw(&self) { self.rig.control.files.withdraw(self.rig.control.guest().unwrap().conn.remote_id()); }
 
     async fn end(&mut self) -> News { self.until(|n| matches!(n, News::Done { .. } | News::Failed(_) | News::Idle)).await.pop().unwrap() }
 }
@@ -114,7 +122,7 @@ async fn files_picked_at_the_host_come_here_and_can_be_cancelled() {
     let moving = |n: &News| matches!(n, News::Moving { done, .. } if *done > 200_000);
     m.wish.send(Wish::Fetch { folder: false }).unwrap();
     assert_eq!(m.until(moving).await[0], News::Choosing);
-    m.stop.notify_waiters();
+    m.knobs.turn(Lane::Get, Act::Stop);
     assert_eq!(m.end().await, News::Idle);
     until("sisa di viewer dihapus", || names(&m.here).is_empty()).await;
     until("host berhenti mengirim", || m.line().is_empty()).await;
@@ -142,6 +150,118 @@ async fn a_guest_who_may_only_watch_cannot_move_files() {
     m.wish.send(Wish::Send(vec![src.join("a.bin")])).unwrap();
     assert_eq!(m.end().await, denied);
     assert!(names(&m.there).is_empty() && names(&m.here).is_empty());
+    std::fs::remove_dir_all(src).unwrap();
+}
+
+/// Mengirim dan mengambil berjalan bersamaan, dan membatalkan yang satu tidak menyentuh yang lain.
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_and_fetching_run_at_the_same_time() {
+    let src = files::tests::folder();
+    std::fs::write(src.join("pergi.bin"), noise(6_000_000)).unwrap();
+    std::fs::write(src.join("datang.bin"), noise(5_000_000)).unwrap();
+    let mut m = Mover::new(Spec { kbps: 30_000, ..Default::default() }, vec![src.join("datang.bin")]).await;
+    m.wish.send(Wish::Send(vec![src.join("pergi.bin")])).unwrap();
+    m.wish.send(Wish::Fetch { folder: false }).unwrap();
+    let (mut at, mut both, mut done) = ([0u64; 2], false, vec![]);
+    let mut line = None;
+    while done.len() < 2 {
+        let (l, n) = tokio::time::timeout(Duration::from_secs(30), m.news.recv()).await.expect("transfer macet").unwrap();
+        match n {
+            News::Moving { sending, done, .. } => { assert_eq!(sending, l == Lane::Send); at[l as usize] = done; both |= done.min(at[0]).min(at[1]) > 0; }
+            News::Done { what, .. } => done.push(what),
+            News::Failed(e) => panic!("{e}"),
+            _ => {}
+        }
+        if both && line.is_none() { line = Some(m.line()); }
+    }
+    assert_eq!(line.unwrap_or_default(), "Menerima pergi.bin | Mengirim datang.bin", "orang di host tidak melihat keduanya");
+    assert!(both, "yang kedua menunggu yang pertama selesai");
+    assert!(std::fs::read(m.there.join("pergi.bin")).unwrap() == noise(6_000_000) && std::fs::read(m.here.join("datang.bin")).unwrap() == noise(5_000_000));
+
+    m.wish.send(Wish::Send(vec![src.join("pergi.bin")])).unwrap();
+    m.wish.send(Wish::Fetch { folder: false }).unwrap();
+    m.until(|n| matches!(n, News::Moving { sending: false, done, .. } if *done > 200_000)).await;
+    m.knobs.turn(Lane::Get, Act::Stop);
+    let seen = m.until(|n| matches!(n, News::Done { .. } | News::Failed(_))).await;
+    assert_eq!(seen.last(), Some(&News::Done { what: "pergi.bin".into(), skipped: 0, place: None }));
+    assert_eq!((names(&m.here), names(&m.there)), (vec!["datang.bin".to_string()], vec!["pergi (2).bin".to_string(), "pergi.bin".into()]));
+    std::fs::remove_dir_all(src).unwrap();
+}
+
+/// Orang di PC yang dikendalikan mengirim duluan. Tidak ada yang tersimpan sebelum disetujui.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_at_the_host_can_offer_files() {
+    let src = files::tests::folder();
+    std::fs::create_dir(src.join("foto")).unwrap();
+    std::fs::write(src.join("foto/a.jpg"), noise(300_000)).unwrap();
+    std::fs::write(src.join("besar.bin"), noise(6_000_000)).unwrap();
+    let mut m = Mover::new(Spec { kbps: 30_000, ..Default::default() }, vec![]).await;
+    // Yang hanya boleh melihat pun bisa ditawari; yang memulai orang di host sendiri.
+    m.rig.control.set_input(false);
+    let offered = |n: &News| matches!(n, News::Offered { .. });
+    m.give(&[src.join("foto")]).await;
+    assert_eq!(m.until(offered).await, [News::Offered { what: "foto".into(), bytes: 300_000 }]);
+    assert_eq!(m.line(), "Ditawarkan: foto");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(names(&m.here).is_empty(), "tersimpan sebelum disetujui");
+    m.knobs.turn(Lane::Get, Act::Accept);
+    assert_eq!(m.end().await, News::Done { what: "foto".into(), skipped: 0, place: Some(m.here.join("foto")) });
+    assert!(std::fs::read(m.here.join("foto/a.jpg")).unwrap() == noise(300_000));
+    until("host tahu sudah sampai", || m.line() == "Terkirim: foto").await;
+
+    // Ditolak.
+    m.give(&[src.join("besar.bin")]).await;
+    m.until(offered).await;
+    m.knobs.turn(Lane::Get, Act::Refuse);
+    assert_eq!(m.end().await, News::Idle);
+    until("host tahu ditolak", || m.line() == "Ditolak: besar.bin").await;
+
+    // Ditarik kembali sebelum dijawab; yang mengantre di belakangnya naik.
+    m.give(&[src.join("besar.bin")]).await;
+    m.until(offered).await;
+    m.give(&[src.join("foto")]).await;
+    m.withdraw();
+    assert_eq!(m.end().await, News::Idle);
+    assert_eq!(m.until(offered).await.last(), Some(&News::Offered { what: "foto".into(), bytes: 300_000 }));
+    m.withdraw();
+    assert_eq!(m.end().await, News::Idle);
+    until("tidak ada lagi di host", || m.line().is_empty()).await;
+
+    // Dibatalkan di tengah jalan, dari kedua sisi.
+    for here in [true, false] {
+        m.give(&[src.join("besar.bin")]).await;
+        m.until(offered).await;
+        m.knobs.turn(Lane::Get, Act::Accept);
+        m.until(|n| matches!(n, News::Moving { done, .. } if *done > 200_000)).await;
+        if here { m.knobs.turn(Lane::Get, Act::Stop); assert_eq!(m.end().await, News::Idle); } else { m.withdraw(); assert_eq!(m.end().await, News::Failed("Dibatalkan di PC tujuan.".into())); }
+        until("sisanya dihapus", || names(&m.here) == ["foto"]).await;
+        until("host tahu sudah batal", || m.line() == if here { "Dibatalkan di sana: besar.bin" } else { "" }).await;
+    }
+    std::fs::remove_dir_all(src).unwrap();
+}
+
+/// Tawaran menunggu yang sedang diambil, dan yang sudah diterima dilanjutkan setelah putus.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_waits_its_turn_and_survives_a_drop() {
+    let src = files::tests::folder();
+    std::fs::write(src.join("diminta.bin"), noise(3_000_000)).unwrap();
+    std::fs::write(src.join("hadiah.bin"), noise(8_000_000)).unwrap();
+    let mut m = Mover::new(Spec { kbps: 16_000, ..Default::default() }, vec![src.join("diminta.bin")]).await;
+    let at = |n: &News| if let News::Moving { done, .. } = n { *done } else { 0 };
+    m.wish.send(Wish::Fetch { folder: false }).unwrap();
+    m.until(|n| at(n) > 100_000).await;
+    m.give(&[src.join("hadiah.bin")]).await;
+    let seen = m.until(|n| matches!(n, News::Offered { .. })).await;
+    assert!(seen.iter().any(|n| matches!(n, News::Done { what, .. } if what == "diminta.bin")), "tawaran menyela yang sedang berjalan: {seen:?}");
+    m.knobs.turn(Lane::Get, Act::Accept);
+    m.until(|n| at(n) > 3_000_000).await;
+    m.rig.link.down.store(true, Relaxed);
+    let before = m.until(|n| *n == News::Paused).await.iter().map(at).max().unwrap().max(3_000_000);
+    m.rig.link.down.store(false, Relaxed);
+    let after = m.until(|n| at(n) > 0).await;
+    assert!(at(&after[after.len() - 1]) >= before, "mulai lagi dari awal: {after:?}");
+    assert_eq!(m.end().await, News::Done { what: "hadiah.bin".into(), skipped: 0, place: Some(m.here.join("hadiah.bin")) });
+    assert!(std::fs::read(m.here.join("hadiah.bin")).unwrap() == noise(8_000_000), "isi rusak setelah disambung");
     std::fs::remove_dir_all(src).unwrap();
 }
 
@@ -638,6 +758,64 @@ async fn an_approved_viewer_returns_after_a_network_drop_without_asking_again() 
         assert!(t.elapsed() < Duration::from_secs(15), "tidak menyambung ulang");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// Kabar terakhir tentang layar hitam di viewer.
+async fn dark_becomes(r: &Rig, want: Option<bool>) {
+    let last = Mutex::new(None);
+    until(&format!("viewer tahu layarnya {want:?}"), || {
+        for s in r.status.try_iter() { if let Status::Access { dark, .. } = s { *last.lock().unwrap() = Some(dark); } }
+        *last.lock().unwrap() == Some(want)
+    }).await;
+}
+
+/// Layar tiruan, jadi monitor yang menjalankan tesnya tidak ikut hitam.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screen_goes_black_only_with_permission_and_never_outlives_the_session() {
+    let r = rig(Source::Synthetic(Duration::ZERO), host_with(true), pin("123456"), None).await;
+    let ask = |on| r.input.send(Input::Dark(on)).unwrap();
+    dark_becomes(&r, None).await;
+    ask(true);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    r.control.set_dark_allowed(true);
+    dark_becomes(&r, Some(false)).await;
+    ask(true);
+    dark_becomes(&r, Some(true)).await;
+    ask(false);
+    dark_becomes(&r, Some(false)).await;
+
+    // Dicabut di tengah jalan, lalu diizinkan lagi: tidak kembali hitam sendiri.
+    for allow in [Control::set_input as fn(&Control, bool), Control::set_dark_allowed] {
+        ask(true);
+        dark_becomes(&r, Some(true)).await;
+        allow(&r.control, false);
+        dark_becomes(&r, None).await;
+        allow(&r.control, true);
+        dark_becomes(&r, Some(false)).await;
+    }
+    ask(true);
+    dark_becomes(&r, Some(true)).await;
+    drop(r.input);
+    r.client.await.unwrap().unwrap();
+    until("layarnya tampil lagi setelah sesi selesai", || r.control.dark(false) == Some(false)).await;
+}
+
+/// Jaringan yang putus tidak boleh memperlihatkan layarnya.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screen_stays_black_until_the_viewer_comes_back() {
+    let r = rig(Source::Synthetic(Duration::ZERO), host_with(true), pin("123456"), None).await;
+    r.control.set_dark_allowed(true);
+    dark_becomes(&r, Some(false)).await;
+    r.input.send(Input::Dark(true)).unwrap();
+    dark_becomes(&r, Some(true)).await;
+    r.link.down.store(true, Relaxed);
+    until("koneksinya dinyatakan putus", || r.control.guest().is_none()).await;
+    assert_eq!(r.control.dark(false), Some(true), "layar terlihat begitu jaringannya putus");
+    r.link.down.store(false, Relaxed);
+    until("viewer kembali", || r.control.guest().is_some()).await;
+    dark_becomes(&r, Some(true)).await;
+    r.control.kick();
+    until("layarnya tampil lagi setelah diakhiri dari sini", || r.control.dark(false) == Some(false)).await;
 }
 
 struct ReleaseF24;

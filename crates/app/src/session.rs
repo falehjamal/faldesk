@@ -3,8 +3,9 @@ use crate::clip;
 use crate::files::{self, News};
 use crate::viewer::{self, SHOW_QUEUE, Shared, Show, Status, Target};
 use anyhow::{Result, anyhow};
-use rf_media::window::{Act, Bar, Click, Tone, VideoSize, Window, Wish};
+use rf_media::window::{Act, Bar, Click, Lane, Tone, VideoSize, Window, Wish};
 use rf_net::Node;
+use rf_proto::msg::Input;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use tokio::sync::oneshot;
@@ -17,7 +18,7 @@ pub async fn run(node: &Node, to: Target, title: String, opened: impl FnOnce(boo
     let (show, frames) = mpsc::sync_channel::<Show>(SHOW_QUEUE);
     let (shared, bar) = (Shared::default(), Bar::new(&title));
     let window: Arc<OnceLock<Window>> = Default::default();
-    let (_files, click) = transfers(&shared, &bar, &window)?;
+    let (_files, click) = transfers(&shared, &bar, &window, keys.downgrade())?;
     let once = Mutex::new(Some((keys, frames, opened, click)));
     let (fail, failed) = oneshot::channel();
     let fail = Mutex::new(Some(fail));
@@ -37,7 +38,7 @@ pub async fn run(node: &Node, to: Target, title: String, opened: impl FnOnce(boo
                 }
                 b.set("Terhubung", Tone::Good);
             }
-            Status::Access { input, files, .. } => b.set_access(input, files),
+            Status::Access { input, files, dark, .. } => b.set_access(input, files, dark),
             Status::Live { rtt, route } => b.set(&format!("{route}  {} ms", rtt.as_millis().max(1)), Tone::Good),
             Status::Lost(e) => {
                 tracing::warn!("koneksi terputus: {e}");
@@ -56,29 +57,33 @@ pub async fn run(node: &Node, to: Target, title: String, opened: impl FnOnce(boo
     r
 }
 
-type Keys = tokio::sync::mpsc::UnboundedSender<rf_proto::msg::Input>;
+type Keys = tokio::sync::mpsc::UnboundedSender<Input>;
 
 type OnClick = Box<dyn Fn(Click) + Send + Sync>;
 
 /// Menjalankan transfer file dan clipboard selama sesi terbuka, dan menghubungkannya dengan jendelanya.
-fn transfers(shared: &Shared, bar: &Bar, window: &Arc<OnceLock<Window>>) -> Result<([rf_net::AbortOnDrop; 2], OnClick)> {
+///
+/// `keys` lemah, karena melepas pengirim input yang asli mengakhiri sesi.
+fn transfers(shared: &Shared, bar: &Bar, window: &Arc<OnceLock<Window>>, keys: tokio::sync::mpsc::WeakUnboundedSender<Input>) -> Result<([rf_net::AbortOnDrop; 2], OnClick)> {
     let (wish, wishes) = tokio::sync::mpsc::unbounded_channel();
-    let (stop, place) = (Arc::new(tokio::sync::Notify::new()), Arc::new(Mutex::new(None)));
+    let (knobs, place) = (Arc::<files::Knobs>::default(), Arc::new(Mutex::new(None)));
     let (b, w, p) = (bar.clone(), window.clone(), place.clone());
-    let news = move |n: News| {
-        if let News::Done { place, .. } = &n { p.lock().unwrap().clone_from(place); }
-        b.set_moving(n.shown());
+    let news = move |l, n: News| {
+        if let News::Done { place: Some(at), .. } = &n { *p.lock().unwrap() = Some(at.clone()); }
+        b.set_moving(l, n.shown());
         if let Some(w) = w.get() { w.refresh(); }
     };
-    let task = tokio::spawn(files::run(shared.link.subscribe(), wishes, stop.clone(), crate::store::downloads()?, news));
+    let task = tokio::spawn(files::run(shared.link.subscribe(), wishes, knobs.clone(), crate::store::downloads()?, news));
     let (front, used) = tokio::sync::watch::channel(false);
     let copies = tokio::spawn(clip::run(shared.link.subscribe(), used, Arc::new(clip::System)));
     let click = move |c| match c {
         Click::Front(on) => { front.send_replace(on); }
         Click::Wish(w) => { let _ = wish.send(w); }
-        Click::Act(Act::Stop) => stop.notify_waiters(),
+        Click::Dark(on) => if let Some(k) = keys.upgrade() { let _ = k.send(Input::Dark(on)); },
         // Yang diambil ada di PC ini; yang dikirim ada di sana.
-        Click::Act(Act::Show) => match &*place.lock().unwrap() { Some(p) => files::reveal(p), None => { let _ = wish.send(Wish::Reveal); } },
+        Click::Act(Lane::Get, Act::Show) => if let Some(p) = &*place.lock().unwrap() { files::reveal(p); },
+        Click::Act(Lane::Send, Act::Show) => { let _ = wish.send(Wish::Reveal); }
+        Click::Act(l, a) => knobs.turn(l, a),
     };
     Ok(([task, copies].map(rf_net::AbortOnDrop), Box::new(click)))
 }

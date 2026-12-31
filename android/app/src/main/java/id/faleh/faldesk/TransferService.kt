@@ -20,7 +20,7 @@ class TransferService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val note = note(this, line, ongoing = true)
+        val note = note(this, line, percent)
         if (Build.VERSION.SDK_INT >= 29) startForeground(ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(ID, note)
         if (awake == null) awake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "faldesk:transfer").apply { acquire(6 * 60 * 60_000L) }
         alive = this
@@ -46,10 +46,14 @@ class TransferService : Service() {
         /** Android menutup paksa aplikasi yang menghentikan layanannya sebelum `startForeground`. */
         private var alive: TransferService? = null
         private var line = ""
+        private var percent = -1
 
-        fun show(context: Context, text: String) {
-            if (running) { if (text != line) { line = text; manager(context).notify(ID, note(context, text, ongoing = true)) }; return }
+        /** [part]: persennya, atau negatif bila belum bisa dihitung. */
+        fun show(context: Context, text: String, part: Int) {
+            val same = text == line
             line = text
+            percent = part
+            if (running) { if (!same) manager(context).notify(ID, note(context, text, part)); return }
             running = true
             manager(context).cancel(DONE)
             // Ditolak bila FalDesk sudah di latar belakang; kirimannya tetap jalan selama prosesnya hidup.
@@ -61,16 +65,18 @@ class TransferService : Service() {
             running = false
             alive?.stopSelf()
             manager(context).cancel(ID)
-            if (!result.isNullOrEmpty()) manager(context).notify(DONE, note(context, result, ongoing = false))
+            if (!result.isNullOrEmpty()) manager(context).notify(DONE, note(context, result, null))
         }
 
         private fun manager(context: Context) = context.getSystemService(NotificationManager::class.java)
 
-        private fun note(context: Context, text: String, ongoing: Boolean): Notification {
+        /** [percent] `null` berarti sudah selesai. */
+        private fun note(context: Context, text: String, percent: Int?): Notification {
             manager(context).createNotificationChannel(NotificationChannel(CHANNEL, "Transfer file", NotificationManager.IMPORTANCE_LOW))
             val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
             return Notification.Builder(context, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle("FalDesk").setContentText(text)
-                .setOngoing(ongoing).setAutoCancel(!ongoing).setOnlyAlertOnce(true).setContentIntent(open).build()
+                .setOngoing(percent != null).setAutoCancel(percent == null).setOnlyAlertOnce(true).setContentIntent(open)
+                .apply { if (percent != null) setProgress(100, percent.coerceAtLeast(0), percent < 0) }.build()
         }
     }
 }
