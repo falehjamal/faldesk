@@ -50,7 +50,13 @@ async fn rig_with(viewer: SecretKey, spec: Spec, source: Source, control: Arc<Co
     let (tell, status) = mpsc::channel();
     let shared = Shared::default();
     let s = shared.clone();
-    let client = tokio::spawn(async move { let mut rx = rx; viewer::run(&v, &Target { addr, pass, me: "PC Penguji".into() }, show, s, &mut rx, move |s| { let _ = tell.send(s); }).await });
+    let client = tokio::spawn(async move {
+        let mut rx = rx;
+        let r = viewer::run(&v, &Target { addr, pass, me: "PC Penguji".into() }, show, s, &mut rx, move |s| { let _ = tell.send(s); }).await;
+        // Seperti aplikasinya: pamit dulu, supaya host tahu sesinya selesai dan bukan terputus.
+        v.endpoint.close().await;
+        r
+    });
     Rig { frames, input, client, status, control, link, shared, host, _host }
 }
 

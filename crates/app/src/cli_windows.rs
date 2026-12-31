@@ -143,7 +143,10 @@ fn run_view(rt: &tokio::runtime::Runtime, mut args: Args) -> Result<()> {
     };
     let pass = match pin { _ if ask_there => Pass::Ask, Some(pin) => Pass::Pin { pin, save }, None => Pass::Pin { pin: ask(&format!("PIN untuk {}: ", peer.name))?, save } };
     println!("Menyambungkan ke {}...", peer.name);
-    rt.block_on(session::run(&node, Target { addr: peer.addr, pass, me: pc_name() }, peer.name, |_| {}, |_| {}))
+    let r = rt.block_on(session::run(&node, Target { addr: peer.addr, pass, me: pc_name() }, peer.name, |_| {}, |_| {}));
+    // Tanpa menunggu, pamitnya bisa tidak terkirim. PC tujuan lalu mengira jaringannya putus, dan monitornya tetap hitam.
+    let _ = rt.block_on(async { tokio::time::timeout(Duration::from_millis(1500), node.endpoint.close()).await });
+    r
 }
 
 fn choose(mut peers: Vec<Peer>, want: Option<String>) -> Result<Peer> {
