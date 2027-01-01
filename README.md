@@ -137,7 +137,7 @@ yang lambat gerakannya dikurangi supaya teksnya tetap tajam. Resolusi di atas 38
 | | Windows 7, 8, 8.1 | Linux, sesi X11 | Linux, sesi Wayland |
 |---|---|---|---|
 | Mengendalikan komputer lain | Ya | Ya | Ya, lewat XWayland |
-| Dikendalikan | Ya | Ya | Ya di GNOME, setelah diizinkan sekali. KDE Plasma seharusnya bisa, tapi belum teruji |
+| Dikendalikan | Ya | Ya | Ya di GNOME dan KDE Plasma, setelah diizinkan sekali |
 | Kirim file dan salin-tempel | Ya | Ya | Ya; di KDE yang dikendalikan, salin-tempel belum bisa diandalkan |
 | Ikon di dekat jam, buka sendiri saat dinyalakan | Ya | Belum | Belum |
 | Layar hitam, layar kunci, layar login | Belum | Layar kunci ikut terlihat bila digambar di sesi yang sama | Belum. Di GNOME gambarnya berhenti selama layar terkunci |
@@ -146,7 +146,7 @@ yang lambat gerakannya dikurangi supaya teksnya tetap tajam. Resolusi di atas 38
   disarankan untuk Windows 10 atau 11.
 - **Linux dengan Wayland** perlu izin sekali sebelum bisa dikendalikan. Tekan **Izinkan** di FalDesk, lalu di dialog yang
   muncul nyalakan *Allow Remote Interaction* (GNOME mematikannya sejak awal), biarkan *Remember This Selection* menyala,
-  pilih layarnya, dan tekan *Share*. Sesudah itu PC-nya bisa dihubungi tanpa ada orang, juga setelah dinyalakan ulang,
+  pilih layarnya, dan tekan *Share*. Di KDE Plasma cukup tekan *Approve*. Sesudah itu PC-nya bisa dihubungi tanpa ada orang, juga setelah dinyalakan ulang,
   selama akunnya sudah masuk dan layarnya tidak terkunci. Desktop lama yang belum bisa mengingat
   izin bertanya lagi tiap FalDesk dibuka.
 - **Sway, Hyprland, dan desktop Wayland lain** yang tidak menyediakan izin mengendalikan hanya bisa dipakai untuk
@@ -239,7 +239,7 @@ FalDesk masih prototipe. Yang perlu diketahui:
 
 - Versi Mac sudah lolos tes otomatis, tapi belum pernah dicoba orang di Mac sungguhan.
 - Versi Windows 7 dan Linux masih baru. Yang Windows 7 belum pernah dicoba di Windows 7 sungguhan. Yang Linux sudah dicoba
-  di GNOME 50 tanpa monitor, tapi belum di komputer Linux sungguhan, dan belum pernah mengirim gambar dari KDE.
+  di GNOME 50 dan KDE Plasma 6.6 tanpa monitor, tapi belum di komputer Linux sungguhan.
 - Android hanya bisa mengendalikan. Belum ada audio.
 - Layar UAC dan layar login Windows belum bisa dikendalikan.
 

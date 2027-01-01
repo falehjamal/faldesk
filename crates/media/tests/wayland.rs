@@ -45,10 +45,8 @@ fn cpu() -> Duration {
     Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }
 
-#[test]
-#[ignore = "butuh desktop Wayland, dan menggerakkan mouse serta keyboard sungguhan"]
-fn a_wayland_desktop_is_seen_and_controlled() {
-    let _ = tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or("warn,zbus=error".into())).with_ansi(false).try_init();
+/// Memakai izin yang diingat, atau memintanya.
+fn allow() {
     if let Some(k) = std::env::var_os("RF_KEEP") { let _ = permit::KEEP.set(k.into()); }
     let t = Instant::now();
     while !permit::possible() { assert!(t.elapsed() < Duration::from_secs(10), "portalnya tidak bisa"); std::thread::sleep(Duration::from_millis(50)); }
@@ -58,6 +56,13 @@ fn a_wayland_desktop_is_seen_and_controlled() {
         let t = Instant::now();
         while !permit::screen() { assert!(t.elapsed() < Duration::from_secs(40), "tidak ada yang mengizinkan"); std::thread::sleep(Duration::from_millis(100)); }
     }
+}
+
+#[test]
+#[ignore = "butuh desktop Wayland, dan menggerakkan mouse serta keyboard sungguhan"]
+fn a_wayland_desktop_is_seen_and_controlled() {
+    let _ = tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or("warn,zbus=error".into())).with_ansi(false).try_init();
+    allow();
     assert!(permit::input(), "mouse dan keyboard tidak diizinkan");
 
     let t = Instant::now();
@@ -131,6 +136,22 @@ fn a_wayland_desktop_is_seen_and_controlled() {
         }
     }
     println!("huruf {typed:?}");
+}
+
+/// Tamu baru datang tepat saat yang lama pergi: gambarnya harus tetap segera ada.
+#[test]
+#[ignore = "butuh desktop Wayland"]
+fn a_new_guest_sees_the_screen_while_the_last_one_leaves() {
+    allow();
+    let mut old = Capture::open(0).unwrap().1;
+    for wait in [0, 5, 10, 20, 40, 60, 80, 100] {
+        let leave = std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(wait)); drop(old); });
+        let t = Instant::now();
+        old = Capture::open(0).unwrap().1;
+        println!("yang lama pergi setelah {wait} ms, yang baru melihat setelah {:?}", t.elapsed());
+        assert!(t.elapsed() < Duration::from_secs(3));
+        leave.join().unwrap();
+    }
 }
 
 /// Isi clipboard milik aplikasi Wayland murni, lewat `wl-clipboard`.

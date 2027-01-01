@@ -76,6 +76,10 @@ struct State { live: Weak<Session>, /** Desktop yang tidak bisa mengingat izin: 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
 /// Hanya satu yang boleh membuka sesi, karena kode pemulihannya sekali pakai.
 static OPENING: Mutex<()> = Mutex::new(());
+/// Selagi portal menyiapkan aliran gambar, tidak boleh ada koneksi kami yang putus. Koneksi yang putus membuatnya
+/// mengunci semua sesi, termasuk yang sedang disiapkan, lalu keduanya saling menunggu sampai 25 detik. Isinya
+/// nama koneksi yang sudah ditutup, tapi mungkin belum selesai dibereskan portal.
+static GONE: Mutex<Vec<String>> = Mutex::new(vec![]);
 static ASKING: AtomicBool = AtomicBool::new(false);
 
 fn kept() -> Option<(u32, String)> {
@@ -182,6 +186,16 @@ impl Session {
 
     /// Sambungan ke PipeWire yang hanya melihat layar ini.
     pub fn video(&self) -> Result<RawFd> {
+        let mut gone = GONE.lock().unwrap_or_else(|e| e.into_inner());
+        if !gone.is_empty() {
+            let bus = Proxy::new(&self.c, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus")?;
+            let end = Instant::now() + Duration::from_secs(1);
+            for name in gone.drain(..) {
+                while Instant::now() < end && call(&bus, "NameHasOwner", vec![name.clone().into()])?.body().deserialize()? { thread::sleep(Duration::from_millis(2)); }
+            }
+            // Portal mengerjakan kabar putus dan pertanyaan ini berurutan, jadi jawabannya berarti sudah beres.
+            call(&Proxy::new(&self.c, DESK, AT, "org.freedesktop.DBus.Properties")?, "Get", vec![CAST.into(), "version".into()])?;
+        }
         let fd: BusFd = call(&Proxy::new(&self.c, DESK, AT, CAST)?, "OpenPipeWireRemote", vec![self.at.clone().into_inner().into(), no()])?.body().deserialize()?;
         Ok(OwnedFd::from(fd).into_raw_fd())
     }
@@ -205,7 +219,7 @@ pub enum Act { Point((f64, f64), (i32, i32)), /** Satu langkah ke kanan. */ Nudg
 /// dikirim setelah yang ini dijawab. Tanpa itu klik dan ketikan tertukar urutannya.
 fn perform(c: Connection, at: OwnedObjectPath, node: u32, size: Option<(i32, i32)>, acts: mpsc::Receiver<Act>) {
     let Ok(p) = Proxy::new(&c, DESK, AT, REMOTE) else { return };
-    let mut next = None;
+    let (mut next, mut notch) = (None, None);
     while let Some(a) = next.take().or_else(|| acts.recv().ok()) {
         if let Act::Point(..) = a {
             next = acts.try_recv().ok();
@@ -221,7 +235,7 @@ fn perform(c: Connection, at: OwnedObjectPath, node: u32, size: Option<(i32, i32
             }
             Act::Nudge => tell("NotifyPointerMotion", &[1.0.into(), 0.0.into()]),
             Act::Button(code, down) => tell("NotifyPointerButton", &[code.into(), (down as u32).into()]),
-            Act::Wheel(across, steps) => tell("NotifyPointerAxisDiscrete", &[(across as u32).into(), steps.into()]),
+            Act::Wheel(across, steps) => tell("NotifyPointerAxisDiscrete", &[(across as u32).into(), (steps * *notch.get_or_insert_with(|| notch_of(&c))).into()]),
             Act::Key(code, down) => tell("NotifyKeyboardKeycode", &[code.into(), (down as u32).into()]),
             Act::Letter(sym) => tell("NotifyKeyboardKeysym", &[sym.into(), 1u32.into()]).and_then(|_| tell("NotifyKeyboardKeysym", &[sym.into(), 0u32.into()])),
         };
@@ -230,9 +244,27 @@ fn perform(c: Connection, at: OwnedObjectPath, node: u32, size: Option<(i32, i32
     }
 }
 
+/// Besar satu takik roda. Portal KDE meneruskan hitungan takik mentah-mentah sebagai jarak, padahal XWayland
+/// dan Qt menganggap satu takik berjarak 10, jadi tanpa ini rodanya nyaris tidak bergerak. Di GNOME tidak ada
+/// KWin yang menjawab.
+fn notch_of(c: &Connection) -> i32 {
+    let about = Proxy::new(c, "org.kde.KWin", "/KWin", "org.kde.KWin").and_then(|p| p.call::<_, _, String>("supportInformation", &()));
+    if about.is_ok_and(|a| raw_wheel(&a)) { 10 } else { 1 }
+}
+
+/// Masih begitu sampai Plasma 6.8, dan sudah benar di kode sesudahnya (6.8.80 ke atas). Versi yang tidak
+/// terbaca dianggap benar: roda yang lambat lebih baik daripada yang melompat sepuluh kali lipat.
+fn raw_wheel(about: &str) -> bool {
+    let Some(v) = about.split("KWin version: ").nth(1).and_then(|v| v.split_whitespace().next()) else { return false };
+    let v: Vec<u32> = v.split('.').map_while(|n| n.parse().ok()).collect();
+    v.len() >= 2 && v < vec![6, 8, 80]
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
+        let mut gone = GONE.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(p) = Proxy::new(&self.c, DESK, &self.at, "org.freedesktop.portal.Session") { let _ = p.call_noreply("Close", &()); }
+        gone.extend(self.c.unique_name().map(|n| n.to_string()));
         let _ = self.c.clone().close();
     }
 }
@@ -265,4 +297,17 @@ fn answer(c: &Connection, on: &str, what: &str, limit: Duration, mut body: Vec<V
     if code == 1 { return Err(Refused.into()); }
     ensure!(code == 0, "portal {what} gagal");
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wheel_is_scaled_only_where_kde_forgets_to() {
+        for (v, raw) in [("6.0.0", true), ("6.6.7", true), ("6.8.5", true), ("6.8.80", false), ("6.9.0", false), ("6.10.1", false), ("7.0.0", false), ("entah", false)] {
+            assert_eq!(raw_wheel(&format!("Version\n=======\nKWin version: {v}\nQt Version: 6.10.2\n")), raw, "{v}");
+        }
+        assert!(!raw_wheel(""));
+    }
 }

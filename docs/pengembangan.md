@@ -98,6 +98,11 @@ Keputusan yang tidak terlihat langsung dari kodenya:
 - **`WAYLAND_DISPLAY` dihapus saat FalDesk dibuka** (`init_process`), karena bila ada, OpenGL memilih Wayland dan menolak jendela X11-nya.
 - **Input Wayland dikirim satu per satu**, masing-masing menunggu jawaban (1-3 ms), di thread sendiri. Portal mengerjakan tiap
   panggilan di thread berbeda; bila dikirim beruntun, klik dan ketikan tertukar urutannya.
+- **Sesi Wayland yang lama ditutup bergantian dengan pembukaan yang baru** (`GONE`). Saat satu koneksi putus, portal mengunci semua
+  sesi; bila tepat saat itu ia sedang menyiapkan aliran gambar, keduanya saling menunggu sampai 25 detik, di GNOME maupun KDE. Itu
+  terjadi setiap kali tamu baru datang saat yang lama pergi. Ada tesnya.
+- **Satu takik roda dikirim sebagai 10 di KDE** (`raw_wheel`). Portal KDE sampai Plasma 6.8 meneruskan hitungan takik sebagai jarak,
+  jadi tanpa ini rodanya nyaris tidak bergerak. Kode KDE sesudahnya sudah benar, maka versi KWin diperiksa.
 - **Saat sesi Wayland dibuka, kursor digeser satu piksel ke kanan** dan tombol kosong ditekan. Itu menyalakan layar yang padam dan
   memunculkan mouse serta keyboard di komputer yang tidak punya keduanya. Kembali ke kiri bisa mengenai sudut yang membuka ikhtisar
   GNOME.
@@ -173,7 +178,8 @@ cargo test -p rf-media -p faldesk --lib --test cpu --features rf-media/win7,fald
 ```
 
 Layar Wayland dites di desktop sungguhan, atau di `gnome-shell --headless --virtual-monitor 1920x1080` dengan PipeWire, WirePlumber, dan
-portalnya berjalan. Yang pertama kali harus dijawab orang; sesudah itu izinnya diingat di berkas `RF_KEEP`. Tes ini tidak ada di CI.
+portalnya berjalan. Untuk KDE `kwin_wayland --virtual --xwayland`, yang hanya mau membagi layar bila ada kartu grafis; `modprobe vgem`
+memberi yang tiruan. Yang pertama kali harus dijawab orang; sesudah itu izinnya diingat di berkas `RF_KEEP`. Tes ini tidak ada di CI.
 
 ```bash
 RF_KEEP=~/izin-uji.txt cargo test -p rf-media --test wayland -- --ignored --nocapture --test-threads 1
@@ -270,7 +276,8 @@ OpenGL di CPU.
 
 Menangkap layar Wayland, GNOME 50 di WSL yang sama dengan OpenGL di CPU: terbuka dalam 0,15 detik, sampai 43 gambar per detik, dan
 saat layarnya diam tidak ada gambar yang dikirim dengan CPU sekitar 0,4%. RAM host (private) 2 MB saat menunggu, sekitar 130 MB selama
-sesi, dan 5 MB sesudahnya.
+sesi, dan 5 MB sesudahnya. Di KDE Plasma 6.6 angkanya serupa: terbuka dalam 0,13 detik dan 36 gambar per detik. Tamu baru yang datang
+tepat saat yang lama pergi melihat layar dalam 0,06-0,15 detik di keduanya.
 
 ## Batasan saat ini
 
@@ -287,9 +294,8 @@ sesi, dan 5 MB sesudahnya.
 - GNOME Wayland tidak mengetik huruf yang tidak ada di tata letak keyboard host, misalnya é atau emoji dari HP.
 - KDE Wayland yang dikendalikan belum berbagi clipboard: KWin hanya meneruskannya ke aplikasi X11 yang sedang dipakai. Jalannya
   portal `Clipboard`, yang belum dipakai.
-- Wayland baru diuji di GNOME 50 tanpa monitor (`gnome-shell --headless`), di WSL tanpa kartu grafis. Di KDE Plasma baru sampai dialog
-  izinnya muncul, karena KWin tidak mau membagi layar tanpa kartu grafis. Komputer sungguhan, skala pecahan, monitor yang diputar,
-  dan GNOME lama belum diuji.
+- Wayland baru diuji di GNOME 50 (`gnome-shell --headless`) dan KDE Plasma 6.6 (`kwin_wayland --virtual`), keduanya tanpa monitor di
+  WSL. Komputer sungguhan, skala pecahan, monitor yang diputar, kunci layar KDE, serta GNOME dan Plasma versi lain belum diuji.
 - Di Linux belum ada ikon baki, mulai otomatis, layar hitam, dan seret file ke jendela sesi. Gulir halus dari touchpad dibulatkan
   ke takik roda.
 - Linux hanya untuk prosesor x86-64, dan paketnya hanya untuk keluarga Debian.
