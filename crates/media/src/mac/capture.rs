@@ -62,8 +62,10 @@ define_class!(
 
     unsafe impl SCStreamDelegate for Output {
         #[unsafe(method(stream:didStopWithError:))]
-        fn stopped(&self, _: &SCStream, e: &NSError) {
-            self.ivars().slot.lock().unwrap().dead = Some(e.localizedDescription().to_string());
+        fn stopped(&self, _: &SCStream, e: Option<&NSError>) {
+            // Galatnya dianggap bisa kosong: panic di sini mematikan seluruh aplikasi.
+            let why = e.map_or_else(|| "macOS tidak menyebut alasannya".into(), |e| e.localizedDescription().to_string());
+            self.ivars().slot.lock().unwrap().dead = Some(why);
             self.ivars().came.notify_all();
         }
     }
@@ -199,4 +201,20 @@ fn find(index: usize) -> Result<Retained<SCDisplay>> {
     // SAFETY: penutupnya disalin macOS selama masih dibutuhkan.
     unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&done) };
     rx.recv_timeout(PATIENCE).context("macOS tidak menjawab daftar layar")?.map(|m| m.0).map_err(|e| anyhow!("daftar layar: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_without_a_reason_is_still_reported() {
+        let mail = Arc::<Mailbox>::default();
+        // SAFETY: `init` milik NSObject. Streamnya tidak disentuh `stopped`, jadi objek apa saja cukup.
+        unsafe {
+            let output: Retained<Output> = msg_send![super(Output::alloc().set_ivars(mail.clone())), init];
+            let _: () = msg_send![&*output, stream: &*NSObject::new(), didStopWithError: None::<&NSError>];
+        }
+        assert!(mail.slot.lock().unwrap().dead.is_some());
+    }
 }
