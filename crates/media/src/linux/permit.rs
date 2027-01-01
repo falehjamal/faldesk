@@ -1,8 +1,11 @@
-//! Di Wayland aplikasi tidak boleh melihat layar atau memakai mouse dan keyboard tanpa
-//! lewat portal, yang belum didukung. Di sesi X11 keduanya langsung bisa.
+//! Di sesi X11 layar, mouse, dan keyboard langsung bisa dipakai. Di Wayland orang di
+//! komputer ini harus mengizinkannya dulu, lewat portal desktopnya.
+use crate::portal;
 use std::env::var_os;
 
-pub fn screen() -> bool { var_os("DISPLAY").is_some() && var_os("WAYLAND_DISPLAY").is_none() && var_os("XDG_SESSION_TYPE").is_none_or(|t| t != "wayland") }
-pub fn input() -> bool { screen() }
-pub fn ask_screen() {}
-pub fn ask_input() {}
+pub use portal::{KEEP, possible};
+
+pub fn screen() -> bool { if portal::wayland() { portal::allowed().is_some() } else { var_os("DISPLAY").is_some() } }
+pub fn input() -> bool { if portal::wayland() { portal::may_control() } else { screen() } }
+pub fn ask_screen() { portal::ask(); }
+pub fn ask_input() { portal::ask(); }

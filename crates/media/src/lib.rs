@@ -88,6 +88,12 @@ mod draw;
 #[path = "linux/font.rs"]
 pub mod font;
 #[cfg(target_os = "linux")]
+#[path = "linux/pipe.rs"]
+mod pipe;
+#[cfg(target_os = "linux")]
+#[path = "linux/portal.rs"]
+mod portal;
+#[cfg(target_os = "linux")]
 #[path = "linux/x11.rs"]
 mod x11;
 

@@ -34,8 +34,16 @@ impl Texture {
 
 #[cfg(windows)]
 pub fn init_process() { crate::dpi::aware(); }
+/// Dipanggil sebelum ada thread lain. Jendelanya X11 di semua desktop, tapi bila `WAYLAND_DISPLAY`
+/// ada, OpenGL memilih Wayland dan menolak jendela itu.
 #[cfg(not(windows))]
-pub fn init_process() {}
+pub fn init_process() {
+    // Diingat dulu, karena dari situ juga sesi Wayland dikenali.
+    if crate::portal::wayland() {
+        // SAFETY: belum ada thread lain yang membaca lingkungannya.
+        unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
+    }
+}
 
 #[cfg(windows)]
 pub fn init_thread() -> Result<()> {

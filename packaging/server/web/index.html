@@ -84,7 +84,7 @@ footer { padding-top: 20px; border-top: 1px solid var(--line); color: var(--dim)
 	</div>
 	<small>Windows 10 atau 11, 64-bit. macOS 12.3 ke atas. Android 8 ke atas, 64-bit. HP bisa mengendalikan, tapi tidak bisa dikendalikan.</small>
 	<small hidden data-berkas="FalDesk-Win7.exe">Windows 7, 8, atau 8.1 (64-bit) memakai berkas lain: <a href="https://github.com/falehjamal/faldesk/releases/latest/download/FalDesk-Win7.exe">unduh FalDesk untuk Windows 7</a>. <a href="#win7">Bedanya</a></small>
-	<small hidden data-berkas="FalDesk.deb">Linux: Ubuntu 22.04 ke atas, Debian 12 ke atas, atau Linux Mint 21 ke atas, 64-bit. Supaya bisa dikendalikan, sesinya harus X11. <a href="#linux">Selengkapnya</a></small>
+	<small hidden data-berkas="FalDesk.deb">Linux: Ubuntu 22.04 ke atas, Debian 12 ke atas, atau Linux Mint 21 ke atas, 64-bit. Di sesi Wayland perlu izin sekali supaya bisa dikendalikan. <a href="#linux">Selengkapnya</a></small>
 	<picture>
 		<source srcset="app-dark.png" media="(prefers-color-scheme: dark)">
 		<img class="shot" src="app-light.png" width="1320" height="870" alt="Jendela FalDesk: ID dan PIN PC ini di kiri, daftar PC lain di kanan">
@@ -154,7 +154,8 @@ footer { padding-top: 20px; border-top: 1px solid var(--line); color: var(--dim)
 		<details hidden data-berkas="FalDesk.deb">
 			<summary>Memasang dan memakai FalDesk di Linux</summary>
 			<p id="linux">Buka berkas FalDesk.deb dengan pengelola aplikasi, atau jalankan <code>sudo apt install ./FalDesk.deb</code> di folder unduhannya.</p>
-			<p>Mengendalikan komputer lain bisa di semua sesi. Supaya PC Linux bisa dikendalikan, pilih sesi Xorg atau X11 di layar login. Ubuntu 25.10 ke atas dengan GNOME hanya punya Wayland, jadi di sana FalDesk baru bisa mengendalikan. Linux Mint dengan Cinnamon, MATE, atau Xfce sudah memakai X11.</p>
+			<p>Mengendalikan komputer lain bisa di semua sesi, dan di sesi X11 PC Linux langsung bisa dikendalikan. Di Wayland dengan GNOME, tekan Izinkan di FalDesk, lalu di dialog yang muncul nyalakan Allow Remote Interaction dan tekan Share. Cukup sekali. Selama layarnya terkunci, GNOME menghentikan gambarnya.</p>
+			<p>KDE Plasma seharusnya juga bisa, tapi belum teruji. Sway dan Hyprland baru bisa mengendalikan. Versi Linux masih baru dan belum dicoba di banyak komputer, jadi kabari kami di grup Telegram bila ada masalah.</p>
 			<p>Belum ada ikon di dekat jam, jadi kecilkan jendelanya supaya PC tetap siap. Belum bisa juga: layar hitam, mulai sendiri saat PC dinyalakan, dan menyeret file ke jendela sesi.</p>
 		</details>
 		<details>

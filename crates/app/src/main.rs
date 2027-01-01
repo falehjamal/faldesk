@@ -65,7 +65,7 @@ fn app(quiet: bool) -> Result<()> {
 
 fn log_to(file: Option<std::path::PathBuf>) {
     if let Some(f) = file.and_then(|f| std::fs::File::create(f).ok()) {
-        let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,rf_app=info,rf_media=info".into());
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,rf_app=info,rf_media=info,zbus=error".into());
         tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(Mutex::new(f)).init();
         log_panics();
     }

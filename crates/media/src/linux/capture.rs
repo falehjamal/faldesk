@@ -1,9 +1,12 @@
-//! Menangkap layar X11. Server X mengabarkan tiap perubahan (DAMAGE), jadi layar yang
-//! diam tidak memakai CPU sama sekali.
+//! Menangkap layar: X11 langsung, Wayland lewat portal dan PipeWire. Keduanya mengabarkan
+//! tiap perubahan (di X11 lewat DAMAGE), jadi layar yang diam tidak memakai CPU sama sekali.
 use crate::awake::light_up;
 use crate::gpu::{Gpu, RECT, Texture};
-use crate::x11::{Shared, check_format, connect, wait};
-use anyhow::{Context, Result};
+use crate::pipe::{Frame, Stream};
+use crate::portal::{self, Session};
+use crate::x11::{self, check_format, connect, wait};
+use anyhow::{Context, Result, ensure};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
@@ -24,7 +27,53 @@ pub enum Grab {
 /// Jarak terpendek antar tangkapan; kabar perubahan bisa datang ribuan kali sedetik.
 const PACE: Duration = Duration::from_millis(15);
 
-pub struct Capture { conn: RustConnection, root: Window, index: usize, at: RECT, last: Texture, seg: Option<u32>, damage: u32, dirty: bool, moved: bool, next: Instant }
+pub struct Capture(Way);
+enum Way { X11(Server), Wayland(Shared) }
+
+impl Capture {
+    /// Di Wayland `index` diabaikan: monitornya dipilih orang di dialog izinnya.
+    pub fn open(index: usize) -> Result<(Gpu, Self)> {
+        Ok((Gpu, Self(if portal::wayland() { Way::Wayland(Shared::open()?) } else { Way::X11(Server::open(index)?) })))
+    }
+
+    pub fn size(&self) -> (u32, u32) { self.texture().size }
+    pub fn texture(&self) -> &Texture { match &self.0 { Way::X11(s) => &s.last, Way::Wayland(s) => &s.last } }
+
+    /// Letak monitor di seluruh layar, untuk memetakan mouse. Di Wayland hanya ukurannya yang berarti.
+    pub fn desktop_rect(&self) -> Result<RECT> {
+        Ok(match &self.0 { Way::X11(s) => s.at, Way::Wayland(s) => RECT { left: 0, top: 0, right: s.last.size.0 as i32, bottom: s.last.size.1 as i32 } })
+    }
+
+    pub fn grab(&mut self, _: &Gpu, timeout: Duration) -> Result<Grab> { match &mut self.0 { Way::X11(s) => s.grab(timeout), Way::Wayland(s) => s.grab(timeout) } }
+}
+
+/// Layar yang dibagikan desktop Wayland. Alirannya dilepas lebih dulu dari izinnya.
+struct Shared { video: Stream, seat: Arc<Session>, last: Texture, next: Instant, first: bool }
+
+impl Shared {
+    fn open() -> Result<Self> {
+        let seat = portal::session()?;
+        let video = Stream::open(seat.video()?, seat.node)?;
+        seat.nudge();
+        let mut last = Texture::empty((0, 0));
+        // Ukurannya baru diketahui dari gambar pertama.
+        ensure!(!matches!(video.take(&mut last, Duration::from_secs(5))?, Frame::None), "layar Wayland tidak memberi gambar");
+        Ok(Self { video, seat, last, next: Instant::now(), first: true })
+    }
+
+    fn grab(&mut self, timeout: Duration) -> Result<Grab> {
+        if std::mem::take(&mut self.first) { return Ok(Grab::New); }
+        ensure!(!self.seat.closed(), "desktopnya berhenti membagikan layar");
+        let wait = self.next.saturating_duration_since(Instant::now());
+        if wait >= timeout && !wait.is_zero() { std::thread::sleep(timeout); return Ok(Grab::Same); }
+        std::thread::sleep(wait);
+        let got = self.video.take(&mut self.last, timeout - wait)?;
+        if !matches!(got, Frame::None) { self.next = Instant::now() + PACE; }
+        Ok(match got { Frame::None => Grab::Same, Frame::New => Grab::New, Frame::Resized => Grab::Resized })
+    }
+}
+
+struct Server { conn: RustConnection, root: Window, index: usize, at: RECT, last: Texture, seg: Option<u32>, damage: u32, dirty: bool, moved: bool, next: Instant }
 
 fn monitors(c: &RustConnection, root: Window) -> Result<Vec<RECT>> {
     let mut all = c.randr_get_monitors(root, true)?.reply()?.monitors;
@@ -36,14 +85,14 @@ fn size_of(r: RECT) -> (u32, u32) { ((r.right - r.left) as u32, (r.bottom - r.to
 
 /// Tanpa memori bersama gambarnya lewat soket: lebih lambat, tapi tetap jalan.
 fn canvas(c: &RustConnection, size: (u32, u32)) -> (Texture, Option<u32>) {
-    match Shared::new(c, size.0 as usize * size.1 as usize * 4) {
+    match x11::Shared::new(c, size.0 as usize * size.1 as usize * 4) {
         Ok(s) => { let seg = s.seg; (Texture { size, px: Box::new(s) }, Some(seg)) }
         Err(e) => { tracing::warn!("{e:#}"); (Texture::empty(size), None) }
     }
 }
 
-impl Capture {
-    pub fn open(index: usize) -> Result<(Gpu, Self)> {
+impl Server {
+    fn open(index: usize) -> Result<Self> {
         light_up();
         let (conn, screen) = connect()?;
         check_format(&conn, &screen)?;
@@ -55,13 +104,8 @@ impl Capture {
         let damage = conn.generate_id()?;
         conn.damage_create(damage, root, ReportLevel::NON_EMPTY)?.check()?;
         let (last, seg) = canvas(&conn, size_of(at));
-        Ok((Gpu, Self { conn, root, index, at, last, seg, damage, dirty: true, moved: false, next: Instant::now() }))
+        Ok(Self { conn, root, index, at, last, seg, damage, dirty: true, moved: false, next: Instant::now() })
     }
-
-    pub fn size(&self) -> (u32, u32) { self.last.size }
-    pub fn texture(&self) -> &Texture { &self.last }
-    /// Letak monitor di seluruh layar, untuk memetakan mouse.
-    pub fn desktop_rect(&self) -> Result<RECT> { Ok(self.at) }
 
     fn listen(&mut self) -> Result<()> {
         while let Some(e) = self.conn.poll_for_event().context("server X berhenti")? {
@@ -74,7 +118,7 @@ impl Capture {
         Ok(())
     }
 
-    pub fn grab(&mut self, _: &Gpu, timeout: Duration) -> Result<Grab> {
+    fn grab(&mut self, timeout: Duration) -> Result<Grab> {
         let end = Instant::now() + timeout;
         loop {
             self.listen()?;

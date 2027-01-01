@@ -32,6 +32,9 @@ pub fn data_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Izin layar Wayland diingat di folder data, jadi cukup diminta sekali.
+pub fn remember_consent() -> Result<()> { let _ = rf_media::permit::KEEP.set(crate::store::data_dir()?.join("wayland.txt")); Ok(()) }
+
 /// Folder Unduhan, yang namanya mengikuti bahasa desktopnya.
 pub fn downloads() -> Result<PathBuf> {
     let home = home()?;

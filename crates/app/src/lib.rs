@@ -21,7 +21,7 @@ pub mod service;
 #[cfg(not(target_os = "android"))]
 pub mod session;
 #[cfg(target_os = "linux")]
-mod linux;
+pub mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
 pub mod store;

@@ -20,7 +20,7 @@ const HELP: &str = "FalDesk: remote desktop LAN dan internet
   faldesk-cli host                izinkan PC ini dikendalikan
       --pin 123456               PIN tetap (bawaan: acak tiap dijalankan)
       --name NAMA                nama yang terlihat di LAN
-      --monitor N                monitor yang dibagikan (0 = pertama)
+      --monitor N                monitor yang dibagikan (0 = pertama; di Wayland dipilih di dialog izinnya)
       --view-only                viewer hanya bisa melihat
   faldesk-cli list                cari host di LAN
   faldesk-cli view [ID|NAMA]      kendalikan host, misalnya: view 123 456 789
@@ -36,7 +36,7 @@ const HELP: &str = "FalDesk: remote desktop LAN dan internet
       --both                     kedua arah sekaligus";
 
 pub fn main() -> Result<()> {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,rf_app=info,rf_media=info".into());
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,rf_app=info,rf_media=info,zbus=error".into());
     tracing_subscriber::fmt().with_env_filter(filter).with_target(false).with_ansi(false).without_time().with_writer(std::io::stderr).init();
     rf_media::init_process();
     now_us();
@@ -95,6 +95,11 @@ async fn run_host(mut args: Args) -> Result<()> {
     let control = Control::new(pin.clone(), !args.flag("--view-only"), Trust::open()?, || {});
     let server = pick_server(&mut args)?;
     args.done()?;
+    #[cfg(target_os = "linux")]
+    {
+        rf_app::linux::remember_consent()?;
+        if !rf_media::permit::screen() { println!("Izinkan FalDesk di dialog yang muncul di layar PC ini, supaya bisa dikendalikan."); rf_media::permit::ask_screen(); }
+    }
     let (mut id, server_set) = (IdFile::open(server.as_ref())?, server.is_some());
     let node = Node::start(Options { secret: identity("host")?, host_name: Some(name.clone()), mdns: true, bind: None, server, web: None }).await?;
     node.announce(&name, id.id)?;

@@ -154,7 +154,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
         let m = read_msg::<ToHost>(&mut rx).await?;
         if live.silent() { live.want_key.store(true, Relaxed); }
         live.heard_us.store(now_us(), Relaxed);
-        // Di Mac, mouse dan keyboard juga perlu izin macOS.
+        // Di Mac dan Wayland, mouse dan keyboard juga perlu izin sistemnya.
         let input = control.input() && permit::input();
         let access = (input, staffed && control.input() && clip::on(), control.dark(real));
         if told_access != Some(access) { told_access = Some(access); let _ = live.to_viewer.send(ToViewer::Access { input, text: true, files: staffed, clip: access.1, gifts: staffed, dark: access.2, macs: macs.clone() }); }
@@ -202,7 +202,7 @@ async fn authenticate(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut r
         wake::send(macs).await?;
         bail!(WOKEN);
     }
-    ensure!(!real || permit::screen(), "{}", if cfg!(target_os = "linux") { "PC tujuan memakai Wayland, yang belum bisa dikendalikan" } else { "Mac tujuan belum memberi FalDesk izin Perekaman Layar" });
+    ensure!(!real || permit::screen(), "{}", if cfg!(target_os = "linux") { "PC tujuan belum mengizinkan layarnya dibagikan. Buka FalDesk di sana untuk mengizinkannya" } else { "Mac tujuan belum memberi FalDesk izin Perekaman Layar" });
     match first {
         ToHost::PairStart { spake } => timeout(PATIENCE, with_pin(conn, tx, rx, me, control, guard, spake)).await.context(SLOW)?,
         ToHost::Enter { name, ask, from } => Ok((without_pin(conn, control, guard, tidy(name), ask).await?, from)),

@@ -7,7 +7,7 @@ Cara membuild ada di [README](../README.md#build-dari-kode).
 | Crate | Isi |
 |---|---|
 | `crates/proto` | Pesan, pemecahan frame, kirim ulang, laju, kualitas. Logika murni tanpa I/O, jadi mudah diuji. |
-| `crates/media` | Yang bergantung pada sistem. Windows: capture DXGI, H.264 di GPU, tampilan D3D11, input. Mac, di `mac/`: ScreenCaptureKit, encoder VideoToolbox, input CGEvent, serta jendela dan decode lewat AVFoundation. Android: `android.rs`, decode lewat MediaCodec. Linux dan Windows 7: video di CPU lewat OpenH264 di `soft/`, dengan tangkapan, jendela, dan input masing-masing di `linux/` (X11) dan `win7/` (GDI). |
+| `crates/media` | Yang bergantung pada sistem. Windows: capture DXGI, H.264 di GPU, tampilan D3D11, input. Mac, di `mac/`: ScreenCaptureKit, encoder VideoToolbox, input CGEvent, serta jendela dan decode lewat AVFoundation. Android: `android.rs`, decode lewat MediaCodec. Linux dan Windows 7: video di CPU lewat OpenH264 di `soft/`, dengan tangkapan, jendela, dan input masing-masing di `linux/` (X11, serta Wayland lewat `portal.rs` dan `pipe.rs`) dan `win7/` (GDI). |
 | `crates/net` | QUIC lewat `iroh`, penemuan mDNS, pencarian ID, pairing PIN, dan peniru jaringan buruk. |
 | `crates/server` | Server internet: relay dan daftar ID. Tidak bergantung pada Windows. |
 | `crates/app` | Host, viewer, dan aplikasinya: `core.rs` menggerakkan, `ui/` menggambar dengan `egui`, `cli.rs` baris perintah. `service.rs` dan `agent.rs` untuk layar kunci dan layar login. |
@@ -87,9 +87,20 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   bayangannya akan memakai CPU juga. fps-nya dibatasi supaya encoder memakai paling banyak 60% waktu satu alur.
 - **Windows 7 tidak mengabarkan perubahan layar**, jadi layarnya diambil 30 kali per detik dan dibandingkan, lalu 15 kali
   setelah diam dua detik. Di Linux server X yang mengabarkannya (DAMAGE), jadi layar diam tidak memakai CPU.
-- **Linux hanya memakai X11**, juga untuk jendelanya sendiri di Wayland (lewat XWayland). Satu jalan untuk semua desktop, dan
-  jendela sesi mendapat kode tombol fisik. Melihat dan menggerakkan layar Wayland hanya bisa lewat portal dan PipeWire, yang
-  belum dikerjakan; di sana host menolak dengan alasan yang jelas.
+- **Jendela di Linux selalu X11**, di Wayland lewat XWayland. Satu jalan untuk semua desktop, dan jendela sesi mendapat kode
+  tombol fisik.
+- **Layar Wayland dilihat dan digerakkan lewat portal** (`linux/portal.rs`), karena hanya itu yang sama di GNOME dan KDE.
+  Gambarnya lewat PipeWire (`linux/pipe.rs`), yang dimuat saat berjalan: tanpa berkas header saat dibangun, dan FalDesk tetap
+  bisa dibuka di Linux tanpa PipeWire. Yang diminta memori biasa, bukan DMA-BUF, karena encoder-nya di CPU.
+- **Izin Wayland diminta sekali**, di `wayland.txt`, berupa kode pemulihan yang diganti portal tiap kali dipakai. FalDesk mendaftar
+  sebagai `faldesk`, jadi izinnya tetap dikenal dari mana pun ia dibuka; itu butuh `faldesk.desktop` terpasang. Desktop yang tidak
+  bisa mengingat izin ditahan sesinya selama FalDesk terbuka.
+- **`WAYLAND_DISPLAY` dihapus saat FalDesk dibuka** (`init_process`), karena bila ada, OpenGL memilih Wayland dan menolak jendela X11-nya.
+- **Input Wayland dikirim satu per satu**, masing-masing menunggu jawaban (1-3 ms), di thread sendiri. Portal mengerjakan tiap
+  panggilan di thread berbeda; bila dikirim beruntun, klik dan ketikan tertukar urutannya.
+- **Saat sesi Wayland dibuka, kursor digeser satu piksel ke kanan** dan tombol kosong ditekan. Itu menyalakan layar yang padam dan
+  memunculkan mouse serta keyboard di komputer yang tidak punya keduanya. Kembali ke kiri bisa mengenai sudut yang membuka ikhtisar
+  GNOME.
 - **Paket Linux berupa `.deb`**, dibuat di Ubuntu 22.04 supaya glibc-nya cukup tua. Dibanding AppImage, ia bisa dipasang dengan
   klik dua kali, membawa menu dan ikonnya, dan memasang sendiri yang dibutuhkannya. Pembaruannya lewat `pkexec apt-get`.
 - **Huruf yang tidak ada di tata letak keyboard Linux** dipinjamkan tombol kosong (`Letters` di `linux/input.rs`), lalu
@@ -159,6 +170,13 @@ Jalur video CPU (Windows 7 dan Linux) bisa dites di Windows 10 atau 11, dengan `
 
 ```powershell
 cargo test -p rf-media -p faldesk --lib --test cpu --features rf-media/win7,faldesk/win7 --target-dir target/win7-uji
+```
+
+Layar Wayland dites di desktop sungguhan, atau di `gnome-shell --headless --virtual-monitor 1920x1080` dengan PipeWire, WirePlumber, dan
+portalnya berjalan. Yang pertama kali harus dijawab orang; sesudah itu izinnya diingat di berkas `RF_KEEP`. Tes ini tidak ada di CI.
+
+```bash
+RF_KEEP=~/izin-uji.txt cargo test -p rf-media --test wayland -- --ignored --nocapture --test-threads 1
 ```
 
 Ikon dibuat ulang dari `crates/app/assets/icon.svg` dengan `python crates/app/assets/make-icons.py`.
@@ -247,8 +265,12 @@ dengan tabel di atas. Encode satu frame sekitar 13 ms.
 | Versi Windows 7 di Windows 11 | 8 Mbps, 5% paket hilang | 32 fps | 36 ms | 40 dB |
 | Versi Windows 7 di Windows 11 | 1,5 Mbps, RTT 40 ms, 1% hilang | 25 fps | 88 ms | 40 dB |
 
-`FalDesk-Win7.exe` 17,9 MB, `faldesk` untuk Linux 21,3 MB, dan `FalDesk.deb` 7 MB. Saat jendelanya terbuka tanpa sesi, RAM-nya sekitar 42 MB dengan
+`FalDesk-Win7.exe` 17,9 MB, `faldesk` untuk Linux 21,6 MB, dan `FalDesk.deb` 7,1 MB. Saat jendelanya terbuka tanpa sesi, RAM-nya sekitar 42 MB dengan
 OpenGL di CPU.
+
+Menangkap layar Wayland, GNOME 50 di WSL yang sama dengan OpenGL di CPU: terbuka dalam 0,15 detik, sampai 43 gambar per detik, dan
+saat layarnya diam tidak ada gambar yang dikirim dengan CPU sekitar 0,4%. RAM host (private) 2 MB saat menunggu, sekitar 130 MB selama
+sesi, dan 5 MB sesudahnya.
 
 ## Batasan saat ini
 
@@ -256,8 +278,18 @@ OpenGL di CPU.
   semua fungsi yang diimpornya ada di Windows 7 menurut keterangan Microsoft.
 - Di Windows 7 layar kunci, UAC, layar login, dan layar hitam tidak bisa dikendalikan. Kartu grafis tanpa OpenGL 2.0, misalnya di
   mesin virtual tanpa driver, tidak bisa menampilkan jendela utamanya.
-- Linux yang dikendalikan harus memakai X11, dengan warna 24 bit. Wayland belum bisa, dan itu termasuk Ubuntu 25.10 ke atas
-  dengan GNOME.
+- Di X11, layarnya harus memakai warna 24 bit.
+- Di Wayland yang bisa dikendalikan hanya desktop dengan portal `RemoteDesktop`: GNOME, KDE Plasma, dan menurut keterangannya COSMIC.
+  Sway dan desktop wlroots lain, serta Hyprland, hanya bisa membagi layar, jadi di sana host menolak.
+- GNOME menghentikan semua akses jarak jauh selama layarnya terkunci. Sesinya menyambung sendiri setelah dibuka. Layar login tidak
+  pernah bisa.
+- Di Wayland hanya satu monitor, yang dipilih di dialog izinnya. Bila monitor itu tidak ada lagi, desktopnya bertanya ulang.
+- GNOME Wayland tidak mengetik huruf yang tidak ada di tata letak keyboard host, misalnya é atau emoji dari HP.
+- KDE Wayland yang dikendalikan belum berbagi clipboard: KWin hanya meneruskannya ke aplikasi X11 yang sedang dipakai. Jalannya
+  portal `Clipboard`, yang belum dipakai.
+- Wayland baru diuji di GNOME 50 tanpa monitor (`gnome-shell --headless`), di WSL tanpa kartu grafis. Di KDE Plasma baru sampai dialog
+  izinnya muncul, karena KWin tidak mau membagi layar tanpa kartu grafis. Komputer sungguhan, skala pecahan, monitor yang diputar,
+  dan GNOME lama belum diuji.
 - Di Linux belum ada ikon baki, mulai otomatis, layar hitam, dan seret file ke jendela sesi. Gulir halus dari touchpad dibulatkan
   ke takik roda.
 - Linux hanya untuk prosesor x86-64, dan paketnya hanya untuk keluarga Debian.

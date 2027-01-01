@@ -116,6 +116,8 @@ impl Core {
     /// `wake` dipanggil dari thread mana pun setiap kali ada yang berubah.
     pub fn start(source: Source, wake: impl Fn() + Send + Sync + 'static) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+        #[cfg(target_os = "linux")]
+        crate::linux::remember_consent()?;
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let (prefs, server) = (Prefs::load(), store::server_code().unwrap_or_else(|e| { tracing::warn!("kode server tersimpan rusak, memakai bawaan: {e:#}"); store::built_in() }));
         let w = wake.clone();

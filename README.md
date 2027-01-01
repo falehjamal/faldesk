@@ -137,15 +137,20 @@ yang lambat gerakannya dikurangi supaya teksnya tetap tajam. Resolusi di atas 38
 | | Windows 7, 8, 8.1 | Linux, sesi X11 | Linux, sesi Wayland |
 |---|---|---|---|
 | Mengendalikan komputer lain | Ya | Ya | Ya, lewat XWayland |
-| Dikendalikan | Ya | Ya | Belum |
-| Kirim file dan salin-tempel | Ya | Ya | Ya |
+| Dikendalikan | Ya | Ya | Ya di GNOME, setelah diizinkan sekali. KDE Plasma seharusnya bisa, tapi belum teruji |
+| Kirim file dan salin-tempel | Ya | Ya | Ya; di KDE yang dikendalikan, salin-tempel belum bisa diandalkan |
 | Ikon di dekat jam, buka sendiri saat dinyalakan | Ya | Belum | Belum |
-| Layar hitam, layar kunci, layar login | Belum | Layar kunci ikut terlihat bila digambar di sesi yang sama | Belum |
+| Layar hitam, layar kunci, layar login | Belum | Layar kunci ikut terlihat bila digambar di sesi yang sama | Belum. Di GNOME gambarnya berhenti selama layar terkunci |
 
 - **Windows 7** perlu Service Pack 1. `FalDesk.exe` yang biasa tidak bisa dibuka di sana, dan `FalDesk-Win7.exe` tidak
   disarankan untuk Windows 10 atau 11.
-- **Linux yang dikendalikan** harus memakai sesi Xorg atau X11, yang dipilih di layar login. Ubuntu 25.10 ke atas dengan
-  GNOME sudah tidak menyediakannya; Linux Mint (Cinnamon, MATE, Xfce) memakainya sejak awal.
+- **Linux dengan Wayland** perlu izin sekali sebelum bisa dikendalikan. Tekan **Izinkan** di FalDesk, lalu di dialog yang
+  muncul nyalakan *Allow Remote Interaction* (GNOME mematikannya sejak awal), biarkan *Remember This Selection* menyala,
+  pilih layarnya, dan tekan *Share*. Sesudah itu PC-nya bisa dihubungi tanpa ada orang, juga setelah dinyalakan ulang,
+  selama akunnya sudah masuk dan layarnya tidak terkunci. Desktop lama yang belum bisa mengingat
+  izin bertanya lagi tiap FalDesk dibuka.
+- **Sway, Hyprland, dan desktop Wayland lain** yang tidak menyediakan izin mengendalikan hanya bisa dipakai untuk
+  mengendalikan. Untuk dikendalikan, pilih sesi Xorg atau X11 di layar login bila ada.
 - **Menutup jendela di Linux** menghentikan FalDesk, setelah bertanya. Kecilkan jendelanya supaya PC tetap bisa dikendalikan.
 - File dikirim lewat tombol **File**; menyeret file ke jendela sesi belum bisa di Linux.
 
@@ -233,8 +238,8 @@ kodenya di Pengaturan.
 FalDesk masih prototipe. Yang perlu diketahui:
 
 - Versi Mac sudah lolos tes otomatis, tapi belum pernah dicoba orang di Mac sungguhan.
-- Versi Windows 7 dan Linux masih baru. Yang Windows 7 belum pernah dicoba di Windows 7 sungguhan, dan yang Linux belum
-  pernah dicoba di desktop Linux sungguhan.
+- Versi Windows 7 dan Linux masih baru. Yang Windows 7 belum pernah dicoba di Windows 7 sungguhan. Yang Linux sudah dicoba
+  di GNOME 50 tanpa monitor, tapi belum di komputer Linux sungguhan, dan belum pernah mengirim gambar dari KDE.
 - Android hanya bisa mengendalikan. Belum ada audio.
 - Layar UAC dan layar login Windows belum bisa dikendalikan.
 

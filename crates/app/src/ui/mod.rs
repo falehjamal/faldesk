@@ -67,7 +67,7 @@ const HERE: &str = if cfg!(target_os = "macos") { "Mac ini" } else { "PC ini" };
 #[derive(Clone)]
 struct Face {
     view: View, pin: String, open: bool, input: bool, guest: Option<Visitor>, known: Vec<Known>,
-    /// Izin macOS yang belum diberikan: melihat layar, serta memakai mouse dan keyboard.
+    /// Izin macOS atau Wayland yang belum diberikan: melihat layar, serta memakai mouse dan keyboard.
     blind: bool, mute: bool,
     /// Yang menunggu jawaban di sini. Di Windows ditampilkan `tray`, di luar jendela.
     request: Option<Request>,
@@ -224,7 +224,7 @@ impl App {
         if cfg!(target_os = "linux") {
             say(ui, "Belum bisa dikendalikan", semi(18.0), ink(ui).text);
             ui.add_space(6.0);
-            dim(ui, format!("{HERE} memakai Wayland, yang belum didukung. Keluar dari akun, lalu pilih sesi Xorg atau X11 di layar login, bila ada. Mengendalikan komputer lain sudah bisa."));
+            self.wayland(ui);
             return;
         }
         say(ui, "Perlu izin dari macOS", semi(18.0), ink(ui).text);
@@ -237,6 +237,23 @@ impl App {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
 
+    /// Wayland meminta orang di komputer ini mengizinkannya, sekali saja.
+    #[cfg(target_os = "linux")]
+    fn wayland(&self, ui: &mut Ui) {
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        if !permit::possible() {
+            dim(ui, format!("Desktop Wayland di {HERE} tidak menyediakan cara untuk dikendalikan dari jauh. Pakai GNOME atau KDE Plasma, atau pilih sesi Xorg atau X11 di layar login. Mengendalikan komputer lain sudah bisa."));
+            return;
+        }
+        dim(ui, format!("Supaya {HERE} bisa dikendalikan, desktopnya perlu mengizinkan FalDesk. Cukup sekali, lalu diingat. Mengendalikan komputer lain sudah bisa tanpa ini."));
+        ui.add_space(16.0);
+        if button(ui, "Izinkan", None, Kind::Solid, vec2(ui.available_width(), 40.0), true).clicked() { permit::ask_screen(); }
+        ui.add_space(8.0);
+        dim(ui, "Di dialog yang muncul, nyalakan \"Allow Remote Interaction\" dan \"Remember This Selection\" atau yang serupa, pilih layarnya, lalu setujui.");
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn wayland(&self, _: &mut Ui) {}
+
     fn permissions(&mut self, ui: &mut Ui, f: &Face) {
         ui.add_space(22.0);
         hairline(ui);
@@ -246,9 +263,9 @@ impl App {
         if let Some(n) = segmented(ui, &["Mengendalikan", "Melihat saja"], !f.input as usize) { self.tell(|c| c.set_input_allowed(n == 0)); }
         if f.mute && f.input && !f.blind {
             ui.add_space(10.0);
-            dim(ui, "Mouse dan keyboard menunggu izin Aksesibilitas.");
+            dim(ui, if cfg!(target_os = "linux") { "Desktop ini hanya mengizinkan layarnya dilihat, belum mouse dan keyboard." } else { "Mouse dan keyboard menunggu izin Aksesibilitas." });
             ui.add_space(6.0);
-            if button(ui, "Izinkan Aksesibilitas", None, Kind::Quiet, vec2(ui.available_width(), 40.0), true).clicked() { permit::ask_input(); }
+            if button(ui, if cfg!(target_os = "linux") { "Izinkan mengendalikan" } else { "Izinkan Aksesibilitas" }, None, Kind::Quiet, vec2(ui.available_width(), 40.0), true).clicked() { permit::ask_input(); }
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
         ui.add_space(14.0);

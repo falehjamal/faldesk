@@ -1,6 +1,7 @@
-//! Menjalankan input viewer di X11 lewat XTEST.
+//! Menjalankan input viewer: di X11 lewat XTEST, di Wayland lewat portal desktopnya.
 use crate::gpu::RECT;
 use crate::keys::linux_key;
+use crate::portal::{self, Act};
 use anyhow::{Context, Result};
 use rf_proto::msg::{Button, Input};
 use std::collections::VecDeque;
@@ -30,7 +31,8 @@ fn open() -> Result<(RustConnection, Window)> {
 
 impl Injector {
     pub fn new(screen: RECT) -> Self {
-        let x = open().inspect_err(|e| tracing::warn!("input: {e:#}")).ok();
+        // Di Wayland sesinya dicari saat dipakai, karena bisa berganti di tengah jalan.
+        let x = if portal::wayland() { None } else { open().inspect_err(|e| tracing::warn!("input: {e:#}")).ok() };
         Self { x, screen, held: vec![], wheel: (0, 0), letters: Letters::default() }
     }
 
@@ -38,6 +40,9 @@ impl Injector {
 
     pub fn apply(&mut self, input: Input) {
         match input {
+            Input::MouseMove { x, y } if portal::wayland() => if let Some(p) = portal::live() {
+                p.act(Act::Point((x as f64 / 65535.0, y as f64 / 65535.0), (self.screen.right - self.screen.left, self.screen.bottom - self.screen.top)));
+            },
             Input::MouseMove { x, y } => {
                 let (x, y) = spot(self.screen, x, y);
                 self.send(MOTION_NOTIFY_EVENT, 0, x, y);
@@ -53,6 +58,7 @@ impl Injector {
                 }
             }
             Input::Key { scancode, extended, down } => if let Some(k) = linux_key(scancode, extended) { self.press(Held::Key(k as u8 + 8), down); },
+            Input::Text(c) if portal::wayland() => if let Some(p) = portal::live().filter(|_| !c.is_control()) { p.act(Act::Letter(keysym(c) as i32)); },
             Input::Text(c) => if let Some((x, root)) = self.x.as_ref().filter(|_| !c.is_control()) {
                 if let Err(e) = self.letters.write(x, *root, c) { tracing::debug!("huruf: {e:#}"); }
             },
@@ -65,13 +71,23 @@ impl Injector {
 
     fn press(&mut self, h: Held, down: bool) {
         let was = self.held.contains(&h);
-        // Server X sendiri yang mengulang tombol yang ditahan.
+        // Server X atau desktopnya sendiri yang mengulang tombol yang ditahan.
         if down && was { return; }
         if down { self.held.push(h); } else { self.held.retain(|o| *o != h); }
         self.raw(h, down);
     }
 
     fn raw(&self, h: Held, down: bool) {
+        if portal::wayland() {
+            let Some(p) = portal::live() else { return };
+            match h {
+                Held::Key(k) => p.act(Act::Key(k as i32 - 8, down)),
+                // Satu takik roda hanya dikirim sekali, bukan ditekan lalu dilepas.
+                Held::Mouse(b @ 4..=7) => if down { p.act(Act::Wheel(b > 5, if b % 2 == 0 { -1 } else { 1 })); },
+                Held::Mouse(b) => p.act(Act::Button(match b { 1 => 0x110, 2 => 0x112, 3 => 0x111, 8 => 0x113, _ => 0x114 }, down)),
+            }
+            return;
+        }
         let (kind, n) = match (h, down) {
             (Held::Key(k), true) => (KEY_PRESS_EVENT, k), (Held::Key(k), false) => (KEY_RELEASE_EVENT, k),
             (Held::Mouse(b), true) => (BUTTON_PRESS_EVENT, b), (Held::Mouse(b), false) => (BUTTON_RELEASE_EVENT, b),
