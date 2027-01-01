@@ -47,6 +47,32 @@ pub fn mac_key(scan: u16, extended: bool) -> Option<u16> {
     }
 }
 
+/// Scancode Windows menjadi kode tombol Linux (`input-event-codes.h`). Keduanya berasal
+/// dari keyboard PC yang sama, jadi sebagian besar nomornya sama.
+pub fn linux_key(scan: u16, extended: bool) -> Option<u16> {
+    Some(match (scan, extended) {
+        (0x45, _) => 69,
+        (1..=0x53 | 0x56..=0x58, false) => scan,
+        (0x64..=0x6E, false) => scan - 0x64 + 183,
+        (0x76, false) => 194,
+        // Tombol keyboard Jepang dan Brasil.
+        (0x70, false) => 93, (0x73, false) => 89, (0x79, false) => 92, (0x7B, false) => 94, (0x7D, false) => 124, (0x7E, false) => 121,
+        (s, true) => *LINUX_EXTENDED.iter().find(|(w, _)| *w == s).map(|(_, l)| l)?,
+        _ => return None,
+    })
+}
+
+const LINUX_EXTENDED: [(u16, u16); 26] = [
+    (0x1C, 96), (0x1D, 97), (0x35, 98), (0x37, 99), (0x38, 100), (0x47, 102), (0x48, 103), (0x49, 104), (0x4B, 105), (0x4D, 106), (0x4F, 107),
+    (0x50, 108), (0x51, 109), (0x52, 110), (0x53, 111), (0x5B, 125), (0x5C, 126), (0x5D, 127),
+    (0x20, 113), (0x2E, 114), (0x30, 115), (0x19, 163), (0x22, 164), (0x10, 165), (0x24, 166), (0x32, 172),
+];
+
+/// Kebalikannya, untuk Linux yang mengendalikan.
+pub fn from_linux(code: u16) -> Option<(u16, bool)> {
+    LINUX_EXTENDED.iter().find(|(_, l)| *l == code).map(|(w, _)| (*w, true)).or_else(|| (1..0x80).find(|s| linux_key(*s, false) == Some(code)).map(|s| (s, false)))
+}
+
 fn key(mac: u16, down: bool) -> Option<Input> { scancode(mac).map(|(scancode, extended)| Input::Key { scancode, extended, down }) }
 
 /// Bit khusus perangkat di `modifierFlags`, yang membedakan kiri dan kanan.
@@ -131,6 +157,20 @@ pub fn typed(c: char, held: bool, text: bool) -> Vec<Input> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_linux_key_comes_back_as_the_same_scancode() {
+        let all = (1..0x80).map(|s| (s, false)).chain(LINUX_EXTENDED.map(|(s, _)| (s, true)));
+        let mut seen = std::collections::HashSet::new();
+        for (s, e) in all {
+            let Some(k) = linux_key(s, e) else { continue };
+            assert!(seen.insert(k), "{k} dipakai dua kali");
+            assert_eq!(from_linux(k), Some((s, e)));
+        }
+        // A, panah atas, Ctrl kanan, F12, dan F24.
+        assert_eq!([(0x1E, false), (0x48, true), (0x1D, true), (0x58, false), (0x76, false)].map(|(s, e)| linux_key(s, e)), [30, 103, 97, 88, 194].map(Some));
+        assert_eq!((linux_key(0x54, false), linux_key(0x01, true), from_linux(240)), (None, None, None));
+    }
     use std::collections::HashSet;
 
     const DOWN: fn(u16, bool) -> Input = |scancode, extended| Input::Key { scancode, extended, down: true };

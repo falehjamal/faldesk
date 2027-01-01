@@ -1,13 +1,13 @@
-//! Baris perintah. Host dan pengujiannya butuh Windows, jadi begitu juga ini.
-#[cfg(windows)]
-#[path = "cli_windows.rs"]
+//! Baris perintah, untuk Windows dan Linux.
+#[cfg(not(target_os = "macos"))]
+#[path = "cli_desktop.rs"]
 mod imp;
 
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 fn main() -> anyhow::Result<()> { imp::main() }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 fn main() {
-    eprintln!("faldesk-cli hanya untuk Windows. Di Mac, buka FalDesk.");
+    eprintln!("faldesk-cli hanya untuk Windows dan Linux. Di Mac, buka FalDesk.");
     std::process::exit(1);
 }

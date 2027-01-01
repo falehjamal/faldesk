@@ -6,7 +6,7 @@
 
 **Remote desktop yang ringan, cepat, dan open source.**
 
-Kendalikan PC Windows atau Mac dari Windows, Mac, atau HP Android. Ditulis dengan Rust.
+Kendalikan PC Windows, Mac, atau Linux dari komputer lain atau HP Android. Ditulis dengan Rust.
 
 [Unduh](https://github.com/falehjamal/faldesk/releases/latest) · [Situs](https://faldesk.faleh.id) · [Laporkan masalah](https://github.com/falehjamal/faldesk/issues)
 
@@ -39,8 +39,10 @@ Unduh dari [halaman rilis](https://github.com/falehjamal/faldesk/releases/latest
 
 | Sistem | Berkas | Cara |
 |---|---|---|
-| Windows | `FalDesk.exe` | Buka, lalu pilih **Pasang** atau **Pakai tanpa memasang** |
+| Windows 10 atau 11, 64-bit | `FalDesk.exe` | Buka, lalu pilih **Pasang** atau **Pakai tanpa memasang** |
 | Mac (macOS 12.3 ke atas) | `FalDesk.dmg` | Buka, lalu seret FalDesk ke Applications |
+| Windows 7 SP1, 8, atau 8.1, 64-bit | `FalDesk-Win7.exe` | Sama seperti Windows 10; lihat [bedanya](#windows-7-dan-linux) |
+| Ubuntu 22.04, Debian 12, Linux Mint 21 ke atas, 64-bit | `FalDesk.deb` | Buka dengan pengelola aplikasi, atau `sudo apt install ./FalDesk.deb` |
 | Android 8 ke atas, 64-bit | `FalDesk.apk` | Buka, lalu izinkan browser memasang aplikasi |
 
 Aplikasinya belum ditandatangani, jadi sistem akan memberi peringatan saat pertama dibuka:
@@ -127,11 +129,31 @@ berfungsi. Kedua sisi perlu FalDesk 0.6.0 atau lebih baru.
 kecil; klik untuk membuka, klik kanan untuk berhenti menerima koneksi atau **Keluar**. Selama ada yang tersambung, tombol
 kecil di tepi kanan layar menunjukkan siapa, dan bisa memutuskannya. Tombol itu bisa digeser naik turun.
 
+### Windows 7 dan Linux
+
+Di keduanya video dikerjakan prosesor (OpenH264), bukan kartu grafis. Pemakaian prosesornya lebih besar, dan di komputer
+yang lambat gerakannya dikurangi supaya teksnya tetap tajam. Resolusi di atas 3840x2160 belum bisa dikirim dari sana.
+
+| | Windows 7, 8, 8.1 | Linux, sesi X11 | Linux, sesi Wayland |
+|---|---|---|---|
+| Mengendalikan komputer lain | Ya | Ya | Ya, lewat XWayland |
+| Dikendalikan | Ya | Ya | Belum |
+| Kirim file dan salin-tempel | Ya | Ya | Ya |
+| Ikon di dekat jam, buka sendiri saat dinyalakan | Ya | Belum | Belum |
+| Layar hitam, layar kunci, layar login | Belum | Layar kunci ikut terlihat bila digambar di sesi yang sama | Belum |
+
+- **Windows 7** perlu Service Pack 1. `FalDesk.exe` yang biasa tidak bisa dibuka di sana, dan `FalDesk-Win7.exe` tidak
+  disarankan untuk Windows 10 atau 11.
+- **Linux yang dikendalikan** harus memakai sesi Xorg atau X11, yang dipilih di layar login. Ubuntu 25.10 ke atas dengan
+  GNOME sudah tidak menyediakannya; Linux Mint (Cinnamon, MATE, Xfce) memakainya sejak awal.
+- **Menutup jendela di Linux** menghentikan FalDesk, setelah bertanya. Kecilkan jendelanya supaya PC tetap bisa dikendalikan.
+- File dikirim lewat tombol **File**; menyeret file ke jendela sesi belum bisa di Linux.
+
 ### Yang diketahui server
 
 Selama terhubung ke internet, FalDesk memberi tahu server:
 
-- ID, sistem (Windows atau Mac), dan versi FalDesk di PC itu, selama PC-nya online.
+- ID, sistem (Windows, Mac, atau Linux), dan versi FalDesk di PC itu, selama PC-nya online.
 - Selama PC itu diremote: sudah berapa lama, jalurnya (LAN, P2P, atau relay), dan sistem perangkat yang mengendalikan.
 
 Pengelola server melihatnya di halaman admin dengan ID disamarkan, misalnya `482 ••• 117`. Nama PC, isi layar, ketikan, file,
@@ -187,7 +209,7 @@ Mengendalikan Mac dari Windows atau HP:
 ## Build dari kode
 
 Perlu [Rust](https://rustup.rs) versi stabil, ditambah Visual Studio Build Tools (C++) di Windows atau Xcode Command
-Line Tools di Mac. Untuk Android perlu Android Studio dengan NDK 28, dan
+Line Tools di Mac. Untuk Windows 7 dan Linux perlu juga `nasm`, dan di Linux `gcc` serta `g++`. Untuk Android perlu Android Studio dengan NDK 28, dan
 `rustup target add aarch64-linux-android`.
 
 ```sh
@@ -198,6 +220,8 @@ cd faldesk
 | Sistem | Perintah | Hasil |
 |---|---|---|
 | Windows | `cargo build --release -p faldesk` | `target/release/FalDesk.exe` |
+| Windows 7 | `bash packaging/win7/build.sh` di Git Bash | `target/win7/FalDesk-Win7.exe` |
+| Linux | `bash packaging/linux/build.sh` | `target/linux/FalDesk.deb` |
 | Mac | `bash packaging/macos/build.sh` | `target/macos/FalDesk.dmg` |
 | Android | `bash android/build.sh release` | `target/android/FalDesk.apk` |
 
@@ -209,6 +233,8 @@ kodenya di Pengaturan.
 FalDesk masih prototipe. Yang perlu diketahui:
 
 - Versi Mac sudah lolos tes otomatis, tapi belum pernah dicoba orang di Mac sungguhan.
+- Versi Windows 7 dan Linux masih baru. Yang Windows 7 belum pernah dicoba di Windows 7 sungguhan, dan yang Linux belum
+  pernah dicoba di desktop Linux sungguhan.
 - Android hanya bisa mengendalikan. Belum ada audio.
 - Layar UAC dan layar login Windows belum bisa dikendalikan.
 

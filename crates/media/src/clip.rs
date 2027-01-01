@@ -1,7 +1,9 @@
 //! Clipboard sistem: teks polos dan gambar. Di luar sini teks selalu memakai `\n`,
 //! dan gambar selalu PNG, jadi sama untuk Windows, macOS, dan Android.
 use anyhow::{Context, Result, bail, ensure};
-use arboard::{Clipboard, Error, ImageData};
+#[cfg(not(target_os = "linux"))]
+use arboard::Clipboard;
+use arboard::{Error, ImageData};
 use image::codecs::png::{PngDecoder, PngEncoder};
 use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder};
 use rf_proto::files::Kind;
@@ -16,7 +18,7 @@ const MAX_PIXELS: u64 = 7680 * 4320;
 /// ditandai rahasia. Galat berarti sedang dipakai aplikasi lain; coba lagi nanti.
 pub fn read() -> Result<Option<(Kind, Vec<u8>)>> {
     if sys::private()? { return Ok(None); }
-    let mut c = Clipboard::new()?;
+    let mut c = open()?;
     // Yang bisa keduanya, misalnya sel Excel, lebih berguna sebagai teks.
     match c.get_text() {
         // Teks di samping file hanya namanya. Gambarnya boleh: Firefox menaruh keduanya.
@@ -33,7 +35,7 @@ pub fn read() -> Result<Option<(Kind, Vec<u8>)>> {
 }
 
 pub fn write(kind: Kind, data: &[u8]) -> Result<()> {
-    let mut c = Clipboard::new()?;
+    let mut c = open()?;
     match kind {
         Kind::Text => {
             let t = std::str::from_utf8(data).context("teks rusak")?;
@@ -43,6 +45,11 @@ pub fn write(kind: Kind, data: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+use sys::open;
+#[cfg(not(target_os = "linux"))]
+fn open() -> Result<Clipboard> { Ok(Clipboard::new()?) }
 
 fn png(mut i: ImageData) -> Result<Vec<u8>> {
     // Sebagian aplikasi Windows membiarkan alfanya nol, padahal gambarnya tidak tembus pandang.
@@ -97,6 +104,10 @@ mod sys {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[path = "linux/clip.rs"]
+mod sys;
+
 #[cfg(target_os = "macos")]
 mod sys {
     use anyhow::Result;
@@ -141,6 +152,38 @@ mod tests {
         for b in &bomb[12..29] { crc ^= *b as u32; for _ in 0..8 { crc = if crc & 1 == 1 { crc >> 1 ^ 0xEDB8_8320 } else { crc >> 1 }; } }
         bomb[29..33].copy_from_slice(&(!crc).to_be_bytes());
         assert_eq!(pixels(&bomb).err().unwrap().to_string(), "gambar terlalu besar");
+    }
+
+    /// Clipboard X11 sungguhan, lewat program lain (`xclip`) supaya perpindahannya nyata.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "mengganti isi clipboard"]
+    fn real_linux_clipboard() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+        let before = count();
+        pause();
+        write(Kind::Text, "satu\ndua é 😀".as_bytes()).unwrap();
+        pause();
+        assert_ne!(count(), before);
+        assert_eq!(read().unwrap(), Some((Kind::Text, "satu\ndua é 😀".into())));
+        let out = Command::new("xclip").args(["-o", "-selection", "clipboard", "-t", "UTF8_STRING"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "satu\ndua é 😀", "tidak terbaca program lain");
+        let sent = png(sample(300, 200, 255)).unwrap();
+        write(Kind::Image, &sent).unwrap();
+        let Some((Kind::Image, back)) = read().unwrap() else { panic!("gambar tidak terbaca") };
+        assert!(pixels(&back).unwrap().bytes == pixels(&sent).unwrap().bytes);
+        for (kind, seen) in [("UTF8_STRING", true), ("x-kde-passwordManagerHint", false), ("text/uri-list", false)] {
+            let now = count();
+            // Ia tetap hidup di latar belakang, jadi tidak boleh menahan keluaran tes ini.
+            let mut c = Command::new("xclip").args(["-i", "-selection", "clipboard", "-t", kind]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            c.stdin.take().unwrap().write_all(b"file:///tmp").unwrap();
+            c.wait().unwrap();
+            pause();
+            assert_ne!(count(), now);
+            assert_eq!(read().unwrap().is_some(), seen, "{kind}");
+        }
     }
 
     /// Hanya diminta di GitHub Actions; di Windows ada `tests/clipboard.rs`, yang memakai clipboard terpisah.

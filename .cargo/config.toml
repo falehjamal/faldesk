@@ -1,3 +1,7 @@
 # Tanpa ini exe butuh VCRUNTIME140.dll, yang tidak ada di Windows yang baru dipasang.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# combase.dll baru ada sejak Windows 8, jadi dimuat hanya bila dipakai; lihat `crates/media/src/win7/older.rs`.
+[target.x86_64-win7-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-args=/DELAYLOAD:combase.dll delayimp.lib"]

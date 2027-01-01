@@ -73,9 +73,9 @@ impl std::fmt::Display for Route {
 pub struct System(pub u8);
 
 impl System {
-    pub const THIS: Self = Self(if cfg!(windows) { 1 } else if cfg!(target_os = "macos") { 2 } else if cfg!(target_os = "android") { 3 } else { 0 });
+    pub const THIS: Self = Self(if cfg!(windows) { 1 } else if cfg!(target_os = "macos") { 2 } else if cfg!(target_os = "android") { 3 } else if cfg!(target_os = "linux") { 4 } else { 0 });
     /// Kosong bila tidak dikenal.
-    pub fn name(self) -> &'static str { match self.0 { 1 => "Windows", 2 => "Mac", 3 => "Android", _ => "" } }
+    pub fn name(self) -> &'static str { match self.0 { 1 => "Windows", 2 => "Mac", 3 => "Android", 4 => "Linux", _ => "" } }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

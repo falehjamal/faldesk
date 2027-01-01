@@ -303,6 +303,8 @@ impl Core {
 
 #[cfg(windows)]
 use crate::install::update as put_update;
+#[cfg(target_os = "linux")]
+use crate::linux::update as put_update;
 #[cfg(target_os = "macos")]
 use crate::mac::update as put_update;
 

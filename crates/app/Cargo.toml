@@ -15,6 +15,10 @@ path = "src/main.rs"
 name = "faldesk-cli"
 path = "src/cli.rs"
 
+[features]
+# FalDesk untuk Windows 7; lihat `packaging/win7/build.sh`.
+win7 = ["rf-media/win7"]
+
 [dependencies]
 rf-proto.workspace = true
 rf-media.workspace = true
@@ -30,6 +34,10 @@ tracing-subscriber.workspace = true
 # Android punya antarmuka sendiri, di `android/`.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 eframe.workspace = true
+
+# Hanya X11, juga di Wayland lewat XWayland: satu jalan untuk semua, dan lebih kecil.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { workspace = true, features = ["x11"] }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101"

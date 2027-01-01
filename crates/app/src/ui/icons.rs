@@ -17,7 +17,15 @@ impl Icon {
 }
 
 /// `RF_ICONS` memaksa ikon gambar di Windows, untuk memeriksa tampilan Mac.
-fn drawn() -> bool { cfg!(not(windows)) || (cfg!(debug_assertions) && std::env::var_os("RF_ICONS").is_some()) }
+fn drawn() -> bool {
+    // Windows 7 belum punya huruf ikon itu.
+    #[cfg(all(windows, soft))]
+    {
+        static MISSING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *MISSING.get_or_init(|| !["SegoeIcons.ttf", "segmdl2.ttf"].iter().any(|f| std::path::Path::new(r"C:\Windows\Fonts").join(f).exists())) { return true; }
+    }
+    cfg!(not(windows)) || (cfg!(debug_assertions) && std::env::var_os("RF_ICONS").is_some())
+}
 
 pub fn draw(p: &Painter, at: Pos2, size: f32, which: Icon, color: Color32) {
     if !drawn() { p.text(at, Align2::CENTER_CENTER, which.glyph(), icon(size), color); return; }

@@ -39,7 +39,11 @@ eframe = { version = "0.38", default-features = false, features = ["accesskit", 
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
-# Sudah dibawa `iroh`; di sini untuk mengunduh pembaruan.
+# H.264 di CPU, hanya untuk Linux dan Windows 7. Dikompilasi dari sumber; `nasm`
+# harus ada saat build, kalau tidak encoder-nya berkali lipat lebih lambat.
+openh264-sys2 = { version = "0.9", default-features = false, features = ["source"] }
+# Sudah dibawa `accesskit`; di sini untuk mencegah Linux tertidur.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 # Sudah dipakai iroh; di sini untuk alamat kartu jaringan.
 netdev = { version = "0.48", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
@@ -64,6 +68,8 @@ opt-level = 3
 [profile.release.package.rf-media]
 opt-level = 3
 [profile.release.package.rf-net]
+opt-level = 3
+[profile.release.package.openh264-sys2]
 opt-level = 3
 [profile.release.package.bytes]
 opt-level = 3

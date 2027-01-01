@@ -1,5 +1,5 @@
 //! Encode lalu decode di GPU asli, pada link bandwidth rendah dalam waktu semu.
-#![cfg(windows)]
+#![cfg(all(windows, not(soft)))]
 use rf_media::{BGRA, RENDER_TARGET, Texture, convert::*, decoder::Decoder, gpu::Gpu, init_thread, pipeline::Pipeline, synth::{SIZE, page, psnr, view}};
 use rf_proto::rate::fps_for;
 use std::time::Instant;
@@ -88,6 +88,43 @@ fn text_at_1500_kbps() { check(1_500_000, 3000, 33.0); }
 
 #[test]
 fn text_on_lan() { check(20_000_000, 300, 38.0); }
+
+/// Untuk `cpu.rs`, dan sebaliknya: encoder GPU di sini harus terbaca decoder CPU di Linux
+/// dan Windows 7. `RF_H264`: letak rekamannya. Tiap frame didahului panjangnya, empat byte.
+#[test]
+#[ignore = "menulis rekaman"]
+fn record_frames_for_the_cpu_decoder() {
+    init_thread().unwrap();
+    let gpu = Gpu::new(None).unwrap();
+    let mut pipe = Pipeline::new(&gpu, SIZE, 8_000_000).unwrap();
+    let (tall, mut all) = (page(SIZE.1 * 2), vec![]);
+    for n in 0..90u32 {
+        let src = gpu.upload_bgra(SIZE.0, SIZE.1, view(&tall, n * 6)).unwrap();
+        for e in pipe.encode(&src, n as u64 * 16_667, n == 0, 8_000_000, 60, true).unwrap() { all.extend((e.data.len() as u32).to_le_bytes()); all.extend(e.data); }
+    }
+    std::fs::write(std::env::var_os("RF_H264").unwrap(), all).unwrap();
+}
+
+#[test]
+#[ignore = "butuh rekaman"]
+fn frames_from_the_cpu_encoder_are_understood() {
+    init_thread().unwrap();
+    let all = std::fs::read(std::env::var_os("RF_H264").unwrap()).unwrap();
+    let gpu = Gpu::new(None).unwrap();
+    let (mut dec, conv) = (Decoder::new(&gpu).unwrap(), Converter::new(&gpu, SIZE, SIZE, Direction::YuvToRgb).unwrap());
+    let shown = gpu.texture(SIZE.0, SIZE.1, BGRA, RENDER_TARGET).unwrap();
+    let (tall, mut at, mut n, mut worst) = (page(SIZE.1 * 2), 0, 0u32, 99f64);
+    while at < all.len() {
+        let len = u32::from_le_bytes(all[at..at + 4].try_into().unwrap()) as usize;
+        let pics = dec.decode(&all[at + 4..at + 4 + len], n as u64 * 16_667).unwrap();
+        assert_eq!(pics.len(), 1, "decoder menahan frame {n}");
+        conv.run(&pics[0].texture, pics[0].slice, rect(SIZE.0, SIZE.1), &shown, rect(SIZE.0, SIZE.1)).unwrap();
+        worst = worst.min(psnr(view(&tall, n * 6), &gpu.read_bgra(&shown, SIZE.0, SIZE.1).unwrap()));
+        (at, n) = (at + 4 + len, n + 1);
+    }
+    println!("{n} frame, terburuk {worst:.1} dB");
+    assert!(n > 0 && worst > 33.0);
+}
 
 /// Setelan encoder yang salah membuat jarak gulir tertentu 20 kali lebih mahal.
 #[test]

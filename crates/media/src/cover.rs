@@ -5,6 +5,7 @@
 //! digambar di lapisan yang lebih tinggi, yang hanya terbuka untuk aplikasi
 //! bertanda tangan atau Windows service.
 use crate::window::{Fonts, paint, px, rgb, run, text, width};
+use crate::dpi::GetDpiForSystem;
 use anyhow::{Context, Result};
 use std::cell::Cell;
 use std::sync::{OnceLock, mpsc};
@@ -15,7 +16,6 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 

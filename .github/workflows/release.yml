@@ -1,4 +1,4 @@
-# FalDesk untuk pengguna: FalDesk.exe, FalDesk.dmg, dan FalDesk.apk.
+# FalDesk untuk pengguna: FalDesk.exe, FalDesk-Win7.exe, FalDesk.dmg, FalDesk.deb, dan FalDesk.apk.
 # Terbit hanya saat tag versi dikirim, misalnya v0.1.0. Setiap kodenya berubah di
 # main, atau lewat Run workflow, semuanya diuji dan dibuat tanpa diterbitkan;
 # hasilnya untuk dicoba dan bisa diunduh di halaman hasil build.
@@ -13,7 +13,10 @@ on:
       - Cargo.lock
       - crates/**
       - android/**
+      - .cargo/**
+      - packaging/linux/**
       - packaging/macos/**
+      - packaging/win7/**
       - .github/workflows/release.yml
 permissions:
   contents: write
@@ -58,6 +61,62 @@ jobs:
         with:
           name: FalDesk-Windows
           path: target/release/FalDesk.exe
+          if-no-files-found: error
+  win7:
+    needs: periksa
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update
+      - name: Siapkan nasm
+        run: |
+          choco install nasm --no-progress -y
+          cygpath -w "$PROGRAMFILES/NASM" >>"$GITHUB_PATH"
+      - name: Tes encoder dan decoder di CPU
+        run: cargo test -p rf-media --lib --test cpu --features win7
+      # Juga memastikan tidak ada fungsi yang belum dikenal Windows 7.
+      - run: bash packaging/win7/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: FalDesk-Windows-7
+          path: target/win7/FalDesk-Win7.exe
+          if-no-files-found: error
+  linux:
+    needs: periksa
+    # Yang tertua yang masih ada: glibc-nya menentukan Linux tertua yang bisa memakai hasilnya.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Siapkan alat
+        run: |
+          rustup update stable --no-self-update
+          sudo apt-get update
+          sudo apt-get install -y nasm xvfb openbox xclip fonts-dejavu-core zenity
+      - name: Tes di layar X11 tiruan, termasuk tangkapan, mouse, keyboard, dan clipboard
+        env:
+          FALDESK_SERVER: ""
+        run: |
+          cargo test --no-run -p rf-proto -p rf-media -p rf-net -p faldesk
+          xvfb-run -a -s '-screen 0 1920x1080x24 -noreset' bash -c '
+            openbox & sleep 1
+            cargo test -p rf-proto -p rf-media -p rf-net -p faldesk &&
+            cargo test -p rf-media --lib --test x11 -- --ignored --test-threads 1'
+      - run: bash packaging/linux/build.sh
+      - name: Pasang dan buka
+        run: |
+          sudo apt-get install -y ./target/linux/FalDesk.deb
+          xvfb-run -a -s '-screen 0 1920x1080x24 -noreset' bash -c 'faldesk & sleep 8; kill $!' || true
+          cat ~/.local/share/FalDesk/log.txt
+          ! grep -qE 'ERROR|panic' ~/.local/share/FalDesk/log.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: FalDesk-Linux
+          path: target/linux/FalDesk.deb
           if-no-files-found: error
   mac:
     needs: periksa
@@ -121,7 +180,7 @@ jobs:
           if-no-files-found: error
   terbit:
     if: github.ref_type == 'tag'
-    needs: [windows, mac, android]
+    needs: [windows, win7, mac, linux, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -129,8 +188,8 @@ jobs:
         with:
           merge-multiple: true
       # Dibaca aplikasi yang sudah terpasang untuk menawarkan versi ini.
-      - run: bash packaging/versi.sh "${GITHUB_REF_NAME#v}" FalDesk.exe FalDesk.dmg FalDesk.apk >versi.json
+      - run: bash packaging/versi.sh "${GITHUB_REF_NAME#v}" FalDesk.exe FalDesk-Win7.exe FalDesk.dmg FalDesk.deb FalDesk.apk >versi.json
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" FalDesk.exe FalDesk.dmg FalDesk.apk versi.json --verify-tag --title "FalDesk ${GITHUB_REF_NAME#v}" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" FalDesk.exe FalDesk-Win7.exe FalDesk.dmg FalDesk.deb FalDesk.apk versi.json --verify-tag --title "FalDesk ${GITHUB_REF_NAME#v}" --generate-notes

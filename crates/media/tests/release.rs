@@ -1,6 +1,6 @@
 //! Memori harus kembali setelah sesi berakhir. Berkas sendiri, supaya
 //! prosesnya tidak dipakai bersama tes lain yang juga memakai memori.
-#![cfg(windows)]
+#![cfg(all(windows, not(soft)))]
 use rf_media::{decoder::Decoder, gpu::Gpu, init_thread, pipeline::Pipeline, synth::{SIZE, page, view}};
 
 #[repr(C)]

@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# FalDesk untuk Windows 7: video dikerjakan CPU, karena sistemnya belum punya
+# Desktop Duplication dan video Direct3D 11.
+win7 = ["dep:openh264-sys2"]
+
 [dependencies]
 rf-proto.workspace = true
 anyhow.workspace = true
@@ -12,7 +17,7 @@ tracing.workspace = true
 [dev-dependencies]
 tracing-subscriber.workspace = true
 
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+[target.'cfg(not(target_os = "android"))'.dependencies]
 arboard.workspace = true
 image.workspace = true
 
@@ -33,6 +38,16 @@ objc2-video-toolbox = "0.3"
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk = { version = "0.9", default-features = false, features = ["media", "nativewindow"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ab_glyph = { version = "0.2", default-features = false, features = ["std", "variable-fonts"] }
+libc = "0.2"
+openh264-sys2.workspace = true
+x11rb = { version = "0.13", features = ["damage", "dpms", "randr", "resource_manager", "shm", "xfixes", "xkb", "xtest"] }
+zbus.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+openh264-sys2 = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101"

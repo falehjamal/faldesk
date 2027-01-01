@@ -5,6 +5,7 @@
 //! (misalnya `SetWindowPos` memicu `WM_SIZE`), jadi semua status memakai `Cell`.
 use crate::bar::to_host;
 pub use crate::bar::{Act, Bar, Click, LANES, Lane, Moving, Tone, VideoSize, Wish, offers};
+use crate::dpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use anyhow::Result;
 use rf_proto::msg::{Button, Input};
 use std::cell::Cell;
@@ -16,7 +17,6 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DAR
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, OpenProcess, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE, TerminateProcess};
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -193,6 +193,24 @@ enum Hit { Full, End, File, Dark, Act(Lane, Act) }
 type Hits = [(Hit, RECT); 8];
 const NONE: Hits = [(Hit::Full, RECT { left: 0, top: 0, right: 0, bottom: 0 }); 8];
 
+/// Huruf ikon Windows 10 ada. Di Windows 7 dipakai bentuk sederhana dari Segoe UI Symbol.
+#[cfg(soft)]
+fn modern_icons() -> bool {
+    static SEEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SEEN.get_or_init(|| ["SegoeIcons.ttf", "segmdl2.ttf"].iter().any(|f| std::path::Path::new(r"C:\Windows\Fonts").join(f).exists()))
+}
+
+#[cfg(soft)]
+fn shape(s: &str) -> &str {
+    if modern_icons() { return s; }
+    match s {
+        "\u{E711}" => "\u{2715}", "\u{E740}" | "\u{E73F}" => "\u{25A1}", "\u{E8A5}" => "\u{2195}", "\u{ED1A}" => "\u{25A0}",
+        "\u{E76B}" => "\u{2039}", "\u{E76C}" => "\u{203A}", "\u{E73E}" => "\u{2713}", s => s,
+    }
+}
+#[cfg(not(soft))]
+fn shape(s: &str) -> &str { s }
+
 #[derive(Clone, Copy)]
 pub(crate) struct Fonts { pub text: HFONT, pub bold: HFONT, pub big: HFONT, pub icon: HFONT }
 
@@ -202,6 +220,8 @@ impl Fonts {
             CreateFontW(-px(size, dpi), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, face)
         };
         // Windows 11 memakai Fluent, Windows 10 masih MDL2; kode ikonnya sama.
+        #[cfg(soft)]
+        if !modern_icons() { return Self { text: make(13, 400, w!("Segoe UI")), bold: make(13, 600, w!("Segoe UI")), big: make(18, 600, w!("Segoe UI")), icon: make(13, 400, w!("Segoe UI Symbol")) }; }
         let icons = if std::path::Path::new(r"C:\Windows\Fonts\SegoeIcons.ttf").exists() { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") };
         Self { text: make(13, 400, w!("Segoe UI")), bold: make(13, 600, w!("Segoe UI")), big: make(18, 600, w!("Segoe UI")), icon: make(13, 400, icons) }
     }
@@ -452,13 +472,13 @@ pub(crate) unsafe fn round(dc: HDC, r: RECT, radius: i32, c: COLORREF) {
 }
 
 pub(crate) unsafe fn width(dc: HDC, f: HFONT, s: &str) -> i32 {
-    let (mut size, t) = (SIZE::default(), s.encode_utf16().collect::<Vec<_>>());
+    let (mut size, t) = (SIZE::default(), shape(s).encode_utf16().collect::<Vec<_>>());
     unsafe { SelectObject(dc, f.into()); let _ = GetTextExtentPoint32W(dc, &t, &mut size); }
     size.cx
 }
 
 pub(crate) unsafe fn text(dc: HDC, f: HFONT, s: &str, x: i32, line: RECT, c: COLORREF) {
-    let mut t: Vec<u16> = s.encode_utf16().collect();
+    let mut t: Vec<u16> = shape(s).encode_utf16().collect();
     let mut r = RECT { left: x, ..line };
     if t.is_empty() || r.left >= r.right { return; }
     unsafe {
@@ -553,6 +573,13 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
 
 struct Video { size: VideoSize, buttons: Cell<u8>, full: Arc<AtomicU64>, send: Box<dyn Fn(Input)> }
 
+#[cfg(soft)]
+static PAINTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Berapa kali Windows meminta isi jendela video digambar lagi. Tanpa Aero, isi yang
+/// pernah tertutup jendela lain hilang.
+#[cfg(soft)]
+pub(crate) fn painted() -> u32 { PAINTED.load(Relaxed) }
+
 unsafe extern "system" fn video_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Video;
@@ -587,6 +614,8 @@ unsafe extern "system" fn video_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 let (scancode, extended) = ((lp.0 >> 16 & 0xff) as u16, lp.0 >> 24 & 1 == 1);
                 if scancode != 0 { (s.send)(Input::Key { scancode, extended, down: msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN }); }
             }
+            #[cfg(soft)]
+            WM_PAINT => { PAINTED.fetch_add(1, Relaxed); return DefWindowProcW(hwnd, msg, wp, lp); }
             WM_DROPFILES => if let Ok(p) = GetParent(hwnd) { SendMessageW(p, msg, Some(wp), Some(lp)); },
             WM_KILLFOCUS => { s.buttons.set(0); (s.send)(Input::ReleaseAll); }
             WM_NCDESTROY => {

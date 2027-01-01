@@ -7,7 +7,7 @@ use paper::Paper;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-pub use paper::page;
+pub use text::page;
 
 pub const SIZE: (u32, u32) = (1920, 1080);
 const TALL: u32 = SIZE.1 * 3;
@@ -64,16 +64,13 @@ impl Synth {
 }
 
 /// Dokumen panjangnya, dan potongan yang sedang terlihat.
-#[cfg(windows)]
+#[cfg(all(windows, not(soft)))]
 mod paper {
     use super::{SIZE, TALL};
     use crate::gpu::Gpu;
     use anyhow::Result;
-    use windows::Win32::Foundation::COLORREF;
     use windows::Win32::Graphics::Direct3D11::*;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-    use windows::Win32::Graphics::Gdi::*;
-    use windows::core::w;
 
     pub struct Paper { tall: ID3D11Texture2D, shown: ID3D11Texture2D }
 
@@ -93,6 +90,29 @@ mod paper {
 
         pub fn shown(&self) -> &ID3D11Texture2D { &self.shown }
     }
+}
+
+#[cfg(soft)]
+mod paper {
+    use super::{SIZE, view};
+    use crate::gpu::{Gpu, Texture};
+    use anyhow::Result;
+
+    pub struct Paper { tall: Vec<u8>, shown: Texture }
+
+    impl Paper {
+        pub fn open(tall: Vec<u8>) -> Result<(Gpu, Self)> { Ok((Gpu, Self { tall, shown: Texture::empty(SIZE) })) }
+        pub fn scroll(&mut self, _: &Gpu, pos: u32) -> Result<()> { self.shown.px.get_mut().copy_from_slice(view(&self.tall, pos)); Ok(()) }
+        pub fn shown(&self) -> &Texture { &self.shown }
+    }
+}
+
+#[cfg(windows)]
+mod text {
+    use super::SIZE;
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::core::w;
 
     const WORDS: [&str; 24] = [
         "laporan", "penjualan", "bulan", "Desember", "menunjukkan", "kenaikan", "sebesar", "12,5%", "dibanding", "tahun", "lalu;", "stok",
@@ -154,6 +174,11 @@ mod paper {
         pub fn scroll(&mut self, _: &Gpu, pos: u32) -> Result<()> { self.shown = upload_gray(SIZE, view(&self.tall, pos))?; Ok(()) }
         pub fn shown(&self) -> &Texture { &self.shown }
     }
+}
+
+#[cfg(not(windows))]
+mod text {
+    use super::SIZE;
 
     /// Baris-baris berisi bentuk acak seukuran huruf, dalam BGRA: sama rumitnya
     /// bagi encoder dengan teks sungguhan.

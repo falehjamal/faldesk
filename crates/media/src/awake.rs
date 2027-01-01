@@ -91,6 +91,10 @@ mod sys {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[path = "linux/awake.rs"]
+mod sys;
+
 #[cfg(target_os = "macos")]
 mod sys {
     use block2::{Block, RcBlock};
@@ -171,6 +175,15 @@ mod tests {
         let has = |kind: &str| all.lines().any(|l| l.contains(&me) && l.contains(kind));
         // Layar yang menyala sekaligus menahan sistemnya.
         (has("PreventUserIdleSystemSleep") || has("PreventUserIdleDisplaySleep"), has("PreventUserIdleDisplaySleep"))
+    }
+
+    /// Yang menahan layar milik desktopnya, yang tidak ada di tempat tes ini berjalan.
+    #[cfg(target_os = "linux")]
+    fn held() -> (bool, bool) {
+        let out = std::process::Command::new("systemd-inhibit").args(["--list", "--no-legend", "--no-pager"]).output().unwrap();
+        let me = std::process::id().to_string();
+        let on = String::from_utf8_lossy(&out.stdout).lines().any(|l| l.contains("FalDesk") && l.split_whitespace().any(|w| w == me));
+        (on, on)
     }
 
     fn until(what: &str, ok: impl Fn() -> bool) {

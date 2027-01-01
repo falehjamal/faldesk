@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 /// Tombolnya sungguhan dan hanya satu, jadi tes yang memakainya bergantian.
 static PRESSING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Kode sistem dan scancode tombol yang tidak dipakai program lain; F20 di Mac.
-const F24: (u16, u16) = if cfg!(windows) { (0x87, 0x76) } else { (90, 0x6B) };
+const F24: (u16, u16) = if cfg!(windows) { (0x87, 0x76) } else if cfg!(target_os = "linux") { (202, 0x76) } else { (90, 0x6B) };
 
 struct Rig { frames: mpsc::Receiver<Show>, input: UnboundedSender<Input>, client: JoinHandle<anyhow::Result<()>>, status: mpsc::Receiver<Status>, control: Arc<Control>, link: Link, shared: Shared, host: EndpointAddr, _host: JoinHandle<()> }
 
@@ -848,7 +848,7 @@ async fn the_screen_stays_black_until_the_viewer_comes_back() {
 }
 
 /// Layar kunci: gambar dan input pindah ke pembantu, lalu kembali, tanpa sesinya putus.
-#[cfg(windows)]
+#[cfg(all(windows, not(soft)))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_locked_screen_is_seen_and_clicked_through_the_agent() {
     /// Hanya layar tiruan tes ini yang bisa "terkunci". Diam, jadi gambar baru hanya datang saat berpindah.

@@ -5,10 +5,10 @@ use crate::host;
 use crate::paint::{Paint, decode_loop};
 use crate::viewer::{self, Pass, SHOW_QUEUE, Shared, Show, Status, Target};
 use rf_media::bar::{Lane, Wish};
+use rf_media::decoder::Picture;
 use anyhow::{Context, Result, ensure};
-use rf_media::convert::{Converter, Direction, rect};
 use rf_media::synth::{SIZE, Synth, page, psnr, view};
-use rf_media::{BGRA, RENDER_TARGET, gpu::Gpu};
+use rf_media::gpu::Gpu;
 use rf_net::emulate::{HOST_BIND, Link, Spec, VIEWER_BIND};
 use rf_net::{EndpointAddr, Node, Options, SecretKey};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -116,22 +116,41 @@ pub async fn run(plan: Plan) -> Result<()> {
     Ok(())
 }
 
+/// Pengganti jendela: gambar terakhir, yang isinya bisa dibaca lagi.
+#[cfg(not(soft))]
+struct Canvas { conv: rf_media::convert::Converter, shown: rf_media::Texture }
+#[cfg(not(soft))]
+impl Canvas {
+    fn new(gpu: &Gpu) -> Result<Self> {
+        use rf_media::{BGRA, RENDER_TARGET, convert::{Converter, Direction}};
+        Ok(Self { shown: gpu.texture(SIZE.0, SIZE.1, BGRA, RENDER_TARGET)?, conv: Converter::new(gpu, SIZE, SIZE, Direction::YuvToRgb)? })
+    }
+    fn draw(&mut self, pic: &Picture) -> Result<()> { let all = rf_media::convert::rect(SIZE.0, SIZE.1); self.conv.run(&pic.texture, pic.slice, all, &self.shown, all) }
+    fn read(&self, gpu: &Gpu) -> Result<Vec<u8>> { gpu.read_bgra(&self.shown, SIZE.0, SIZE.1) }
+}
+#[cfg(soft)]
+struct Canvas(rf_media::view::View);
+#[cfg(soft)]
+impl Canvas {
+    fn new(_: &Gpu) -> Result<Self> { Ok(Self(Default::default())) }
+    fn draw(&mut self, pic: &Picture) -> Result<()> { self.0.draw(pic, SIZE); Ok(()) }
+    fn read(&self, _: &Gpu) -> Result<Vec<u8>> { Ok(self.0.px.clone()) }
+}
+
 fn paint(rx: mpsc::Receiver<Show>, shared: &Shared, active: Duration) -> Result<Seen> {
     rf_media::init_thread()?;
     let gpu = Gpu::new(None)?;
-    let shown = gpu.texture(SIZE.0, SIZE.1, BGRA, RENDER_TARGET)?;
-    let conv = Converter::new(&gpu, SIZE, SIZE, Direction::YuvToRgb)?;
+    let mut canvas = Canvas::new(&gpu)?;
     let mut shots = vec![];
     decode_loop(&gpu, rx, shared, |_, _, p| {
         if let Paint::New { pic, ts_us } = p {
-            let all = rect(SIZE.0, SIZE.1);
-            conv.run(&pic.texture, pic.slice, all, &shown, all)?;
+            canvas.draw(pic)?;
             shots.push((ts_us, now_us()));
         }
         Ok(())
     })?;
     // Layar akhirnya diketahui, jadi hasil di viewer bisa dibandingkan persis.
     let tall = page(SIZE.1 * 3);
-    let sharpness = psnr(view(&tall, Synth::scroll_at(active)), &gpu.read_bgra(&shown, SIZE.0, SIZE.1)?);
+    let sharpness = psnr(view(&tall, Synth::scroll_at(active)), &canvas.read(&gpu)?);
     Ok(Seen { shots, sharpness })
 }

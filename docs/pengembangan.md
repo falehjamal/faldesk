@@ -7,7 +7,7 @@ Cara membuild ada di [README](../README.md#build-dari-kode).
 | Crate | Isi |
 |---|---|
 | `crates/proto` | Pesan, pemecahan frame, kirim ulang, laju, kualitas. Logika murni tanpa I/O, jadi mudah diuji. |
-| `crates/media` | Yang bergantung pada sistem. Windows: capture DXGI, H.264 di GPU, tampilan D3D11, input. Mac, di `mac/`: ScreenCaptureKit, encoder VideoToolbox, input CGEvent, serta jendela dan decode lewat AVFoundation. Android: `android.rs`, decode lewat MediaCodec. |
+| `crates/media` | Yang bergantung pada sistem. Windows: capture DXGI, H.264 di GPU, tampilan D3D11, input. Mac, di `mac/`: ScreenCaptureKit, encoder VideoToolbox, input CGEvent, serta jendela dan decode lewat AVFoundation. Android: `android.rs`, decode lewat MediaCodec. Linux dan Windows 7: video di CPU lewat OpenH264 di `soft/`, dengan tangkapan, jendela, dan input masing-masing di `linux/` (X11) dan `win7/` (GDI). |
 | `crates/net` | QUIC lewat `iroh`, penemuan mDNS, pencarian ID, pairing PIN, dan peniru jaringan buruk. |
 | `crates/server` | Server internet: relay dan daftar ID. Tidak bergantung pada Windows. |
 | `crates/app` | Host, viewer, dan aplikasinya: `core.rs` menggerakkan, `ui/` menggambar dengan `egui`, `cli.rs` baris perintah. `service.rs` dan `agent.rs` untuk layar kunci dan layar login. |
@@ -17,7 +17,7 @@ Keputusan yang tidak terlihat langsung dari kodenya:
 
 - **Ketajaman didahulukan, fps mengalah.** QP dipilih sendiri per frame (`quality.rs`). Pengatur bitrate bawaan
   encoder membuat teks buram beberapa detik di bandwidth rendah.
-- **Di bawah 5 Mbps, layar diam ditajamkan per pita** (`pipeline.rs`). Tiap pita langsung tajam, bukan seluruh
+- **Di bawah 5 Mbps, layar diam ditajamkan per pita** (`pipeline.rs`, hanya di Windows 10 dan 11). Tiap pita langsung tajam, bukan seluruh
   layar sedikit demi sedikit, yang butuh hampir dua kali lebih banyak data.
 - **Tidak ada keyframe berkala.** Paket hilang diminta ulang; keyframe hanya bila itu gagal.
 - **Laju diatur dari delay, bukan dari paket hilang.** Paket hilang tanpa antrean adalah gangguan WiFi biasa.
@@ -76,6 +76,25 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   titik mutlak, jadi tidak menunggu jaringan dan host lama pun mengenalnya.
 - **Layar Mac dikirim dalam HD** (`picture` di `bar.rs`), tidak pernah lebih kasar dari ukuran tampilannya. macOS yang
   mengecilkannya di GPU; piksel Retina selebihnya hanya memboroskan jaringan, RAM, dan decoder HP.
+- **Windows 7 punya exe sendiri** (`packaging/win7/build.sh`, cfg `soft`). Desktop Duplication, `MFCreateDXGIDeviceManager`, dan
+  video Direct3D 11 baru ada sejak Windows 8, jadi semuanya harus lewat CPU. Pustaka standar Rust-nya juga harus dari target
+  `win7`, yang hanya dirawat sukarela (tier 3). Digabung ke satu exe berarti pengguna Windows 10 dan 11 ikut menanggung
+  ukuran dan risikonya.
+- **Impor exe Windows 7 diperiksa terhadap daftar** (`packaging/win7/impor.txt`), karena satu fungsi yang tidak dikenal
+  membuat Windows menolak membuka exe-nya. Yang baru di Windows 10 dicari saat berjalan (`dpi.rs`), dan `combase.dll` dialihkan
+  ke `ole32.dll` (`win7/older.rs`).
+- **Encoder CPU memakai QP per frame yang sama dengan GPU** (`soft/pipeline.rs`), tanpa penajaman per pita, karena decoder
+  bayangannya akan memakai CPU juga. fps-nya dibatasi supaya encoder memakai paling banyak 60% waktu satu alur.
+- **Windows 7 tidak mengabarkan perubahan layar**, jadi layarnya diambil 30 kali per detik dan dibandingkan, lalu 15 kali
+  setelah diam dua detik. Di Linux server X yang mengabarkannya (DAMAGE), jadi layar diam tidak memakai CPU.
+- **Linux hanya memakai X11**, juga untuk jendelanya sendiri di Wayland (lewat XWayland). Satu jalan untuk semua desktop, dan
+  jendela sesi mendapat kode tombol fisik. Melihat dan menggerakkan layar Wayland hanya bisa lewat portal dan PipeWire, yang
+  belum dikerjakan; di sana host menolak dengan alasan yang jelas.
+- **Paket Linux berupa `.deb`**, dibuat di Ubuntu 22.04 supaya glibc-nya cukup tua. Dibanding AppImage, ia bisa dipasang dengan
+  klik dua kali, membawa menu dan ikonnya, dan memasang sendiri yang dibutuhkannya. Pembaruannya lewat `pkexec apt-get`.
+- **Huruf yang tidak ada di tata letak keyboard Linux** dipinjamkan tombol kosong (`Letters` di `linux/input.rs`), lalu
+  dikembalikan saat sesinya selesai.
+- **Di Linux menutup jendela menghentikan FalDesk**, setelah bertanya, karena belum ada ikon baki untuk membukanya lagi.
 - **Laju encoder Mac diatur VideoToolbox**, dalam mode latensi rendah bila ada, bukan QP per frame seperti di Windows.
 - **Ctrl kiri menjadi Command di Mac yang dikendalikan** (`mac_key`), kebalikan dari Mac yang mengendalikan Windows.
 - **Nama file dari PC lain selalu dibersihkan** (`safe_name`), jadi tidak bisa menunjuk ke luar folder tujuannya.
@@ -134,6 +153,12 @@ Keputusan yang tidak terlihat langsung dari kodenya:
 
 ```powershell
 cargo test --workspace
+```
+
+Jalur video CPU (Windows 7 dan Linux) bisa dites di Windows 10 atau 11, dengan `nasm` terpasang:
+
+```powershell
+cargo test -p rf-media -p faldesk --lib --test cpu --features rf-media/win7,faldesk/win7 --target-dir target/win7-uji
 ```
 
 Ikon dibuat ulang dari `crates/app/assets/icon.svg` dengan `python crates/app/assets/make-icons.py`.
@@ -209,8 +234,34 @@ Menggulir sambil mengambil file dari host:
 | 8 Mbps, 1% paket hilang, dua arah | 58 fps | 55 fps | ambil 0,4 dan kirim 0,7 MB per detik |
 | 1,5 Mbps, RTT 40 ms | 27 fps | 23 fps | di bawah 0,1 MB per detik |
 
+### Di CPU (Linux dan Windows 7)
+
+Prosesor i7-8665U, 1920x1080, halaman teks yang sama tapi hurufnya berbeda, jadi angkanya tidak bisa dibandingkan langsung
+dengan tabel di atas. Encode satu frame sekitar 13 ms.
+
+| Sistem | Jaringan | Gulir | Delay (median) | Tajam saat diam |
+|---|---|---|---|---|
+| Linux di WSL | LAN | 48 fps | 19 ms | 40 dB |
+| Linux di WSL | 8 Mbps, 5% paket hilang | 43 fps | 26 ms | 40 dB |
+| Versi Windows 7 di Windows 11 | LAN | 36 fps | 28 ms | 40 dB |
+| Versi Windows 7 di Windows 11 | 8 Mbps, 5% paket hilang | 32 fps | 36 ms | 40 dB |
+| Versi Windows 7 di Windows 11 | 1,5 Mbps, RTT 40 ms, 1% hilang | 25 fps | 88 ms | 40 dB |
+
+`FalDesk-Win7.exe` 17,9 MB, `faldesk` untuk Linux 21,3 MB, dan `FalDesk.deb` 7 MB. Saat jendelanya terbuka tanpa sesi, RAM-nya sekitar 42 MB dengan
+OpenGL di CPU.
+
 ## Batasan saat ini
 
+- Versi Windows 7 belum pernah dijalankan di Windows 7, 8, atau 8.1. Yang sudah: jalur videonya lolos tes di Windows 11, dan
+  semua fungsi yang diimpornya ada di Windows 7 menurut keterangan Microsoft.
+- Di Windows 7 layar kunci, UAC, layar login, dan layar hitam tidak bisa dikendalikan. Kartu grafis tanpa OpenGL 2.0, misalnya di
+  mesin virtual tanpa driver, tidak bisa menampilkan jendela utamanya.
+- Linux yang dikendalikan harus memakai X11, dengan warna 24 bit. Wayland belum bisa, dan itu termasuk Ubuntu 25.10 ke atas
+  dengan GNOME.
+- Di Linux belum ada ikon baki, mulai otomatis, layar hitam, dan seret file ke jendela sesi. Gulir halus dari touchpad dibulatkan
+  ke takik roda.
+- Linux hanya untuk prosesor x86-64, dan paketnya hanya untuk keluarga Debian.
+- OpenH264 dikompilasi dari sumber, jadi lisensi paten H.264 yang ditanggung Cisco untuk berkas buatannya tidak ikut berlaku.
 - Versi Mac belum pernah dipakai orang di Mac sungguhan. Encoder, sesi, transfer file, relay, dan pencarian di jaringan
   lokal lolos tes di Mac milik GitHub Actions; tangkapan layar asli, mouse, keyboard, dan jendelanya belum.
 - Touchpad, transfer file, tawaran dari PC, tombol Tempel, tombol ↻, dan layar hitam dari Android belum dicoba di HP; gerakannya baru diuji dengan sentuhan tiruan.

@@ -165,6 +165,11 @@ impl App {
         if let Ok(core) = &core { match tray::start(instance(), core, ctx, &wish) { Ok(t) => { let _ = desk.set(t); } Err(e) => tracing::warn!("ikon baki: {e:#}") } }
         #[cfg(windows)]
         if quiet && desk.get().is_some() { ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false)); }
+        #[cfg(target_os = "linux")]
+        {
+            let c = ctx.clone();
+            rf_media::window::when_opened(move || { for v in [egui::ViewportCommand::Minimized(false), egui::ViewportCommand::Focus] { c.send_viewport_cmd(v); } c.request_repaint(); });
+        }
         #[cfg(not(windows))]
         let _ = quiet;
         #[cfg(not(windows))]
@@ -216,6 +221,12 @@ impl App {
 
     /// macOS belum mengizinkan layarnya dilihat, jadi ID dan PIN belum ada gunanya.
     fn blind(&self, ui: &mut Ui) {
+        if cfg!(target_os = "linux") {
+            say(ui, "Belum bisa dikendalikan", semi(18.0), ink(ui).text);
+            ui.add_space(6.0);
+            dim(ui, format!("{HERE} memakai Wayland, yang belum didukung. Keluar dari akun, lalu pilih sesi Xorg atau X11 di layar login, bila ada. Mengendalikan komputer lain sudah bisa."));
+            return;
+        }
         say(ui, "Perlu izin dari macOS", semi(18.0), ink(ui).text);
         ui.add_space(6.0);
         dim(ui, format!("Supaya {HERE} bisa dikendalikan, izinkan FalDesk di Perekaman Layar. Mengendalikan komputer lain sudah bisa tanpa ini."));
@@ -541,7 +552,7 @@ impl App {
         ui.add_space(12.0);
         let auto = install::starts_by_itself();
         if toggle(ui, "Buka sendiri saat Windows dinyalakan", auto) { if let Err(e) = install::start_by_itself(!auto) { tracing::warn!("{e:#}"); } }
-        if !install::installed().unwrap_or(false) { return; }
+        if cfg!(soft) || !install::installed().unwrap_or(false) { return; }
         ui.add_space(12.0);
         let on = service::data_dir().is_some_and(|d| store::data_dir().is_ok_and(|mine| mine == d));
         if toggle(ui, "Bisa dikendalikan saat terkunci", on) { self.tell(|c| c.set_helped(!on)); }
@@ -580,6 +591,7 @@ impl App {
             say(ui, "Tutup FalDesk?", semi(18.0), i.text);
             ui.add_space(6.0);
             let what = match (&f.guest, f.view.sessions) {
+                (None, 0) => format!("{HERE} tidak bisa dikendalikan lagi sampai FalDesk dibuka. Kecilkan saja supaya tetap siap."),
                 (Some(g), 0) => format!("{} masih tersambung ke PC ini dan akan terputus.", g.name),
                 (None, _) => "Sesi yang sedang terbuka akan berakhir.".into(),
                 (Some(g), _) => format!("Sesi yang terbuka akan berakhir, dan {} akan terputus.", g.name),
@@ -587,11 +599,12 @@ impl App {
             ui.add(egui::Label::new(egui::RichText::new(what).font(regular(14.0)).color(i.dim)).wrap());
             ui.add_space(24.0);
             ui.horizontal(|ui| {
-                stay |= button(ui, "Tetap buka", None, Kind::Quiet, vec2(167.0, 42.0), true).clicked();
+                stay |= button(ui, if cfg!(target_os = "linux") { "Kecilkan" } else { "Tetap buka" }, None, Kind::Quiet, vec2(167.0, 42.0), true).clicked();
                 go |= button(ui, "Tutup", None, Kind::Danger, vec2(167.0, 42.0), true).clicked();
             });
         });
         if go { self.quit(ui.ctx()); } else if stay || m { self.leaving = false; }
+        if stay && cfg!(target_os = "linux") { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true)); }
     }
 
     /// Tidak bisa ditutup tanpa menjawab; yang meminta sedang menunggu.
@@ -634,7 +647,7 @@ impl App {
             let (text, color) = match &u.step {
                 Step::Getting(p) => (format!("Mengunduh, {p}%"), i.dim),
                 Step::Installing | Step::Done if cfg!(windows) => ("Memasang. Jawab Ya bila Windows meminta izin.".into(), i.dim),
-                Step::Installing | Step::Done => ("Memasang...".into(), i.dim),
+                Step::Installing | Step::Done => (if cfg!(target_os = "linux") { "Memasang. Isi kata sandi bila diminta." } else { "Memasang..." }.into(), i.dim),
                 Step::Failed(m) => (m.clone(), i.bad),
                 Step::Offered => (format!("Yang terpasang versi {}. FalDesk akan tertutup sebentar, lalu terbuka lagi.", crate::update::VERSION), i.dim),
             };
@@ -711,12 +724,14 @@ impl eframe::App for App {
             return;
         }
         // Di Mac pun komputernya tetap bisa dikendalikan; berhentinya lewat Cmd+Q.
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
         if core.accepting() {
             for c in [CancelClose, Minimized(true)] { ctx.send_viewport_cmd(c); }
             return;
         }
-        if core.guest().is_some() || core.view().sessions > 0 {
+        // Di Linux tidak ada ikon baki, jadi orangnya ditanya dulu.
+        let hosting = cfg!(target_os = "linux") && core.accepting() && permit::screen();
+        if core.guest().is_some() || core.view().sessions > 0 || hosting {
             if closing { ctx.send_viewport_cmd(CancelClose); }
             show();
             self.leaving = true;
@@ -727,7 +742,7 @@ impl eframe::App for App {
         #[cfg(debug_assertions)]
         if let Some(mut s) = self.shots.take() { s.step(self, ui); self.shots = Some(s); return; }
         let f = match &self.core { Ok(c) => Face::of(c), Err(e) => Face::broken(e) };
-        let active = f.guest.is_some() || f.view.sessions > 0;
+        let active = f.guest.is_some() || f.view.sessions > 0 || cfg!(target_os = "linux") && f.open;
         self.leaving &= active;
         self.draw(ui, &f);
     }

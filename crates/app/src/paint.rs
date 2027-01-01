@@ -1,4 +1,4 @@
-//! Decode dan tampil di Windows; di macOS keduanya dikerjakan jendelanya sendiri.
+//! Decode dan tampil di Windows dan Linux; di macOS keduanya dikerjakan jendelanya sendiri.
 use crate::viewer::{Shared, Show};
 use anyhow::Result;
 use rf_media::decoder::{Decoder, Picture};

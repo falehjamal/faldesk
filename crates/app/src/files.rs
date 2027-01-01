@@ -374,7 +374,8 @@ fn mark(p: &Path) {
     if unsafe { setxattr(path.as_ptr(), c"com.apple.quarantine".as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) } != 0 { tracing::debug!("menandai unduhan: {}", io::Error::last_os_error()); }
 }
 
-#[cfg(target_os = "android")]
+/// Linux tidak punya tanda yang dibaca sistemnya; file yang tiba memang tidak boleh langsung dijalankan.
+#[cfg(any(target_os = "android", target_os = "linux"))]
 fn mark(_: &Path) {}
 
 /// Menerima sampai selesai. `false` bila di sana tidak ada yang dipilih.
@@ -687,8 +688,11 @@ fn fresh_id() -> Result<u64> { Ok(u64::from_le_bytes(rf_net::SecretKey::generate
 pub fn reveal(p: &Path) {
     #[cfg(windows)]
     let r = { use std::os::windows::process::CommandExt; std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p.display())).spawn() };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg("-R").arg(p).spawn();
+    // Pengelola filenya beragam, jadi yang dibuka cukup foldernya.
+    #[cfg(target_os = "linux")]
+    let r = std::process::Command::new("xdg-open").arg(p.parent().unwrap_or(p)).spawn();
     if let Err(e) = r { tracing::warn!("membuka folder: {e}"); }
 }
 

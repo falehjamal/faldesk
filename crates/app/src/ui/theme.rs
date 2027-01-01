@@ -48,7 +48,16 @@ pub fn install(ctx: &egui::Context) {
         f.families.insert(family, list);
     };
     let semi = FontFamily::Name("semi".into());
-    if cfg!(target_os = "macos") {
+    #[cfg(target_os = "linux")]
+    let mut indexes = vec![];
+    #[cfg(target_os = "linux")]
+    for (to, name, bold) in [(FontFamily::Proportional, "sistem", false), (semi.clone(), "sistem-semi", true)] {
+        let Some(t) = rf_media::font::find(bold) else { continue };
+        family(to, name, &[(&t.file.to_string_lossy(), t.weight)]);
+        indexes.push((name, t.index));
+    }
+    if cfg!(target_os = "linux") {
+    } else if cfg!(target_os = "macos") {
         const SF: &str = "/System/Library/Fonts/SFNS.ttf";
         family(FontFamily::Proportional, "sf", &[(SF, 400.0)]);
         family(semi, "sf-semi", &[(SF, 600.0)]);
@@ -58,6 +67,9 @@ pub fn install(ctx: &egui::Context) {
         // Windows 11 lalu Windows 10; kode ikonnya sama.
         family(FontFamily::Name("icon".into()), "segoe-icon", &[(r"C:\Windows\Fonts\SegoeIcons.ttf", 0.0), (r"C:\Windows\Fonts\segmdl2.ttf", 0.0)]);
     }
+    // Satu berkas bisa berisi beberapa huruf.
+    #[cfg(target_os = "linux")]
+    for (name, index) in indexes { if let Some(d) = f.font_data.get_mut(name) { Arc::make_mut(d).index = index; } }
     let main = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     f.families.insert(FontFamily::Monospace, main);
     ctx.set_fonts(f);

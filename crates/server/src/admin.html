@@ -82,7 +82,7 @@ td small { display: block; color: var(--dim); font-size: 14px; }
 		<p id="ket">Dihitung GitHub, termasuk unduhan ulang dan pembaruan dari aplikasi, jadi bukan jumlah orang.</p>
 		<div class="sistem" id="batang"></div>
 		<div class="gulung"><table class="hitung">
-			<thead><tr><th>Versi</th><th>Windows</th><th>Android</th><th>Mac</th><th>Total</th></tr></thead>
+			<thead><tr><th>Versi</th><th>Windows</th><th>Android</th><th>Mac</th><th>Linux</th><th>Total</th></tr></thead>
 			<tbody id="rilis"></tbody>
 		</table></div>
 	</section>
@@ -165,8 +165,8 @@ async function unduhan() {
 	try {
 		const r = await fetch("https://api.github.com/repos/falehjamal/faldesk/releases?per_page=100", { signal: AbortSignal.timeout(15000) });
 		if (!r.ok) throw r.status;
-		const semua = (await r.json()).filter(v => /^v\d/.test(v.tag_name)).map(v => [v.tag_name.slice(1), ...[".exe", ".apk", ".dmg"].map(a => jumlah(v.assets.filter(f => f.name.endsWith(a)).map(f => f.download_count)))]);
-		const kolom = b => [1, 2, 3].map(i => jumlah(b.map(v => v[i]))), total = kolom(semua), terbanyak = Math.max(1, ...total);
+		const semua = (await r.json()).filter(v => /^v\d/.test(v.tag_name)).map(v => [v.tag_name.slice(1), ...[".exe", ".apk", ".dmg", ".deb"].map(a => jumlah(v.assets.filter(f => f.name.endsWith(a)).map(f => f.download_count)))]);
+		const kolom = b => [1, 2, 3, 4].map(i => jumlah(b.map(v => v[i]))), total = kolom(semua), terbanyak = Math.max(1, ...total);
 		const isi = (nama, k) => baris([nama, ...k.map(angka), angka(jumlah(k))]);
 		const tabel = semua.slice(0, 5).map(v => isi(v[0], v.slice(1)));
 		if (semua.length > 5) tabel.push(isi("Lebih lama", kolom(semua.slice(5))));
@@ -174,8 +174,8 @@ async function unduhan() {
 		akhir.className = "total";
 		$("rilis").replaceChildren(...tabel, akhir);
 		$("unduhan").textContent = angka(jumlah(total));
-		$("batang").replaceChildren(...["Windows", "Android", "Mac"].flatMap((nama, i) => { const b = buat("span"); b.style.width = total[i] / terbanyak * 100 + "%"; return [buat("div", nama), b, buat("b", angka(total[i]))]; }));
-	} catch { if ($("unduhan").textContent === "–") $("rilis").replaceChildren(kosong(5, "GitHub tidak menjawab. Dicoba lagi beberapa menit lagi.")); }
+		$("batang").replaceChildren(...["Windows", "Android", "Mac", "Linux"].flatMap((nama, i) => { const b = buat("span"); b.style.width = total[i] / terbanyak * 100 + "%"; return [buat("div", nama), b, buat("b", angka(total[i]))]; }));
+	} catch { if ($("unduhan").textContent === "–") $("rilis").replaceChildren(kosong(6, "GitHub tidak menjawab. Dicoba lagi beberapa menit lagi.")); }
 }
 document.onvisibilitychange = () => { ambil(); };
 setInterval(ambil, 3000); setInterval(sesi, 1000); setInterval(unduhan, 300000);

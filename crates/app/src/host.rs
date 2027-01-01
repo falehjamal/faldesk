@@ -202,7 +202,7 @@ async fn authenticate(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut r
         wake::send(macs).await?;
         bail!(WOKEN);
     }
-    ensure!(!real || permit::screen(), "Mac tujuan belum memberi FalDesk izin Perekaman Layar");
+    ensure!(!real || permit::screen(), "{}", if cfg!(target_os = "linux") { "PC tujuan memakai Wayland, yang belum bisa dikendalikan" } else { "Mac tujuan belum memberi FalDesk izin Perekaman Layar" });
     match first {
         ToHost::PairStart { spake } => timeout(PATIENCE, with_pin(conn, tx, rx, me, control, guard, spake)).await.context(SLOW)?,
         ToHost::Enter { name, ask, from } => Ok((without_pin(conn, control, guard, tidy(name), ask).await?, from)),
@@ -345,7 +345,7 @@ impl Own {
     pub fn texture(&self) -> &Texture { match self { Self::Screen(c) => c.texture(), Self::Synth(s, _) => s.texture() } }
     pub fn area(&self) -> Result<RECT> { match self { Self::Screen(c) => c.desktop_rect(), Self::Synth(..) => Ok(RECT::default()) } }
     pub fn grab(&mut self, g: &Gpu, t: Duration) -> Result<Grab> { match self { Self::Screen(c) => c.grab(g, t), Self::Synth(s, _) => s.grab(g, t) } }
-    #[cfg(windows)]
+    #[cfg(all(windows, not(soft)))]
     pub fn blocked(&self) -> bool { matches!(self, Self::Screen(c) if c.blocked()) }
 
     /// Yang tampil sekarang tidak terbuka untuk proses ini.

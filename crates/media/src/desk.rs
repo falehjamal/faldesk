@@ -6,6 +6,7 @@
 //! `window.rs`, prosedur jendela bisa dipanggil ulang di tengah panggilannya
 //! sendiri, jadi statusnya memakai `Cell`, dan `RefCell` hanya dipinjam sebentar.
 use crate::window::{BACK, DIM, DOWN, END, Fonts, GOOD, HOVER, TEXT, WM_MOUSELEAVE, fill, paint, px, rgb, round, run, text, width};
+use crate::dpi::GetDpiForWindow;
 use anyhow::{Context, Result};
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex, mpsc};
@@ -15,7 +16,6 @@ use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREF
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;

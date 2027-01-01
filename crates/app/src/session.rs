@@ -105,7 +105,23 @@ fn open(title: &str, size: (u32, u32), bar: Bar, slot: Arc<OnceLock<Window>>, (k
     Ok(())
 }
 
-#[cfg(windows)]
+/// Jendela X11 hidup di thread ini, seperti jendela Win32.
+#[cfg(target_os = "linux")]
+fn open(title: &str, size: (u32, u32), bar: Bar, slot: Arc<OnceLock<Window>>, (keys, click): (Keys, OnClick), frames: mpsc::Receiver<Show>, shared: Shared) -> Result<()> {
+    let video = VideoSize::default();
+    video.set(size.0, size.1);
+    let s = rf_media::window::create(title, size, bar, video.clone(), move |i| { let _ = keys.send(i); }, click)?;
+    let w = s.window();
+    let _ = slot.set(w.clone());
+    let painter = thread::Builder::new().name("tampil".into()).spawn(move || {
+        if let Err(e) = paint(w.video, frames, &shared, &video) { tracing::error!("tampilan berhenti: {e:#}"); w.close(); }
+    })?;
+    let r = s.run();
+    let _ = painter.join();
+    r
+}
+
+#[cfg(any(windows, soft))]
 fn paint(hwnd: isize, rx: mpsc::Receiver<Show>, shared: &Shared, video: &VideoSize) -> Result<()> {
     use crate::paint::{Paint, decode_loop};
     rf_media::init_thread()?;

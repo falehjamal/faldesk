@@ -1,5 +1,5 @@
 //! Yang diingat antar pemakaian, di `%LOCALAPPDATA%\FalDesk`, atau
-//! `~/Library/Application Support/FalDesk` di macOS.
+//! `~/Library/Application Support/FalDesk` di macOS, dan `~/.local/share/FalDesk` di Linux.
 use anyhow::{Context, Result, ensure};
 use rf_net::{EndpointId, SecretKey, ServerCode};
 use rf_proto::id;
@@ -20,7 +20,11 @@ pub static READ_ONLY: AtomicBool = AtomicBool::new(false);
 pub fn data_dir() -> Result<PathBuf> {
     let dir = match DATA_DIR.get().map(|d| d.clone().into_os_string()).or_else(|| std::env::var_os("FALDESK_DATA")) {
         Some(d) => PathBuf::from(d),
+        #[cfg(target_os = "linux")]
+        None => crate::linux::data_dir()?,
+        #[cfg(not(target_os = "linux"))]
         None if cfg!(target_os = "macos") => PathBuf::from(std::env::var_os("HOME").context("HOME tidak ada")?).join("Library/Application Support/FalDesk"),
+        #[cfg(not(target_os = "linux"))]
         None => PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA tidak ada")?).join("FalDesk"),
     };
     if !READ_ONLY.load(Relaxed) { std::fs::create_dir_all(&dir)?; }
@@ -46,6 +50,9 @@ pub fn downloads() -> Result<PathBuf> {
     if let Some(d) = std::env::var_os("FALDESK_DOWNLOADS") { return Ok(d.into()); }
     Ok(PathBuf::from(std::env::var_os("HOME").context("HOME tidak ada")?).join("Downloads"))
 }
+
+#[cfg(target_os = "linux")]
+pub fn downloads() -> Result<PathBuf> { match std::env::var_os("FALDESK_DOWNLOADS") { Some(d) => Ok(d.into()), None => crate::linux::downloads() } }
 
 #[cfg(target_os = "android")]
 pub fn downloads() -> Result<PathBuf> { DOWNLOADS.get().cloned().context("folder Download tidak diketahui") }
@@ -86,8 +93,11 @@ pub fn save_server_code(code: Option<&ServerCode>) -> Result<()> {
 #[cfg(windows)]
 pub fn pc_name() -> String { std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()) }
 
+#[cfg(target_os = "linux")]
+pub use crate::linux::pc_name;
+
 /// Nama yang tampil di Pengaturan Sistem, bukan nama jaringannya.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn pc_name() -> String {
     let out = std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).output();
     out.ok().and_then(|o| String::from_utf8(o.stdout).ok()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Mac".into())

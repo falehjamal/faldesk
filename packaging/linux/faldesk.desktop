@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=FalDesk
+GenericName=Remote Desktop
+Comment=Kendalikan komputer lain, atau izinkan komputer ini dikendalikan
+Exec=faldesk
+Icon=faldesk
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=remote;desktop;vnc;rdp;jarak jauh;
+StartupWMClass=faldesk

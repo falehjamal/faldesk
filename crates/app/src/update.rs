@@ -13,7 +13,7 @@ use tokio::time::{sleep, timeout};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://github.com/falehjamal/faldesk/releases";
 /// Berkas untuk sistem ini, dengan nama yang sama seperti di halaman rilis.
-const NAME: &str = if cfg!(windows) { "FalDesk.exe" } else if cfg!(target_os = "macos") { "FalDesk.dmg" } else { "FalDesk.apk" };
+const NAME: &str = if cfg!(all(windows, soft)) { "FalDesk-Win7.exe" } else if cfg!(windows) { "FalDesk.exe" } else if cfg!(target_os = "linux") { "FalDesk.deb" } else if cfg!(target_os = "macos") { "FalDesk.dmg" } else { "FalDesk.apk" };
 /// Jauh di atas ukuran yang wajar, supaya jawaban ngawur tidak memenuhi disk.
 const MAX_SIZE: u64 = 200 * 1024 * 1024;
 const SILENCE: Duration = Duration::from_secs(30);
