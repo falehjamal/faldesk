@@ -35,9 +35,10 @@ const MAX_QUEUE: Duration = Duration::from_millis(50);
 const SILENCE_US: u64 = 700_000;
 /// Kiriman yang belum selesai ditunggu selama ini setelah jaringan tamunya putus.
 const COME_BACK: Duration = Duration::from_secs(3600);
-/// Selama file didahulukan, video tetap mendapat sepersekian laju sebelumnya. Encoder Mac memilih
-/// kualitasnya sendiri dan tidak bisa membuat gambarnya sekecil yang diminta, jadi perlu lebih banyak.
-const RUSH_SHARE: u32 = if cfg!(target_os = "macos") { 3 } else { 8 };
+/// Selama file didahulukan, video tetap mendapat sebanyak ini, paling banyak sepersekian laju
+/// sebelumnya. Encoder Mac memilih kualitasnya sendiri dan melewatkan gambar yang tidak muat,
+/// jadi dengan jatah sekecil di Windows layarnya berhenti.
+const RUSH_FLOOR: (u32, u32) = if cfg!(target_os = "macos") { (RUSH_VIDEO, 2) } else { (RUSH_LEAST, 8) };
 
 /// Penjaga tebakan PIN, dan penjaga supaya orang di PC ini tidak dihujani permintaan.
 #[derive(Default)]
@@ -207,7 +208,7 @@ async fn session(conn: Connection, me: [u8; 32], (source, stages): (Source, Arc<
                     _ => {}
                 }
                 let mut new = rate.update(sample, last);
-                if let Some(bps) = before { new = rate.cap(RUSH_VIDEO).max(RUSH_LEAST.min(bps / RUSH_SHARE)); }
+                if let Some(bps) = before { new = rate.cap(RUSH_VIDEO).max(RUSH_FLOOR.0.min(bps / RUSH_FLOOR.1)); }
                 live.budget.video.store(new, Relaxed);
                 tracing::debug!("laju {} kbps, terkirim {} kbps, tiba {} kbps, rtt {:?}, loss {:.1}%", new / 1000, sample.sent_bps / 1000, received_bps / 1000, sample.rtt, sample.loss * 100.0);
             }

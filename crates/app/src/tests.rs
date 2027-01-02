@@ -246,7 +246,7 @@ async fn files_can_be_put_before_the_picture() {
     m.rig.shared.rush.store(true, Relaxed);
     let (fast, frames) = speed(&mut m).await;
     assert!(fast > 600_000.0 && fast > calm, "biasa {calm:.0}, didahulukan {fast:.0} byte per detik");
-    assert!(frames > 8, "layar berhenti: {frames} gambar, biasanya {smooth}; file {calm:.0} lalu {fast:.0} byte per detik");
+    assert!(frames > 8, "layar berhenti: {frames} gambar, biasanya {smooth}; file {calm:.0} lalu {fast:.0} byte per detik; minta keyframe {} kali", m.rig.shared.key_requests.load(Relaxed));
 
     m.rig.link.down.store(true, Relaxed);
     m.until(|n| *n == News::Paused).await;

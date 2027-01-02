@@ -51,7 +51,7 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   menunggu selama masih ada video yang antre di host. Di jaringan yang penuh oleh video, file tetap maju sekitar 20 KB
   per detik.
 - **File bisa didahulukan** (`ToHost::Rush`, `rush` di `Spare`). File lalu baru mundur di antrean 40 ms, tidak menunggu video, dan
-  host membatasi videonya 0,5 sampai 1,5 Mbps selama ada file yang keluar (kurang dari itu di jaringan lambat; `RUSH_SHARE`, lebih besar di Mac). Ambang 40 ms sama dengan ambang `RateController`, jadi video yang
+  host membatasi videonya 0,5 sampai 1,5 Mbps selama ada file yang keluar (kurang dari itu di jaringan lambat; lihat `RUSH_FLOOR`, yang lebih besar di Mac). Ambang 40 ms sama dengan ambang `RateController`, jadi video yang
   mengalah lebih dulu. Laju video sebelumnya diingat, supaya layar langsung tajam lagi sesudahnya. Pilihannya milik viewer, hidup
   selama sesi, dan dikirim ulang setelah menyambung ulang.
 - **Dialog versi baru memunculkan jendelanya sendiri**, sekali untuk tiap versi dan tidak di tengah sesi, karena FalDesk bisa

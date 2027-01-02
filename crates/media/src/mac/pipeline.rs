@@ -175,6 +175,28 @@ mod tests {
         }
     }
 
+    /// Jatahnya turun di tengah guliran, seperti saat file didahulukan. Encoder boleh melewatkan
+    /// gambar, tapi layarnya tidak boleh berhenti di laju yang dipakai host saat itu.
+    #[test]
+    fn the_picture_keeps_moving_after_the_rate_falls() {
+        let tall = page(SIZE.1 * 3);
+        let (mut p, mut ts, mut came) = (Pipeline::new(&Gpu, SIZE, 4_000_000).unwrap(), 0u64, vec![]);
+        for bps in [4_000_000u32, 1_500_000, 1_000_000, 500_000, 250_000] {
+            let fps = p.fps(bps);
+            let (mut n, mut all, mut most) = (0, 0, 0);
+            for _ in 0..fps * 3 {
+                // Bolak-balik, 360 piksel per detik.
+                let at = (ts * 360 / 1_000_000) as u32 % (SIZE.1 * 4);
+                let src = crate::gpu::upload_gray(SIZE, view(&tall, at.min(SIZE.1 * 4 - at))).unwrap();
+                for e in p.encode(&src, ts, ts == 0, bps, fps, true).unwrap() { (n, all, most) = (n + 1, all + e.data.len(), most.max(e.data.len())); }
+                ts += 1_000_000 / fps as u64;
+            }
+            println!("{n} gambar dari {} di {} kbps, rata-rata {} kbps, terbesar {} KB", fps * 3, bps / 1000, all * 8 / 3000, most / 1000);
+            came.push((bps, n));
+        }
+        assert!(came.iter().all(|(bps, n)| *bps < 1_000_000 || *n > 15), "layar berhenti: {came:?}");
+    }
+
     /// Digulir dua detik di 8 Mbps lalu diam: tiap gambar harus bisa dibaca
     /// viewer, hanya yang pertama keyframe, dan akhirnya tajam.
     #[test]
