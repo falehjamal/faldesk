@@ -74,6 +74,7 @@ membawa kode bawaan.
 
    Cadangkan keystore-nya. Android hanya menerima pembaruan yang ditandatangani kunci yang sama, jadi bila hilang semua
    pengguna harus menghapus lalu memasang ulang.
+   Untuk menandatangani aplikasi Windows dan Mac, lihat [tanda-tangan.md](tanda-tangan.md).
 2. Naikkan `version` di `Cargo.toml`, lalu kirim tag dengan nomor yang sama:
 
 ```sh

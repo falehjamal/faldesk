@@ -3,13 +3,14 @@
 //! Semua jalur dicoba bersamaan dan `iroh` memakai yang terbaik.
 mod cc;
 pub mod emulate;
+pub mod knock;
 mod lan;
 pub mod pair;
 mod rendezvous;
 pub mod wake;
 mod server_code;
 
-pub use cc::Budget;
+pub use cc::{Budget, Pool};
 pub use rendezvous::{Live, Missing};
 pub use rf_proto::msg::Route;
 pub use server_code::ServerCode;
@@ -53,12 +54,14 @@ pub struct Options {
 
 pub struct Node {
     pub endpoint: Endpoint,
-    /// Dibaca pengatur kemacetan QUIC.
-    pub budget: Arc<Budget>,
+    /// Jatah jaringan tiap sesi, dibaca pengatur kemacetan QUIC.
+    pub budget: Arc<Pool>,
     lan: Option<Lan>,
     server: Option<ServerCode>,
     /// Alamat server yang terakhir ditemukan, untuk saat DNS sedang bermasalah.
     server_ips: Mutex<Vec<IpAddr>>,
+    /// ID dan nama PC ini, untuk yang mencarinya lewat alamat IP.
+    known_as: Mutex<(Option<u32>, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -80,7 +83,7 @@ fn label(name: &str, id: Option<u32>) -> Result<UserData> {
 
 impl Node {
     pub async fn start(o: Options) -> Result<Self> {
-        let budget = Arc::new(Budget { video: 2_000_000.into(), ..Default::default() });
+        let budget = Arc::<Pool>::default();
         // Jalur langsung yang diam segera ditinggalkan supaya sesi pindah ke relay;
         // koneksinya sendiri harus bertahan lebih lama dari itu. Tanpa relay
         // tidak ada tempat pindah, jadi keduanya sama.
@@ -101,6 +104,7 @@ impl Node {
             Some(s) => b.relay_mode(RelayMode::Custom(s.relay_map()?)).ca_tls_config(o.web.map_or_else(|| s.tls(), |w| s.tls_trusting(w))),
             None => b.relay_mode(RelayMode::Disabled),
         };
+        let known_as = Mutex::new((None, o.host_name.clone().unwrap_or_default()));
         if let Some(name) = &o.host_name {
             b = b.alpns(vec![rf_proto::ALPN_ENTER.to_vec(), rf_proto::ALPN.to_vec()]).user_data_for_address_lookup(label(name, None)?);
         }
@@ -111,12 +115,13 @@ impl Node {
             endpoint.address_lookup()?.add(l.clone());
             Some(l)
         } else { None };
-        Ok(Self { endpoint, budget, lan, server: o.server, server_ips: Mutex::default() })
+        Ok(Self { endpoint, budget, lan, server: o.server, server_ips: Mutex::default(), known_as })
     }
 
     /// Memperbarui label di LAN setelah ID diketahui.
     pub fn announce(&self, name: &str, id: Option<u32>) -> Result<()> {
         self.endpoint.set_user_data_for_address_lookup(Some(label(name, id)?));
+        *self.known_as.lock().unwrap() = (id, name.into());
         Ok(())
     }
 

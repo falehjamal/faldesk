@@ -94,10 +94,15 @@ pub fn toggle(ui: &mut Ui, label: &str, on: bool) -> bool {
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
-pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response { entry(ui, text, hint, width, false) }
+
+/// Isian yang hurufnya tidak terlihat.
+pub fn secret(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response { entry(ui, text, hint, width, true) }
+
+fn entry(ui: &mut Ui, text: &mut String, hint: &str, width: f32, hidden: bool) -> Response {
     let i = ink(ui);
     let (r, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
-    let edit = TextEdit::singleline(text).font(regular(15.0)).hint_text(RichText::new(hint).font(regular(15.0)).color(i.dim))
+    let edit = TextEdit::singleline(text).password(hidden).font(regular(15.0)).hint_text(RichText::new(hint).font(regular(15.0)).color(i.dim))
         .frame(Frame::NONE).desired_width(width - 28.0);
     // Pinggirannya ikut bisa diklik, bukan hanya baris teksnya.
     let around = ui.interact(r, ui.next_auto_id().with("pinggir"), Sense::click()).on_hover_cursor(CursorIcon::Text);

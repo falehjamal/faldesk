@@ -9,7 +9,7 @@ import android.view.Surface
 enum class Event { Peers, Connecting, Connected, Live, Lost, Ended, Broken, Size, Access, Update, Files, Clip }
 
 /** Cara masuk; urutannya sama dengan di `Core_connect` di `crates/android/src/lib.rs`. */
-enum class Way { Pin, PinAndSave, Ask, Login }
+enum class Way { Pin, PinAndSave, Ask, Login, Password, PasswordAndSave }
 
 /** Inti FalDesk yang ditulis dengan Rust. */
 object Core {

@@ -16,7 +16,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
-pub struct Plan { pub spec: Spec, pub secs: u64, pub cut_secs: u64, /** Transfer sebesar ini selama layar bergulir. */ pub file_mb: u64, /** Dari viewer ke host. */ pub back: bool, /** Dua arah sekaligus. */ pub both: bool, /** File didahulukan daripada layar. */ pub rush: bool }
+pub struct Plan { pub spec: Spec, pub secs: u64, pub cut_secs: u64, /** Transfer sebesar ini selama layar bergulir. */ pub file_mb: u64, /** Dari viewer ke host. */ pub back: bool, /** Dua arah sekaligus. */ pub both: bool, /** File didahulukan daripada layar. */ pub rush: bool, /** Tamu lain yang ikut menonton lewat jaringan serupa. */ pub guests: usize }
 
 struct Seen { shots: Vec<(u64, u64)>, sharpness: f64 }
 
@@ -39,7 +39,7 @@ pub async fn run(plan: Plan) -> Result<()> {
         std::fs::File::create(&file)?.set_len(plan.file_mb * 1_000_000)?;
         let _ = (control.files.dir.set(dir.join("tiba")), control.files.preset.set(vec![file.clone()]));
     }
-    let host_end = h.endpoint.clone();
+    let (host_end, host_at, pin2) = (h.endpoint.clone(), h.endpoint.bound_sockets()[0], pin.clone());
     let server = tokio::spawn(async move { host::serve(&h, Source::Synthetic(active), control).await });
 
     let (show, frames) = mpsc::sync_channel::<Show>(SHOW_QUEUE);
@@ -59,6 +59,18 @@ pub async fn run(plan: Plan) -> Result<()> {
         v.endpoint.close().await;
         r
     });
+
+    // Hanya menghitung gambar yang tiba, tanpa membukanya, supaya yang terukur beban di host.
+    let (mut others, mut links) = (vec![], vec![]);
+    for _ in 0..plan.guests {
+        let (n, l) = (node(false).await?, Link::start(host_at, plan.spec)?);
+        let to = Target { addr: EndpointAddr::new(host_end.id()).with_ip_addr(l.addr), pass: Pass::Pin { pin: pin2.clone(), save: false }, me: "penonton".into() };
+        links.push(l);
+        let (show, frames) = mpsc::sync_channel::<Show>(100_000);
+        let (keep, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        others.push((frames, keep));
+        tokio::spawn(async move { let _ = viewer::run(&n, &to, show, Shared::default(), &mut rx, |_| {}).await; });
+    }
 
     let (wish, wishes) = tokio::sync::mpsc::unbounded_channel();
     let moved = Arc::new(std::sync::Mutex::new(vec![]));
@@ -87,6 +99,8 @@ pub async fn run(plan: Plan) -> Result<()> {
         let down = plan.cut_secs > 0 && (cut_at..cut_at + plan.cut_secs).contains(&now);
         if link.down.swap(down, Relaxed) && !down { up_at = Some(now_us()); }
     }
+    for (n, (frames, _)) in others.iter().enumerate() { println!("  tamu {}: {} gambar", n + 2, frames.try_iter().filter(|s| matches!(s, Show::Frame(_))).count()); }
+    drop((others, links));
     mover.abort();
     drop(input);
     client.await??;

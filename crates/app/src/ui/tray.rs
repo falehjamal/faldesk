@@ -21,7 +21,7 @@ pub fn start(title: &str, core: &Arc<Core>, ctx: &egui::Context, wish: &Arc<Wish
         Click::Quit => { wish.quit.store(true, Relaxed); ctx.request_repaint(); }
         Click::Leave => { wish.leave.store(true, Relaxed); ctx.request_repaint(); }
         Click::Accepting(on) => c.set_accepting(on),
-        Click::Kick => c.kick(),
+        Click::Kick(no) => c.kick(no),
         Click::Answer { no, yes, always } => c.answer(no, match (yes, always) { (false, _) => Answer::No, (true, false) => Answer::Once, (true, true) => Answer::Always }),
     };
     let c = core.clone();
@@ -31,15 +31,16 @@ pub fn start(title: &str, core: &Arc<Core>, ctx: &egui::Context, wish: &Arc<Wish
 }
 
 fn scene(core: &Core) -> Scene {
-    let (guest, input) = (Visitor::of(core), core.input_allowed());
-    let tip = match (&guest, core.accepting()) {
-        (Some(g), _) => format!("FalDesk: {} sedang tersambung", g.name),
-        (None, true) => "FalDesk: siap menerima koneksi".into(),
-        (None, false) => "FalDesk: tidak menerima koneksi".into(),
+    let (guests, input) = (Visitor::all(core), core.input_allowed());
+    let tip = match (&guests[..], core.accepting()) {
+        ([g], _) => format!("FalDesk: {} sedang tersambung", g.name),
+        ([_, _, ..], _) => format!("FalDesk: {} orang sedang tersambung", guests.len()),
+        ([], true) => "FalDesk: siap menerima koneksi".into(),
+        ([], false) => "FalDesk: tidak menerima koneksi".into(),
     };
     let ask = core.request().map(|r| {
         Ask { no: r.no, what: wants(&r, input), name: r.name, left: r.until.saturating_duration_since(Instant::now()) }
     });
-    let guest = guest.map(|g| Guest { since: g.at, detail: g.detail(), note: if let Some(m) = g.moves.iter().find(|m| m.part.is_some()).or(g.moves.first()) { m.brief() } else if g.saved { "Bisa masuk lagi tanpa PIN.".into() } else { String::new() }, name: g.name });
-    Scene { tip, accepting: core.accepting(), ask, guest }
+    let guests = guests.into_iter().map(|g| Guest { no: g.no, detail: g.detail(), note: if let Some(m) = g.moves.iter().find(|m| m.part.is_some()).or(g.moves.first()) { m.brief() } else if g.saved { "Bisa masuk lagi tanpa PIN.".into() } else { String::new() }, name: g.name }).collect();
+    Scene { tip, accepting: core.accepting(), ask, guests }
 }

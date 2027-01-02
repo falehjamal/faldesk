@@ -66,6 +66,14 @@ pub async fn check() -> Result<Option<Offer>> {
     pick(&body, files)
 }
 
+/// Tawarannya bisa sudah berhari-hari, jadi yang dipasang selalu yang terbaru saat itu,
+/// bukan versi di tengahnya. Bila tidak bisa memeriksa, tawaran lama tetap dipakai.
+pub async fn newest(held: Offer) -> Offer { newer(held, check().await) }
+
+fn newer(held: Offer, found: Result<Option<Offer>>) -> Offer {
+    match found { Ok(Some(o)) if number(&o.version) >= number(&held.version) => o, Ok(_) => held, Err(e) => { tracing::warn!("memeriksa versi terbaru: {e:#}"); held } }
+}
+
 fn pick(body: &[u8], files: impl Fn(&str) -> String) -> Result<Option<Offer>> {
     let mut m: Manifest = serde_json::from_slice(body).context("versi.json rusak")?;
     // Dipakai di alamat dan ditampilkan, jadi hanya boleh angka dan titik.
@@ -121,6 +129,16 @@ mod tests {
         assert!(pick(&manifest("99.0", NAME, MAX_SIZE + 1, "ab"), at).is_err());
         assert!(pick(b"<html>", at).is_err());
         assert!(number("0.10.0") > number("0.9.12"));
+    }
+
+    /// Yang menunda 0.6.0 lalu memasangnya setelah 0.7.0 terbit langsung mendapat 0.7.0.
+    #[test]
+    fn a_postponed_offer_never_installs_a_version_in_between() {
+        let at = |v: &str| format!("https://contoh/v{v}");
+        let o = |v: &str| pick(&manifest(v, NAME, 5, "ab"), at).unwrap();
+        let held = || o("99.6.0").unwrap();
+        assert_eq!(newer(held(), Ok(o("99.7.0"))), o("99.7.0").unwrap());
+        for found in [Ok(None), Ok(o("99.5.0")), Err(anyhow::anyhow!("putus"))] { assert_eq!(newer(held(), found), held()); }
     }
 
     /// Unduhan yang berubah satu huruf pun tidak boleh sampai dipasang.

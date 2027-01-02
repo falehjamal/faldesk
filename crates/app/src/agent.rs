@@ -259,8 +259,8 @@ fn nobody_in() -> bool {
 async fn host_until_someone_comes(me: &Agent) -> Result<()> {
     let link = tokio::spawn(stay_linked(false, None));
     while nobody_in() && *me.taken.borrow() == 0 {
-        // Tanpa login yang tersimpan, tidak ada yang bisa masuk.
-        if !Trust::open()?.list().is_empty() { if let Err(e) = host(me).await { tracing::warn!("menerima koneksi: {e:#}"); } }
+        // Tanpa login yang tersimpan dan password permanen, tidak ada yang bisa masuk.
+        if !Trust::open()?.list().is_empty() || store::password().is_some() { if let Err(e) = host(me).await { tracing::warn!("menerima koneksi: {e:#}"); } }
         sleep(Duration::from_secs(5)).await;
     }
     link.abort();
@@ -270,8 +270,9 @@ async fn host_until_someone_comes(me: &Agent) -> Result<()> {
 async fn host(me: &Agent) -> Result<()> {
     let (prefs, server) = (Prefs::load(), store::server_code()?);
     let mut file = IdFile::open(server.as_ref())?;
-    // PIN kosong: hanya login yang tersimpan yang boleh masuk.
+    // PIN kosong: hanya login yang tersimpan dan password permanen yang berlaku.
     let control = Control::new(String::new(), !prefs.view_only, Trust::open()?, || {});
+    control.set_password(store::password());
     let node = Node::start(Options { secret: store::identity("host")?, host_name: Some(prefs.name.clone()), mdns: true, bind: None, server: server.clone(), web: None }).await?;
     me.hosting.send_replace(true);
     tracing::info!("menerima koneksi di layar login");

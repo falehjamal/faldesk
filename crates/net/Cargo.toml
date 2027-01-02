@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 rf-proto.workspace = true
 anyhow.workspace = true
+argon2.workspace = true
 blake3.workspace = true
 bytes.workspace = true
 data-encoding.workspace = true
@@ -23,3 +24,11 @@ spake2.workspace = true
 swarm-discovery.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+# CA yang dipercaya sistem, misalnya milik VPN kantor. Kodenya sudah dibawa `reqwest`.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+iroh = { workspace = true, features = ["platform-verifier"] }
+
+
+[dev-dependencies]
+rcgen.workspace = true

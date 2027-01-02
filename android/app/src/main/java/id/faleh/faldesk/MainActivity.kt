@@ -42,6 +42,9 @@ class MainActivity : Activity() {
     private lateinit var to: EditText
     private lateinit var pin: EditText
     private lateinit var save: CheckBox
+
+    /** Yang diketik password permanen, bukan PIN. */
+    private lateinit var password: CheckBox
     private lateinit var go: TextView
     private lateinit var ask: TextView
     private var connecting = false
@@ -141,12 +144,22 @@ class MainActivity : Activity() {
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
         }
         peers = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        to = field("ID atau nama PC", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        to = field("ID, nama PC, atau alamat IP", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
         pin = field("PIN", InputType.TYPE_CLASS_NUMBER).apply {
             imeOptions = imeOptions or EditorInfo.IME_ACTION_GO
             setOnEditorActionListener { _, _, _ -> if (!connecting) connectWithPin(); true }
         }
         save = CheckBox(this).apply { this.text = "Simpan login, lain kali tanpa PIN"; textSize = 15f; setTextColor(getColor(R.color.text)) }
+        password = CheckBox(this).apply {
+            this.text = "Pakai password permanen"
+            textSize = 15f
+            setTextColor(getColor(R.color.text))
+            setOnCheckedChangeListener { _, on ->
+                pin.setText("")
+                pin.hint = if (on) "Password" else "PIN"
+                pin.inputType = if (on) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_NUMBER
+            }
+        }
         go = action("Sambungkan", R.color.solid, R.color.on_solid).apply { setOnClickListener { if (connecting) cancel() else connectWithPin() } }
         ask = action("Minta izin tanpa PIN", R.color.page, R.color.text, R.color.line).apply { setOnClickListener { connect(to.text.toString(), "", Way.Ask) } }
         note = text("", 15f, R.color.dim)
@@ -158,7 +171,8 @@ class MainActivity : Activity() {
             put(text("Kendalikan PC atau Mac dari HP ini.", 15f, R.color.dim), 2)
             put(to, 24, dp(52))
             put(pin, 10, dp(52))
-            put(save, 6, dp(48))
+            put(password, 6, dp(44))
+            put(save, 0, dp(44))
             put(go, 6, dp(52))
             put(ask, 8, dp(52))
             put(note, 12)
@@ -231,7 +245,10 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun connectWithPin() = connect(to.text.toString(), pin.text.toString(), if (save.isChecked) Way.PinAndSave else Way.Pin)
+    private fun connectWithPin() = connect(to.text.toString(), pin.text.toString(), when {
+        password.isChecked -> if (save.isChecked) Way.PasswordAndSave else Way.Password
+        else -> if (save.isChecked) Way.PinAndSave else Way.Pin
+    })
 
     private fun connect(target: String, pin: String, way: Way) {
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(this.pin.windowToken, 0)

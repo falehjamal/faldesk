@@ -12,6 +12,8 @@ use tokio::sync::{oneshot, watch};
 /// Kode tutup koneksi: viewer tidak boleh menyambung ulang sendiri.
 pub const CLOSE_REPLACED: u32 = 1;
 pub const CLOSE_KICKED: u32 = 3;
+/// Sebanyak ini yang bisa tersambung bersamaan. Tiap tamu punya encoder sendiri.
+pub const MOST_GUESTS: usize = 5;
 /// Permintaan izin yang tidak dijawab selama ini dianggap ditolak.
 pub const ASK_TIME: Duration = Duration::from_secs(60);
 
@@ -21,12 +23,15 @@ pub enum Source { Screen(usize), Synthetic(Duration) }
 /// Kendali atas host yang sedang berjalan; semuanya berlaku seketika.
 pub struct Control {
     pin: Mutex<String>,
+    /// Password permanen, sudah diolah `pair::stretch`.
+    password: Mutex<Option<String>>,
     input: AtomicBool,
     open: AtomicBool,
     /// Ada yang menampilkan permintaan izin ke orang di PC ini.
     askable: AtomicBool,
-    guest: Mutex<Option<Guest>>,
-    /// Bagian dari `guest` yang dilaporkan ke server; hanya diubah selagi `guest` dikunci.
+    /// Yang sedang tersambung, yang paling lama dulu.
+    guests: Mutex<Vec<Guest>>,
+    /// Tamu pertama, untuk dilaporkan ke server; hanya diubah selagi `guests` dikunci.
     live: watch::Sender<Option<Live>>,
     request: Mutex<Option<Waiting>>,
     trust: Mutex<Trust>,
@@ -53,7 +58,12 @@ enum Cover { Own(rf_media::cover::Cover), #[cfg(windows)] Far(crate::agent::FarC
 #[derive(Clone)]
 pub struct Guest { pub name: String, pub since: Instant, pub(crate) from: System, pub(crate) conn: Connection }
 
-impl Guest { pub fn path(&self) -> Option<rf_net::Path> { path(&self.conn) } }
+impl Guest {
+    pub fn path(&self) -> Option<rf_net::Path> { path(&self.conn) }
+    pub fn key(&self) -> EndpointId { self.conn.remote_id() }
+    /// Membedakannya dari tamu lain, juga dari sambungannya sendiri yang berikutnya.
+    pub fn no(&self) -> u64 { self.conn.stable_id() as u64 }
+}
 
 /// Viewer yang menunggu izin orang di PC ini. `no` membedakannya dari
 /// permintaan berikutnya, supaya jawaban tidak salah alamat.
@@ -71,13 +81,15 @@ impl Control {
     /// `changed` dipanggil saat viewer datang, pergi, atau meminta izin.
     pub fn new(pin: String, input: bool, trust: Trust, changed: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
-            pin: Mutex::new(pin), input: input.into(), open: true.into(), askable: false.into(),
-            guest: Mutex::new(None), live: watch::Sender::new(None), request: Mutex::new(None), trust: Mutex::new(trust), #[cfg(not(target_os = "android"))] files: Default::default(), #[cfg(not(target_os = "android"))] dark: Default::default(), changed: Box::new(changed),
+            pin: Mutex::new(pin), password: Mutex::default(), input: input.into(), open: true.into(), askable: false.into(),
+            guests: Mutex::default(), live: watch::Sender::new(None), request: Mutex::new(None), trust: Mutex::new(trust), #[cfg(not(target_os = "android"))] files: Default::default(), #[cfg(not(target_os = "android"))] dark: Default::default(), changed: Box::new(changed),
         })
     }
 
     pub fn pin(&self) -> String { self.pin.lock().unwrap().clone() }
-    /// Tanpa PIN: hanya login yang tersimpan yang boleh masuk, misalnya di layar login Windows.
+    pub fn password(&self) -> Option<String> { self.password.lock().unwrap().clone() }
+    pub fn set_password(&self, p: Option<String>) { *self.password.lock().unwrap() = p; }
+    /// Tanpa PIN: hanya login yang tersimpan dan password permanen yang berlaku, misalnya di layar login Windows.
     pub(crate) fn login_only(&self) -> bool { self.pin.lock().unwrap().is_empty() }
     pub fn set_pin(&self, pin: String) { *self.pin.lock().unwrap() = pin; }
     pub fn input(&self) -> bool { self.input.load(Relaxed) }
@@ -88,7 +100,9 @@ impl Control {
     }
     pub fn open(&self) -> bool { self.open.load(Relaxed) }
     pub fn set_askable(&self, on: bool) { self.askable.store(on, Relaxed); }
-    pub fn guest(&self) -> Option<Guest> { self.guest.lock().unwrap().clone() }
+    pub fn guests(&self) -> Vec<Guest> { self.guests.lock().unwrap().clone() }
+    #[cfg(test)]
+    pub fn guest(&self) -> Option<Guest> { self.guests().into_iter().next() }
     pub fn live(&self) -> watch::Receiver<Option<Live>> { self.live.subscribe() }
     pub fn request(&self) -> Option<Request> { self.request.lock().unwrap().as_ref().map(|w| w.ask.clone()) }
 
@@ -108,9 +122,14 @@ impl Control {
         (self.changed)();
     }
 
-    pub fn kick(&self) {
-        let Some(g) = self.guest() else { return };
-        self.trust.lock().unwrap().end_once(g.conn.remote_id());
+    /// Mengakhiri semua sesi.
+    pub fn kick(&self) { for g in self.guests() { self.send_away(&g); } }
+
+    /// Mengakhiri satu sesi; lihat [`Guest::no`].
+    pub fn kick_one(&self, no: u64) { if let Some(g) = self.guests().iter().find(|g| g.no() == no) { self.send_away(g); } }
+
+    fn send_away(&self, g: &Guest) {
+        self.trust.lock().unwrap().end_once(g.key());
         g.conn.close(CLOSE_KICKED.into(), b"diakhiri host");
     }
 
@@ -121,7 +140,10 @@ impl Control {
 
     // -------------------------------------------------------- dipakai host
 
-    fn is_here(&self, key: EndpointId) -> bool { self.guest.lock().unwrap().as_ref().is_some_and(|g| g.conn.remote_id() == key) }
+    pub(crate) fn is_here(&self, key: EndpointId) -> bool { self.guests.lock().unwrap().iter().any(|g| g.key() == key) }
+
+    /// Masih ada tempat; yang menyambung ulang selalu boleh.
+    pub(crate) fn room(&self, key: EndpointId) -> Result<()> { check_room(&self.guests.lock().unwrap(), key) }
 
     /// Boleh masuk tanpa PIN dan tanpa bertanya.
     pub(crate) fn lets_in(&self, key: EndpointId) -> bool {
@@ -157,30 +179,37 @@ impl Control {
         Ok(())
     }
 
-    pub(crate) fn enter(&self, g: Guest) {
-        let key = g.conn.remote_id();
-        let live = Live { since: g.since, from: g.from, route: g.path().map_or(Route::Relay, |p| p.route) };
-        let old = { let mut here = self.guest.lock().unwrap(); self.live.send_replace(Some(live)); here.replace(g) };
-        if let Some(old) = old {
+    /// Gagal bila tempatnya keburu penuh.
+    pub(crate) fn enter(&self, g: Guest) -> Result<()> {
+        let key = g.key();
+        let old = {
+            let mut all = self.guests.lock().unwrap();
+            check_room(&all, key)?;
             // Viewer yang sama menyambung ulang: izinnya tetap berlaku.
-            if old.conn.remote_id() != key { self.trust.lock().unwrap().end_once(old.conn.remote_id()); }
-            old.conn.close(CLOSE_REPLACED.into(), b"digantikan viewer lain");
-        }
+            let at = all.iter().position(|o| o.key() == key);
+            let old = match at { Some(n) => Some(std::mem::replace(&mut all[n], g)), None => { all.push(g); None } };
+            self.report(&all);
+            old
+        };
+        if let Some(old) = old { old.conn.close(CLOSE_REPLACED.into(), b"digantikan sambungan baru"); }
+        // Yang menghitamkan layar lalu jaringannya putus tidak ditunggu lagi begitu ada tamu lain.
         #[cfg(not(target_os = "android"))]
-        self.lighten(|k| k != key);
+        self.lighten(|k| k != key && !self.is_here(k));
         (self.changed)();
+        Ok(())
     }
 
-    /// Jalur yang sekarang dipakai viewer ini.
-    pub(crate) fn moved(&self, conn: &Connection, to: Route) {
-        let here = self.guest.lock().unwrap();
-        if here.as_ref().is_some_and(|g| g.conn.stable_id() == conn.stable_id()) {
-            self.live.send_if_modified(|l| l.as_mut().is_some_and(|l| std::mem::replace(&mut l.route, to) != to));
-        }
+    fn report(&self, all: &[Guest]) {
+        let live = all.first().map(|g| Live { since: g.since, from: g.from, route: g.path().map_or(Route::Relay, |p| p.route) });
+        self.live.send_if_modified(|l| std::mem::replace(l, live) != live);
     }
 
-    pub(crate) fn leave(&self, conn: &Connection) {
-        { let mut here = self.guest.lock().unwrap(); if here.take_if(|g| g.conn.stable_id() == conn.stable_id()).is_some() { self.live.send_replace(None); } }
+    /// Jalur salah satu tamu berganti.
+    pub(crate) fn moved(&self) { self.report(&self.guests.lock().unwrap()); }
+
+    /// `true` bila ia memang tamu, bukan yang ditolak di pintu.
+    pub(crate) fn leave(&self, conn: &Connection) -> bool {
+        let was = { let mut all = self.guests.lock().unwrap(); let n = all.len(); all.retain(|g| g.conn.stable_id() != conn.stable_id()); self.report(&all); n != all.len() };
         let key = conn.remote_id();
         if !self.is_here(key) {
             let mut t = self.trust.lock().unwrap();
@@ -193,6 +222,7 @@ impl Control {
             if !dropped(conn) { self.lighten(|k| k == key); }
         }
         (self.changed)();
+        was
     }
 }
 
@@ -231,6 +261,11 @@ impl Control {
 
     /// Menampilkan layarnya lagi bila `whose` cocok dengan yang menghitamkannya.
     fn lighten(&self, whose: impl FnOnce(EndpointId) -> bool) { drop(self.dark.lock().unwrap().on.take_if(|d| whose(d.0))); }
+}
+
+fn check_room(all: &[Guest], key: EndpointId) -> Result<()> {
+    ensure!(all.len() < MOST_GUESTS || all.iter().any(|g| g.key() == key), "PC tujuan sudah dikendalikan {MOST_GUESTS} orang");
+    Ok(())
 }
 
 /// Jaringannya yang putus, jadi viewernya mungkin kembali.

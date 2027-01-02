@@ -10,7 +10,7 @@ mod theme;
 mod tray;
 
 use crate::control::{Answer, Request, Source};
-use crate::core::{Check, Core, Join, Net, Step, To, View};
+use crate::core::{Check, Core, Join, MIN_PASSWORD, Net, Step, To, View};
 use crate::files::Move;
 use crate::words::{pasted, to_share};
 use crate::store::{self, Look, Prefs};
@@ -18,7 +18,7 @@ use crate::trust::Known;
 use crate::viewer::Pass;
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align, CentralPanel, Color32, Frame, Id, Key, Layout, Margin, Modal, Panel, ScrollArea, Ui, vec2};
-use parts::{Kind, Pick, button, dim, dot, field, hairline, icon_button, pc_row, pin_field, say, segmented, toggle};
+use parts::{Kind, Pick, button, dim, dot, field, hairline, icon_button, pc_row, pin_field, say, secret, segmented, toggle};
 use icons::Icon;
 use rf_media::permit;
 use rf_net::Route;
@@ -43,7 +43,7 @@ pub fn run(quiet: bool) -> Result<()> {
     let demo = cfg!(debug_assertions) && std::env::var_os("RF_SHOTS").is_some();
     if !demo && !rf_media::window::first_instance(instance(), !quiet) { return Ok(()); }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title(instance()).with_inner_size([880.0, 580.0]).with_min_inner_size([760.0, 540.0]).with_icon(window_icon()),
+        viewport: egui::ViewportBuilder::default().with_title(instance()).with_inner_size([880.0, 640.0]).with_min_inner_size([760.0, 540.0]).with_icon(window_icon()),
         centered: true,
         ..Default::default()
     };
@@ -66,24 +66,24 @@ const HERE: &str = if cfg!(target_os = "macos") { "Mac ini" } else { "PC ini" };
 /// Semua yang perlu digambar, dikumpulkan sekali per frame.
 #[derive(Clone)]
 struct Face {
-    view: View, pin: String, open: bool, input: bool, guest: Option<Visitor>, known: Vec<Known>,
+    view: View, pin: String, open: bool, input: bool, guests: Vec<Visitor>, known: Vec<Known>, /** Password permanen sudah dibuat. */ password: bool,
     /// Izin macOS atau Wayland yang belum diberikan: melihat layar, serta memakai mouse dan keyboard.
     blind: bool, mute: bool,
     /// Yang menunggu jawaban di sini. Di Windows ditampilkan `tray`, di luar jendela.
     request: Option<Request>,
 }
 
-/// `at`: sejak kapan; `saved`: bisa masuk lagi tanpa PIN; `moves`: file yang berpindah; `takes`: bisa ditawari file.
+/// `no`: lihat `Guest::no`; `at`: sejak kapan; `saved`: bisa masuk lagi tanpa PIN; `moves`: file yang berpindah; `takes`: bisa ditawari file.
 #[derive(Clone)]
-struct Visitor { name: String, at: Instant, link: String, saved: bool, moves: Vec<Move>, takes: bool }
+struct Visitor { no: u64, name: String, at: Instant, link: String, saved: bool, moves: Vec<Move>, takes: bool }
 
 impl Visitor {
-    fn of(core: &Core) -> Option<Self> {
-        core.guest().map(|g| Self {
-            at: g.since, saved: core.knows(&g), moves: core.moves(&g), takes: core.can_give(&g),
+    fn all(core: &Core) -> Vec<Self> {
+        core.guests().into_iter().map(|g| Self {
+            no: g.no(), at: g.since, saved: core.knows(&g), moves: core.moves(&g), takes: core.can_give(&g),
             link: g.path().map_or_else(|| "...".into(), |p| format!("{}, {} ms", p.route, p.rtt.as_millis().max(1))),
             name: g.name,
-        })
+        }).collect()
     }
 
     fn detail(&self) -> String { let s = self.at.elapsed().as_secs(); format!("{}, {:02}:{:02}", self.link, s / 60, s % 60) }
@@ -92,7 +92,7 @@ impl Visitor {
 impl Face {
     fn of(core: &Core) -> Self {
         Self {
-            view: core.view(), pin: core.pin(), open: core.accepting(), input: core.input_allowed(), guest: Visitor::of(core), known: core.known(),
+            view: core.view(), pin: core.pin(), open: core.accepting(), input: core.input_allowed(), guests: Visitor::all(core), known: core.known(), password: core.has_password(),
             blind: !permit::screen(), mute: !permit::input(), request: if cfg!(windows) { None } else { core.request() },
         }
     }
@@ -100,7 +100,7 @@ impl Face {
     /// Saat pengendali gagal dimulai: hanya pesan kesalahannya.
     fn broken(e: &str) -> Self {
         let view = View { prefs: Prefs::load(), server: None, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, waking: false, note: None, broken: Some(e.into()), sessions: 0, update: None, check: Check::Idle, helper: Default::default() };
-        Self { view, pin: "------".into(), open: false, input: false, guest: None, known: vec![], blind: false, mute: false, request: None }
+        Self { view, pin: "------".into(), open: false, input: false, guests: vec![], known: vec![], password: false, blind: false, mute: false, request: None }
     }
 }
 
@@ -112,11 +112,13 @@ fn wants(r: &Request, input: bool) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Way { Pin, /** Orang di sana yang mengizinkan. */ Consent, /** Login yang tersimpan. */ Login }
+enum Way { Pin, /** Password permanen yang dibuat di sana. */ Password, /** Orang di sana yang mengizinkan. */ Consent, /** Login yang tersimpan. */ Login }
 
-/// `send`: tidak ada lagi yang perlu diisi, jadi langsung disambungkan.
+/// `pin`: PIN atau password yang diketik. `send`: tidak ada lagi yang perlu diisi, jadi langsung disambungkan.
 struct Ask { to: To, way: Way, pin: String, save: bool, send: bool, sent: bool, wrong: Option<String>, focus: bool }
-struct Edit { name: String, code: String, error: Option<String> }
+/// `password`: yang baru diketik; `fresh`: baru saja tersimpan.
+#[derive(Default)]
+struct Edit { name: String, code: String, password: String, fresh: bool, error: Option<String> }
 
 struct App {
     core: Result<Arc<Core>, String>,
@@ -203,21 +205,21 @@ impl App {
                 say(ui, TAGLINE, regular(11.5), i.dim);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| if icon_button(ui, Icon::Gear, "Pengaturan").clicked() {
-                self.edit = Some(Edit { name: f.view.prefs.name.clone(), code: f.view.server.as_ref().map(|s| s.to_string()).unwrap_or_default(), error: None });
+                self.edit = Some(Edit { name: f.view.prefs.name.clone(), code: f.view.server.as_ref().map(|s| s.to_string()).unwrap_or_default(), ..Default::default() });
             });
         });
-        ui.add_space(20.0);
-        match (&f.view.broken, &f.guest) {
-            (Some(e), _) => {
+        ui.add_space(if f.guests.is_empty() { 20.0 } else { 14.0 });
+        match &f.view.broken {
+            Some(e) => {
                 say(ui, "Belum bisa menerima koneksi", semi(18.0), i.text);
                 ui.add_space(6.0);
                 dim(ui, format!("{e}. Mencoba lagi otomatis."));
             }
-            (_, Some(g)) => self.visitor(ui, f, g),
-            _ if f.blind => self.blind(ui),
+            // Kosong selagi ada yang tersambung: berarti izinnya sudah ada.
+            _ if f.blind && f.guests.is_empty() => self.blind(ui),
             _ => self.credentials(ui, f),
         }
-        self.permissions(ui, f);
+        if f.guests.is_empty() { self.permissions(ui, f); } else { self.visitors(ui, f); }
         self.footer(ui, f);
     }
 
@@ -257,9 +259,10 @@ impl App {
     fn wayland(&self, _: &mut Ui) {}
 
     fn permissions(&mut self, ui: &mut Ui, f: &Face) {
-        ui.add_space(22.0);
+        let gap = if f.guests.is_empty() { 18.0 } else { 12.0 };
+        ui.add_space(gap);
         hairline(ui);
-        ui.add_space(18.0);
+        ui.add_space(gap);
         dim(ui, "Yang tersambung boleh");
         ui.add_space(8.0);
         if let Some(n) = segmented(ui, &["Mengendalikan", "Melihat saja"], !f.input as usize) { self.tell(|c| c.set_input_allowed(n == 0)); }
@@ -270,7 +273,7 @@ impl App {
             if button(ui, if cfg!(target_os = "linux") { "Izinkan mengendalikan" } else { "Izinkan Aksesibilitas" }, None, Kind::Quiet, vec2(ui.available_width(), 40.0), true).clicked() { permit::ask_input(); }
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
-        ui.add_space(14.0);
+        ui.add_space(gap - 4.0);
         if toggle(ui, "Terima koneksi", f.open) { self.tell(|c| c.set_accepting(!f.open)); }
     }
 
@@ -323,51 +326,65 @@ impl App {
         }
     }
 
-    fn visitor(&mut self, ui: &mut Ui, f: &Face, g: &Visitor) {
+    /// Yang sedang tersambung, di bawah ID dan PIN yang tetap terlihat untuk tamu berikutnya.
+    fn visitors(&mut self, ui: &mut Ui, f: &Face) {
         let i = ink(ui);
-        ui.horizontal(|ui| { dot(ui, i.good); say(ui, "Sedang tersambung", regular(13.0), i.good); });
-        ui.add_space(6.0);
-        ui.add(egui::Label::new(egui::RichText::new(&g.name).font(semi(24.0)).color(i.text)).truncate());
+        ui.add_space(14.0);
+        hairline(ui);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| { dot(ui, i.good); say(ui, match f.guests.len() { 1 => "Sedang tersambung".into(), n => format!("{n} orang tersambung") }, regular(13.0), i.good); });
         ui.add_space(4.0);
-        // Selama ada file, tempatnya untuk progresnya.
-        if !g.moves.is_empty() {} else if f.input { dim(ui, format!("Bisa memakai mouse{}, serta mengirim dan mengambil file.", if f.view.prefs.clip { ", keyboard, dan clipboard" } else { " dan keyboard" })); } else { dim(ui, format!("Hanya melihat layar {HERE}.")); }
-        ui.add_space(2.0);
-        dim(ui, g.detail());
-        if g.saved && g.moves.is_empty() { ui.add_space(2.0); dim(ui, "Bisa masuk lagi tanpa PIN."); }
-        for m in &g.moves { self.moving(ui, m); }
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let w = if g.takes { (ui.available_width() - 8.0) / 2.0 } else { ui.available_width() };
-            if g.takes && button(ui, "Kirim file", None, Kind::Quiet, vec2(w, 40.0), true).clicked() { self.tell(Core::pick_to_give); }
-            if button(ui, "Putuskan", None, Kind::Danger, vec2(w, 40.0), true).clicked() { self.tell(Core::kick); }
-        });
-        let busy = g.moves.iter().any(|m| m.part.is_some());
+        // Sisanya untuk pilihan di bawahnya dan baris keadaan.
+        let room = (ui.available_height() - 168.0).max(52.0);
+        ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| for g in &f.guests { self.visitor(ui, g, f.guests.len() > 1); });
+        self.permissions(ui, f);
+        let busy = f.guests.iter().flat_map(|g| &g.moves).any(|m| m.part.is_some());
         ui.ctx().request_repaint_after(Duration::from_millis(if busy { 250 } else { 1000 }));
     }
 
+    /// `short`: ada tamu lain, jadi kirimannya cukup satu baris kecuali yang bisa dibatalkan di sini.
+    fn visitor(&self, ui: &mut Ui, g: &Visitor, short: bool) {
+        let i = ink(ui);
+        let (full, rest): (Vec<_>, Vec<_>) = g.moves.iter().partition(|m| !short || m.stop);
+        let detail = rest.iter().find(|m| m.part.is_some()).or(rest.first()).map_or_else(|| g.detail(), |m| m.brief());
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 46.0), Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if icon_button(ui, Icon::Close, &format!("Putuskan {}", g.name)).clicked() { self.tell(|c| c.kick(g.no)); }
+            if g.takes && icon_button(ui, Icon::File, &format!("Kirim file ke {}", g.name)).clicked() { self.tell(|c| c.pick_to_give(g.no)); }
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add(egui::Label::new(egui::RichText::new(&g.name).font(semi(15.0)).color(i.text)).truncate());
+                ui.add(egui::Label::new(egui::RichText::new(detail).font(regular(12.5)).color(i.dim)).truncate());
+            });
+        });
+        if g.saved && g.moves.is_empty() && !short { dim(ui, "Bisa masuk lagi tanpa PIN."); }
+        for m in full { self.moving(ui, g.no, m); }
+    }
+
     /// Satu kiriman: namanya, batang progres, lalu ukuran dan sisa waktunya.
-    fn moving(&self, ui: &mut Ui, m: &Move) {
+    fn moving(&self, ui: &mut Ui, no: u64, m: &Move) {
         let i = ink(ui);
         ui.add_space(8.0);
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 20.0), Layout::right_to_left(Align::Center), |ui| {
-            if m.stop && icon_button(ui, Icon::Close, "Batalkan kiriman").clicked() { self.tell(Core::withdraw); }
+            if m.stop && icon_button(ui, Icon::Close, "Batalkan kiriman").clicked() { self.tell(|c| c.withdraw(no)); }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(egui::RichText::new(&m.title).font(regular(13.0)).color(i.text)).truncate()));
         });
         if let Some(p) = m.part { ui.add_space(4.0); ui.add(egui::ProgressBar::new(p).desired_height(4.0).fill(i.good)); }
         if !m.detail.is_empty() { ui.add_space(2.0); ui.add(egui::Label::new(egui::RichText::new(&m.detail).font(regular(12.0)).color(i.dim)).truncate()); }
     }
 
-    /// File yang diseret ke jendela ini ditawarkan ke tamu.
+    /// File yang diseret ke jendela ini ditawarkan ke semua tamu.
     fn drops(&self, ui: &Ui, f: &Face) {
-        let Some(g) = f.guest.as_ref().filter(|g| g.takes) else { return };
+        let to: Vec<&Visitor> = f.guests.iter().filter(|g| g.takes).collect();
+        if to.is_empty() { return; }
         let (over, dropped): (bool, Vec<_>) = ui.input(|k| (!k.raw.hovered_files.is_empty(), k.raw.dropped_files.iter().map(|d| d.path().to_path_buf()).collect()));
-        if !dropped.is_empty() { self.tell(|c| c.give(dropped)); }
+        if !dropped.is_empty() { self.tell(|c| for g in &to { c.give(g.no, dropped.clone()); }); }
         if !over { return; }
         let (i, all) = (ink(ui), ui.ctx().content_rect());
         let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("seret")));
         p.rect_filled(all, 0, i.bg.gamma_multiply(0.92));
-        p.text(all.center(), egui::Align2::CENTER_CENTER, format!("Lepaskan untuk mengirim ke {}", g.name), semi(22.0), i.text);
+        let who = match &to[..] { [g] => g.name.clone(), _ => format!("{} orang", to.len()) };
+        p.text(all.center(), egui::Align2::CENTER_CENTER, format!("Lepaskan untuk mengirim ke {who}"), semi(22.0), i.text);
     }
 
     // ------------------------------------------------------------ PC lain
@@ -379,7 +396,7 @@ impl App {
         ui.add_space(16.0);
         let (mut go, mut forget) = (None, None);
         ui.horizontal(|ui| {
-            let r = field(ui, &mut self.typed, "ID atau nama PC", ui.available_width() - 136.0);
+            let r = field(ui, &mut self.typed, "ID, nama PC, atau alamat IP", ui.available_width() - 136.0);
             let (to, pin) = pasted(&self.typed);
             let ready = !to.is_empty();
             let enter = r.lost_focus() && ui.input(|k| k.key_pressed(Key::Enter));
@@ -427,7 +444,7 @@ impl App {
             match &f.view.join {
                 // Jendela sesi sudah terbuka.
                 Join::Idle => { self.typed.clear(); return; }
-                Join::Failed(m) => (a.sent, a.wrong, a.focus) = (false, Some(m.clone()), a.way == Way::Pin),
+                Join::Failed(m) => (a.sent, a.wrong, a.focus) = (false, Some(m.clone()), matches!(a.way, Way::Pin | Way::Password)),
                 Join::NeedPin(m) => (a.sent, a.wrong, a.focus, a.way) = (false, Some(m.clone()), true, Way::Pin),
                 Join::Busy => {}
             }
@@ -440,16 +457,23 @@ impl App {
             ui.set_width(342.0);
             say(ui, format!("Sambungkan ke {}", a.to.label()), semi(18.0), i.text);
             ui.add_space(6.0);
-            dim(ui, match a.way { Way::Pin => "Masukkan PIN yang tampil di PC itu.", Way::Consent => "Minta orang di PC itu memilih Izinkan.", Way::Login => "Memakai login yang tersimpan." });
-            if a.way == Way::Pin {
-                ui.add_space(12.0);
+            dim(ui, match a.way { Way::Pin => "Masukkan PIN yang tampil di PC itu.", Way::Password => "Masukkan password yang dibuat di PC itu.", Way::Consent => "Minta orang di PC itu memilih Izinkan.", Way::Login => "Memakai login yang tersimpan." });
+            if matches!(a.way, Way::Pin | Way::Password) {
+                ui.add_space(14.0);
+                if let Some(n) = segmented(ui, &["PIN", "Password permanen"], (a.way == Way::Password) as usize).filter(|_| !busy) { (a.way, a.wrong, a.focus) = (if n == 0 { Way::Pin } else { Way::Password }, None, true); a.pin.clear(); }
+                ui.add_space(8.0);
                 // Di atas PIN, karena angka keenam langsung menyambungkan.
-                if toggle(ui, "Simpan login, lain kali tanpa PIN", a.save) && !busy { a.save = !a.save; }
+                if toggle(ui, if a.way == Way::Pin { "Simpan login, lain kali tanpa PIN" } else { "Simpan login, lain kali tanpa password" }, a.save) && !busy { a.save = !a.save; }
                 ui.add_space(12.0);
                 let (before, wrong) = (a.pin.len(), a.wrong.is_some() && a.pin.is_empty());
-                let r = pin_field(ui, &mut a.pin, !busy, wrong);
+                let r = if a.way == Way::Pin { pin_field(ui, &mut a.pin, !busy, wrong) } else {
+                    // Setinggi kotak PIN, supaya dialognya tidak berubah ukuran saat berpindah.
+                    let r = ui.allocate_ui_with_layout(vec2(342.0, 56.0), Layout::left_to_right(Align::Center), |ui| secret(ui, &mut a.pin, "Password", 342.0)).inner;
+                    send |= !busy && a.pin.chars().count() >= MIN_PASSWORD && r.lost_focus() && ui.input(|k| k.key_pressed(Key::Enter));
+                    r
+                };
                 if std::mem::take(&mut a.focus) { a.pin.clear(); r.request_focus(); }
-                send |= a.pin.len() == 6 && before < 6;
+                send |= a.way == Way::Pin && a.pin.len() == 6 && before < 6;
             }
             ui.add_space(14.0);
             // Tinggi tetap, supaya tombol tidak melompat saat pesan muncul.
@@ -462,10 +486,10 @@ impl App {
             if a.way == Way::Consent { close |= button(ui, "Batal", None, Kind::Quiet, vec2(342.0, 42.0), true).clicked(); return; }
             ui.horizontal(|ui| {
                 close |= button(ui, "Batal", None, Kind::Quiet, vec2(167.0, 42.0), true).clicked();
-                let (label, ready) = if a.way == Way::Login { ("Coba lagi", true) } else { ("Sambungkan", a.pin.len() == 6) };
+                let (label, ready) = match a.way { Way::Login => ("Coba lagi", true), Way::Password => ("Sambungkan", a.pin.chars().count() >= MIN_PASSWORD), _ => ("Sambungkan", a.pin.len() == 6) };
                 send |= button(ui, label, None, Kind::Solid, vec2(167.0, 42.0), ready && !busy).clicked();
             });
-            if a.way == Way::Pin {
+            if matches!(a.way, Way::Pin | Way::Password) {
                 ui.add_space(8.0);
                 consent = button(ui, "Minta izin tanpa PIN", None, Kind::Quiet, vec2(342.0, 42.0), !busy).clicked();
             }
@@ -474,7 +498,7 @@ impl App {
         if consent { (a.way, send) = (Way::Consent, true); }
         if send && !busy {
             (a.sent, a.wrong) = (true, None);
-            let pass = match a.way { Way::Pin => Pass::Pin { pin: a.pin.clone(), save: a.save }, Way::Consent => Pass::Ask, Way::Login => Pass::Saved };
+            let pass = match a.way { Way::Pin => Pass::Pin { pin: a.pin.clone(), save: a.save }, Way::Password => Pass::Password { password: a.pin.clone(), save: a.save }, Way::Consent => Pass::Ask, Way::Login => Pass::Saved };
             self.tell(|c| c.connect(a.to.clone(), pass));
         }
         self.ask = Some(a);
@@ -500,6 +524,7 @@ impl App {
             ui.add_space(6.0);
             field(ui, &mut e.name, "Nama yang dilihat PC lain", ui.available_width());
             ui.add_space(18.0);
+            self.password(ui, f, &mut e);
             self.updates(ui, f);
             ui.add_space(18.0);
             say(ui, "Tetap siap", semi(13.5), i.text);
@@ -561,7 +586,11 @@ impl App {
         });
         if let Some(l) = look { theme::set_look(ui.ctx(), l); self.tell(|c| c.set_look(l)); }
         if save {
-            match self.core.as_ref().map(|c| c.apply(&e.name, &e.code)) { Ok(Err(x)) => e.error = Some(format!("{x:#}")), _ => close = true }
+            match self.core.as_ref().map(|c| {
+                // Yang sudah diketik tidak boleh hilang hanya karena tombol di sampingnya terlewat.
+                if !e.password.trim().is_empty() { c.set_password(Some(&e.password))?; }
+                c.apply(&e.name, &e.code)
+            }) { Ok(Err(x)) => e.error = Some(format!("{x:#}")), _ => close = true }
         }
         if !(close || m) { self.edit = Some(e); }
     }
@@ -607,6 +636,35 @@ impl App {
         };
     }
 
+    /// Password buatan sendiri, yang berlaku selain PIN. Tersimpan seketika lewat tombolnya.
+    fn password(&self, ui: &mut Ui, f: &Face, e: &mut Edit) {
+        let i = ink(ui);
+        say(ui, "Password permanen", semi(13.5), i.text);
+        ui.add_space(4.0);
+        dim(ui, "Tidak pernah berganti, untuk masuk tanpa melihat PIN. Siapa pun yang\nmengetahuinya bisa masuk kapan saja, jadi jangan pakai yang mudah ditebak.");
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let hint = if f.password { "Password baru".into() } else { format!("Minimal {MIN_PASSWORD} huruf atau angka") };
+            if secret(ui, &mut e.password, &hint, ui.available_width() - 108.0).changed() { e.fresh = false; }
+            let ready = e.password.trim().chars().count() >= MIN_PASSWORD;
+            if button(ui, if f.password { "Ganti" } else { "Buat" }, None, Kind::Quiet, vec2(100.0, 44.0), ready).clicked() {
+                match self.core.as_ref().map(|c| c.set_password(Some(&e.password))) { Ok(Err(x)) => e.error = Some(format!("{x:#}")), _ => { e.password.clear(); (e.fresh, e.error) = (true, None); } }
+            }
+        });
+        if f.password {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if e.fresh { say(ui, "Tersimpan.", regular(13.0), i.good); } else { dim(ui, "Password sudah dibuat."); }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if button(ui, "Hapus password", None, Kind::Quiet, vec2(140.0, 32.0), true).clicked() {
+                    if let Ok(Err(x)) = self.core.as_ref().map(|c| c.set_password(None)) { e.error = Some(format!("{x:#}")); }
+                    e.fresh = false;
+                });
+            });
+        }
+        ui.add_space(18.0);
+    }
+
     /// Siapa saja yang boleh masuk ke PC ini tanpa PIN. Berlaku seketika.
     fn no_pin(&self, ui: &mut Ui, f: &Face) {
         let i = ink(ui);
@@ -633,11 +691,12 @@ impl App {
             ui.set_width(342.0);
             say(ui, "Tutup FalDesk?", semi(18.0), i.text);
             ui.add_space(6.0);
-            let what = match (&f.guest, f.view.sessions) {
+            let who = match &f.guests[..] { [] => None, [g] => Some(g.name.clone()), all => Some(format!("{} orang", all.len())) };
+            let what = match (who, f.view.sessions) {
                 (None, 0) => format!("{HERE} tidak bisa dikendalikan lagi sampai FalDesk dibuka. Kecilkan saja supaya tetap siap."),
-                (Some(g), 0) => format!("{} masih tersambung ke PC ini dan akan terputus.", g.name),
+                (Some(g), 0) => format!("{g} masih tersambung ke PC ini dan akan terputus."),
                 (None, _) => "Sesi yang sedang terbuka akan berakhir.".into(),
-                (Some(g), _) => format!("Sesi yang terbuka akan berakhir, dan {} akan terputus.", g.name),
+                (Some(g), _) => format!("Sesi yang terbuka akan berakhir, dan {g} akan terputus."),
             };
             ui.add(egui::Label::new(egui::RichText::new(what).font(regular(14.0)).color(i.dim)).wrap());
             ui.add_space(24.0);
@@ -680,7 +739,7 @@ impl App {
         let Some(u) = f.view.update.as_ref().filter(|u| !u.later) else { return };
         if u.step == Step::Done { return self.quit(ui.ctx()); }
         let waiting = matches!(u.step, Step::Offered | Step::Failed(_));
-        let active = f.guest.is_some() || f.view.sessions > 0;
+        let active = !f.guests.is_empty() || f.view.sessions > 0;
         if waiting && !u.asked && (active || self.ask.is_some() || self.edit.is_some()) { return; }
         let (mut later, mut go) = (false, false);
         let m = dialog("pembaruan", ui, |ui| {
@@ -787,7 +846,7 @@ impl eframe::App for App {
         }
         // Di Linux tidak ada ikon baki, jadi orangnya ditanya dulu.
         let hosting = cfg!(target_os = "linux") && core.accepting() && permit::screen();
-        if core.guest().is_some() || core.view().sessions > 0 || hosting {
+        if !core.guests().is_empty() || core.view().sessions > 0 || hosting {
             if closing { ctx.send_viewport_cmd(CancelClose); }
             show();
             self.leaving = true;
@@ -798,7 +857,7 @@ impl eframe::App for App {
         #[cfg(debug_assertions)]
         if let Some(mut s) = self.shots.take() { s.step(self, ui); self.shots = Some(s); return; }
         let f = match &self.core { Ok(c) => Face::of(c), Err(e) => Face::broken(e) };
-        let active = f.guest.is_some() || f.view.sessions > 0 || cfg!(target_os = "linux") && f.open;
+        let active = !f.guests.is_empty() || f.view.sessions > 0 || cfg!(target_os = "linux") && f.open;
         self.leaving &= active;
         self.draw(ui, &f);
     }

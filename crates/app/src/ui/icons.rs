@@ -5,13 +5,13 @@ use eframe::egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKi
 use std::f32::consts::TAU;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Icon { Copy, Check, Refresh, Gear, Pc, Go, Close }
+pub enum Icon { Copy, Check, Refresh, Gear, Pc, Go, Close, File }
 
 impl Icon {
     const fn glyph(self) -> &'static str {
         match self {
             Self::Copy => "\u{E8C8}", Self::Check => "\u{E73E}", Self::Refresh => "\u{E72C}", Self::Gear => "\u{E713}",
-            Self::Pc => "\u{E7F4}", Self::Go => "\u{E76C}", Self::Close => "\u{E711}",
+            Self::Pc => "\u{E7F4}", Self::Go => "\u{E76C}", Self::Close => "\u{E711}", Self::File => "\u{E898}",
         }
     }
 }
@@ -61,6 +61,11 @@ pub fn draw(p: &Painter, at: Pos2, size: f32, which: Icon, color: Color32) {
             line(vec![v(-0.24, 0.44), v(0.24, 0.44)]);
         }
         Icon::Go => line(vec![v(-0.20, -0.42), v(0.22, 0.0), v(-0.20, 0.42)]),
+        Icon::File => {
+            line(vec![v(0.0, 0.20), v(0.0, -0.44)]);
+            line(vec![v(-0.24, -0.20), v(0.0, -0.44), v(0.24, -0.20)]);
+            line(vec![v(-0.40, 0.44), v(0.40, 0.44)]);
+        }
         Icon::Close => { line(vec![v(-0.36, -0.36), v(0.36, 0.36)]); line(vec![v(0.36, -0.36), v(-0.36, 0.36)]); }
     }
 }

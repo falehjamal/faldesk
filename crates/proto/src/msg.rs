@@ -5,8 +5,9 @@ pub const MAX_MSG: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ToHost {
-    /// Langkah pairing: pesan SPAKE2 dari viewer.
-    PairStart { spake: Vec<u8> },
+    /// Langkah pairing: pesan SPAKE2 dari viewer. `password`: yang dimasukkan
+    /// password permanen host itu, bukan PIN-nya.
+    PairStart { spake: Vec<u8>, password: bool },
     /// `name`: nama PC viewer, ditampilkan di host. `save`: minta login ini
     /// disimpan, supaya berikutnya masuk tanpa PIN. `from`: sistem viewer.
     PairConfirm { mac: Vec<u8>, name: String, save: bool, from: System },
@@ -160,6 +161,8 @@ mod tests {
         assert_eq!(decode::<ToViewer>(&[4, 1, 1, 1]).unwrap(), ToViewer::Access { input: true, text: true, files: true, clip: false, gifts: false, dark: None, macs: vec![], rush: false });
         let old = encode(&Old::Accepted { width: 1920, height: 1080 }).unwrap();
         assert_eq!(decode::<ToViewer>(&old[4..]).unwrap(), ToViewer::Accepted { width: 1920, height: 1080, saved: false });
+        // Versi 0.7.0 hanya mengenal PIN.
+        assert_eq!(decode::<ToHost>(&[0, 2, 9, 9]).unwrap(), ToHost::PairStart { spake: vec![9, 9], password: false });
         // Pesan pairing dari viewer lama tidak boleh dibaca sebagai minta disimpan.
         #[derive(Serialize)]
         enum OldHost { #[allow(dead_code)] PairStart { spake: Vec<u8> }, PairConfirm { mac: Vec<u8>, name: String } }

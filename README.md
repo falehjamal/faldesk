@@ -30,7 +30,9 @@ Kendalikan PC Windows, Mac, atau Linux dari komputer lain atau HP Android. Ditul
 - **Tidak tertidur di tengah sesi**, dan bisa disetel supaya selalu siap dihubungi selama tercolok listrik.
 - **Bisa dikendalikan saat terkunci** (Windows), termasuk di layar login setelah PC dinyalakan ulang.
 - **Membangunkan PC yang tidur** saat Anda menyambung ke sana.
-- **PIN, izin, atau login tersimpan.** Orang di PC tujuan bisa mengizinkan dengan satu klik.
+- **PIN, password permanen, izin, atau login tersimpan.** Orang di PC tujuan bisa mengizinkan dengan satu klik.
+- **Sampai lima orang sekaligus** di satu PC. ID dan PIN-nya tetap terlihat untuk yang berikutnya.
+- **Lewat VPN** dengan ID seperti biasa, atau langsung dengan alamat IP-nya.
 - **Terenkripsi.** Relay tidak bisa melihat layar, dan PIN tidak pernah dikirim. Lihat [yang diketahui server](#yang-diketahui-server).
 
 ## Instalasi
@@ -45,15 +47,17 @@ Unduh dari [halaman rilis](https://github.com/falehjamal/faldesk/releases/latest
 | Ubuntu 22.04, Debian 12, Linux Mint 21 ke atas, 64-bit | `FalDesk.deb` | Buka dengan pengelola aplikasi, atau `sudo apt install ./FalDesk.deb` |
 | Android 8 ke atas, 64-bit | `FalDesk.apk` | Buka, lalu izinkan browser memasang aplikasi |
 
-Aplikasinya belum ditandatangani, jadi sistem akan memberi peringatan saat pertama dibuka:
+Aplikasinya belum ditandatangani ([persiapannya](docs/tanda-tangan.md)), jadi sistem akan memberi peringatan saat pertama dibuka:
 
 - **Windows:** pilih **More info**, lalu **Run anyway**.
 - **Mac:** buka **System Settings > Privacy & Security**, lalu pilih **Open Anyway**. Izinkan juga akses jaringan lokal.
-- **Android:** FalDesk belum ada di Play Store. Di Android terbaru, aplikasi dari pengembang yang belum terdaftar di
-  Google mungkin perlu diizinkan dulu lewat Opsi pengembang.
+- **Android:** FalDesk belum ada di Play Store. Mulai 2027, Android bisa menahan aplikasi dari pengembang
+  yang belum terdaftar di Google sampai diizinkan lewat Opsi pengembang.
 
 FalDesk menawarkan versi baru sendiri (mulai versi 0.2.0). Sejak 0.7.1 tawarannya muncul walau FalDesk tidak pernah ditutup,
 bisa dimatikan dengan **Jangan tampilkan lagi**, dan versi baru bisa dicari sendiri lewat **Cek pembaruan** di Pengaturan.
+Yang dipasang selalu versi terbaru saat itu, tidak satu per satu. Di versi lama, tawaran yang sudah lama tampil bisa memasang versi
+di tengahnya; tutup FalDesk sepenuhnya lalu buka lagi sebelum memperbarui, atau unduh langsung dari situs.
 
 Untuk menghapus di Windows, buka Setelan Windows, **Aplikasi**, cari FalDesk, lalu pilih **Hapus instalan**. FalDesk yang masih
 terbuka ditutup sendiri, dan yang dipasangnya di Windows ikut dihapus. Bila dulu memilih **Pakai tanpa memasang**, FalDesk tidak ada di daftar itu; pilih **Keluar** dari
@@ -62,13 +66,13 @@ ikonnya di dekat jam, lalu hapus `FalDesk.exe`.
 ## Memakai
 
 1. Buka FalDesk di kedua komputer.
-2. Pilih PC tujuan dari daftar, atau ketik ID atau namanya.
+2. Pilih PC tujuan dari daftar, atau ketik ID, nama, atau alamat IP-nya.
 3. Masukkan PIN yang tampil di PC tujuan, atau pilih **Minta izin tanpa PIN** dan tunggu orang di sana memilih
    **Izinkan**.
 
 | Memasukkan PIN | PC yang sedang dikendalikan |
 |---|---|
-| ![Kotak untuk memasukkan PIN PC tujuan](docs/gambar/pin.png) | ![Nama yang tersambung tampil di kiri, dengan tombol Putuskan](docs/gambar/dikendalikan.png) |
+| ![Kotak untuk memasukkan PIN PC tujuan](docs/gambar/pin.png) | ![ID dan PIN tetap tampil, dan yang tersambung ada di bawahnya](docs/gambar/dikendalikan.png) |
 
 Bila Windows Firewall bertanya, izinkan. Di layar penuh, bilah kontrol muncul saat kursor menyentuh tepi atas.
 
@@ -79,8 +83,8 @@ kiriman yang terputus dilanjutkan sendiri. Mengirim dan mengambil bisa berjalan 
 dibatalkan sendiri. Kedua sisi perlu FalDesk yang mengenal transfer file (Windows sejak 0.4.0, Mac
 dan Android sejak 0.5.0), dan komputer tujuan harus mengizinkan **Mengendalikan**.
 
-Orang di komputer yang dikendalikan juga bisa mengirim: pilih **Kirim file** di jendela utama FalDesk, atau seret file atau
-folder ke sana. Yang mengendalikan melihat nama dan ukurannya dulu, lalu memilih **Terima** atau menolaknya; di Mac lewat
+Orang di komputer yang dikendalikan juga bisa mengirim: pilih tombol kirim file di samping nama tamunya di jendela utama
+FalDesk, atau seret file atau folder ke sana untuk mengirimnya ke semua tamu. Yang mengendalikan melihat nama dan ukurannya dulu, lalu memilih **Terima** atau menolaknya; di Mac lewat
 tombol **File**, dan di HP dengan mengetuk kabarnya. Ini perlu FalDesk 0.6.0 atau lebih baru di kedua sisi.
 
 Biasanya file hanya memakai sisa jaringan, supaya layar tetap lancar. Bila file lebih penting, pilih **File**, lalu
@@ -97,6 +101,22 @@ layarnya terlihat, dan **Aksesibilitas** supaya mouse dan keyboard bisa dipakai.
 menganggapnya aplikasi baru; bila izinnya tampak menyala tapi tidak bekerja, hapus FalDesk dari kedua daftar itu lalu
 izinkan lagi. Menutup jendela hanya menyimpannya ke Dock; untuk berhenti, tekan Cmd+Q.
 
+**Beberapa orang sekaligus.** Sampai lima orang bisa tersambung ke satu PC, masing-masing dengan laju yang sesuai jaringannya.
+Semua yang diizinkan **Mengendalikan** memakai mouse dan keyboard yang sama, jadi sebaiknya bergantian. Di PC itu tiap tamu bisa
+diputuskan sendiri-sendiri. Tiap tamu menambah pemakaian prosesor, kartu grafis, dan jaringan di PC yang dikendalikan. Yang
+membatasi adalah PC tujuan, jadi cukup di sana yang memakai FalDesk 0.7.1 atau lebih baru.
+
+**Password permanen.** Buat di Pengaturan PC tujuan, minimal 8 huruf atau angka. Saat menyambung, pilih **Password permanen** di
+kotak PIN. PIN tetap berlaku di sampingnya. Password tidak berganti sendiri, jadi pakai yang sulit ditebak, dan hapus bila tidak
+dipakai. Kedua sisi perlu FalDesk 0.7.1 atau lebih baru.
+
+**Lewat VPN.**
+
+- Bila PC tujuan terhubung ke internet, pakai **ID** seperti biasa. VPN kantor yang memeriksa HTTPS didukung sejak 0.7.1.
+- Bila kedua PC hanya terhubung lewat VPN, ketik **alamat IP** PC tujuan di VPN itu, misalnya `10.8.0.5`. VPN biasanya tidak
+  meneruskan pencarian otomatis, jadi PC-nya tidak muncul di daftar. Kedua sisi perlu FalDesk 0.7.1 atau lebih baru, dan VPN serta
+  firewall-nya harus mengizinkan UDP antar PC.
+
 **Masuk tanpa PIN.** Nyalakan **Simpan login** saat mengisi PIN, atau centang **Selalu izinkan PC ini** di kartu izin.
 Berikutnya cukup klik nama PC-nya. Daftar yang boleh masuk ada di Pengaturan PC tujuan, dan bisa dihapus kapan saja.
 
@@ -108,8 +128,8 @@ diperlukan:
   menutup laptop atau memilih Tidur tetap menidurkannya.
 - **Buka sendiri saat Windows dinyalakan.** FalDesk jalan tanpa jendela begitu Anda masuk ke Windows.
 - **Bisa dikendalikan saat terkunci.** Layar kunci, pertanyaan izin administrator, dan jendela milik administrator ikut bisa
-  dikendalikan. Setelah PC dinyalakan ulang, PC itu juga bisa dihubungi dari layar login, tapi hanya oleh yang loginnya
-  tersimpan di sana. FalDesk harus dipasang, dan Windows meminta izin administrator satu kali.
+  dikendalikan. Setelah PC dinyalakan ulang, PC itu juga bisa dihubungi dari layar login, tapi hanya dengan login
+  yang tersimpan di sana atau password permanen. FalDesk harus dipasang, dan Windows meminta izin administrator satu kali.
 
 **Membangunkan PC yang tidur.** Pilih PC-nya seperti biasa. Bila tidak menjawab, FalDesk mencoba membangunkannya sampai 90 detik.
 Syaratnya:

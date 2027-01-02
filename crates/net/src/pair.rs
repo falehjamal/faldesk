@@ -1,6 +1,8 @@
 //! Pairing dengan PIN lewat SPAKE2. PIN tidak pernah dikirim, dan penyadap
 //! maupun perantara tidak bisa menebaknya offline: satu koneksi, satu tebakan.
 use anyhow::{Result, anyhow};
+use argon2::Argon2;
+use data_encoding::HEXLOWER;
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::time::{Duration, Instant};
 
@@ -37,6 +39,15 @@ impl Proof {
     fn tag(&self, from_host: bool) -> blake3::Hash {
         blake3::keyed_hash(&self.key, if from_host { b"host" } else { b"view" })
     }
+}
+
+/// Yang disimpan host dan dipakai pairing sebagai pengganti password permanen, supaya
+/// password yang diketik orang tidak pernah tertulis di mana pun. `host` membuat
+/// password yang sama menghasilkan nilai berbeda di tiap PC.
+pub fn stretch(password: &str, host: &[u8; 32]) -> Result<String> {
+    let mut out = [0; 32];
+    Argon2::default().hash_password_into(password.trim().as_bytes(), host, &mut out).map_err(|e| anyhow!("mengolah password: {e}"))?;
+    Ok(HEXLOWER.encode(&out))
 }
 
 pub fn random_pin() -> Result<String> {
@@ -85,6 +96,14 @@ mod tests {
         assert!(run("123 456", "123456", [2; 32]));
         assert!(!run("123457", "123456", [2; 32]));
         assert!(!run("123456", "123456", [9; 32]), "perantara dengan identitas lain harus gagal");
+    }
+
+    #[test]
+    fn a_password_only_works_at_its_own_pc() {
+        let (a, b) = (stretch("rahasia kantor", &[2; 32]).unwrap(), stretch("rahasia kantor", &[3; 32]).unwrap());
+        assert!(a != b && !a.contains("rahasia"));
+        assert!(run(&a, &stretch(" rahasia kantor ", &[2; 32]).unwrap(), [2; 32]));
+        assert!(!run(&stretch("Rahasia kantor", &[2; 32]).unwrap(), &a, [2; 32]));
     }
 
     #[test]

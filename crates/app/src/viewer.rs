@@ -1,6 +1,6 @@
 //! Sisi pengendali: menyambung (dan menyambung ulang), menyusun frame, menampilkan.
 use crate::control::{ASK_TIME, CLOSE_KICKED, CLOSE_REPLACED};
-use crate::words::{TOO_OLD, WRONG_PIN};
+use crate::words::{TOO_OLD, WRONG_PASSWORD, WRONG_PIN};
 use anyhow::{Context, Result, anyhow, bail};
 use rf_net::{AbortOnDrop, Connection, EndpointAddr, Node, Route, can_enter, pair, path, read_msg, write_msg};
 use rf_proto::msg::{Input, Mac, System, ToHost, ToViewer};
@@ -42,9 +42,16 @@ pub struct Shared {
 pub enum Pass {
     /// `save`: minta login disimpan di sana, supaya berikutnya cukup `Saved`.
     Pin { pin: String, save: bool },
+    /// Password permanen yang dibuat di PC tujuan. `save` seperti pada `Pin`.
+    Password { password: String, save: bool },
     /// Orang di sana yang mengizinkan.
     Ask,
     Saved,
+}
+
+impl Pass {
+    /// Login yang disimpan host boleh dipakai lagi lain kali.
+    pub fn keeps(&self) -> bool { !matches!(self, Self::Pin { save: false, .. } | Self::Password { save: false, .. }) }
 }
 
 /// Yang dituju, dan nama PC ini untuk ditampilkan di sana.
@@ -92,28 +99,33 @@ async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &SyncSend
     // Orang di sana butuh waktu untuk menjawab.
     let patience = Duration::from_secs(20) + if matches!(to.pass, Pass::Ask) { ASK_TIME } else { Duration::ZERO };
     let (width, height, saved) = timeout(patience, async {
-        let Pass::Pin { pin, save } = &to.pass else {
-            if !can_enter(conn) { return Err(Refused(TOO_OLD.into()).into()); }
-            write_msg(&mut tx, &ToHost::Enter { name: to.me.clone(), ask: matches!(to.pass, Pass::Ask), from: System::THIS }).await?;
-            return accepted(&mut rx).await;
+        let host = *conn.remote_id().as_bytes();
+        let (secret, save, password) = match &to.pass {
+            Pass::Pin { pin, save } => (pin.clone(), *save, false),
+            Pass::Password { password, save } => { let p = password.clone(); (tokio::task::spawn_blocking(move || pair::stretch(&p, &host)).await??, *save, true) }
+            Pass::Ask | Pass::Saved => {
+                if !can_enter(conn) { return Err(Refused(TOO_OLD.into()).into()); }
+                write_msg(&mut tx, &ToHost::Enter { name: to.me.clone(), ask: matches!(to.pass, Pass::Ask), from: System::THIS }).await?;
+                return accepted(&mut rx).await;
+            }
         };
-        let (s, spake) = pair::start(pin, *node.endpoint.id().as_bytes(), *conn.remote_id().as_bytes(), false);
-        write_msg(&mut tx, &ToHost::PairStart { spake }).await?;
+        let (s, spake) = pair::start(&secret, *node.endpoint.id().as_bytes(), host, false);
+        write_msg(&mut tx, &ToHost::PairStart { spake, password }).await?;
         let proof = match read_msg(&mut rx).await? {
             ToViewer::PairReply { spake, mac } => {
                 let p = s.finish(&spake)?;
                 // Host palsu tidak tahu PIN, jadi berhenti sebelum mengirim apa pun.
-                if !p.verify(&mac, true) { return Err(Refused(WRONG_PIN.into()).into()); }
+                if !p.verify(&mac, true) { return Err(Refused(if password { WRONG_PASSWORD } else { WRONG_PIN }.into()).into()); }
                 p
             }
             ToViewer::Rejected { reason } => return Err(Refused(reason).into()),
             m => bail!("balasan pairing tak terduga: {m:?}"),
         };
-        write_msg(&mut tx, &ToHost::PairConfirm { mac: proof.mac(false), name: to.me.clone(), save: *save, from: System::THIS }).await?;
+        write_msg(&mut tx, &ToHost::PairConfirm { mac: proof.mac(false), name: to.me.clone(), save, from: System::THIS }).await?;
         accepted(&mut rx).await
     }).await.context("pairing terlalu lama")??;
     // Menyambung ulang tidak boleh bertanya atau menyimpan lagi.
-    match &mut to.pass { Pass::Pin { save, .. } => *save = false, p => *p = Pass::Saved }
+    match &mut to.pass { Pass::Pin { save, .. } | Pass::Password { save, .. } => *save = false, p => *p = Pass::Saved }
     let gone = || anyhow!("penampil berhenti");
     show.try_send(Show::Size(width, height)).map_err(|_| gone())?;
     status(Status::Connected { size: (width, height), saved });
@@ -134,6 +146,7 @@ async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &SyncSend
     let (mut last_need, mut reported, mut bytes) = (Instant::now(), Instant::now(), 0usize);
     // Ada frame yang dibuang, jadi berikutnya harus mulai dari keyframe.
     let mut skipping = false;
+    let budget = node.budget.open();
     // Yang terakhir diketahui host; `None` bila ia tidak mengenalnya.
     let mut rushed = None;
     loop {
@@ -183,7 +196,7 @@ async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &SyncSend
                 Some(ToViewer::Resized { width, height }) => show.try_send(Show::Size(width, height)).map_err(|_| gone())?,
                 Some(ToViewer::Access { input, text, files, clip, gifts, dark, macs, rush }) => {
                     if rush && rushed.is_none() { rushed = Some(false); }
-                    if files && !shared.link.borrow().as_ref().is_some_and(|l| l.clip == clip) { shared.link.send_replace(Some(crate::files::Line { conn: conn.clone(), budget: node.budget.clone(), clip, gifts, rush: shared.rush.clone() })); }
+                    if files && !shared.link.borrow().as_ref().is_some_and(|l| l.clip == clip) { shared.link.send_replace(Some(crate::files::Line { conn: conn.clone(), budget: budget.clone(), clip, gifts, rush: shared.rush.clone() })); }
                     status(Status::Access { input, text, files, clip, dark, macs, rush });
                 }
                 Some(m) => tracing::debug!("pesan diabaikan: {m:?}"),

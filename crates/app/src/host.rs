@@ -4,7 +4,7 @@ use crate::control::{Control, Guest, Source, dropped, now_us};
 use crate::agent::{self, Far};
 use crate::clip;
 use crate::files::{self, Line};
-use crate::words::{FORGOTTEN, NOT_IN_YET, WOKEN, WRONG_PIN};
+use crate::words::{FORGOTTEN, NO_PASSWORD, NOT_IN_YET, WOKEN, WRONG_PIN};
 use anyhow::{Context, Result, bail, ensure};
 use rf_media::awake::Awake;
 use rf_media::capture::{Capture, Grab};
@@ -33,27 +33,35 @@ const MAX_QUEUE: Duration = Duration::from_millis(50);
 /// Viewer melapor tiap 200 ms. Bila diam selama ini, jaringannya putus:
 /// berhenti mengirim, lalu lanjut dengan keyframe begitu ia terdengar lagi.
 const SILENCE_US: u64 = 700_000;
+/// Kiriman yang belum selesai ditunggu selama ini setelah jaringan tamunya putus.
+const COME_BACK: Duration = Duration::from_secs(3600);
 
 /// Penjaga tebakan PIN, dan penjaga supaya orang di PC ini tidak dihujani permintaan.
 #[derive(Default)]
 struct Guards { pin: Mutex<pair::Guard>, ask: Mutex<pair::Guard> }
 
 pub async fn serve(node: &Node, source: Source, control: Arc<Control>) -> Result<()> {
-    let guard = Arc::new(Guards::default());
-    while let Some(incoming) = node.endpoint.accept().await {
-        let (source, control, guard, budget) = (source.clone(), control.clone(), guard.clone(), node.budget.clone());
+    let (guard, stages) = (Arc::new(Guards::default()), Arc::new(Stages::default()));
+    let knocks = node.answer_knocks();
+    tokio::pin!(knocks);
+    loop {
+        let incoming = tokio::select! { i = node.endpoint.accept() => i, _ = &mut knocks => None };
+        let Some(incoming) = incoming else { break };
+        let (source, control, guard, stages, budget) = (source.clone(), control.clone(), guard.clone(), stages.clone(), node.budget.open());
         let me = *node.endpoint.id().as_bytes();
         tokio::spawn(async move {
             let conn = match incoming.await { Ok(c) => c, Err(e) => return tracing::debug!("koneksi gagal: {e}") };
             let who = conn.remote_id().fmt_short().to_string();
-            let r = session(conn.clone(), me, source, &control, &guard, budget).await;
-            control.leave(&conn);
-            // Yang jaringannya putus mungkin kembali untuk melanjutkan kirimannya.
-            if control.guest().is_none() && !dropped(&conn) { control.files.clear().await; }
+            let r = session(conn.clone(), me, (source, stages), &control, &guard, budget).await;
+            let was_guest = control.leave(&conn);
             match r {
                 Ok(()) => tracing::info!("viewer {who} selesai"),
                 Err(e) => tracing::info!("viewer {who} terputus: {e:#}"),
             }
+            if !was_guest { return; }
+            // Yang jaringannya putus mungkin kembali untuk melanjutkan kirimannya.
+            if dropped(&conn) { tokio::time::sleep(COME_BACK).await; }
+            if !control.is_here(conn.remote_id()) { control.files.clear(conn.remote_id()); }
         });
     }
     Ok(())
@@ -92,11 +100,16 @@ impl Drop for StopOnDrop {
     }
 }
 
-async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<Control>, guard: &Guards, budget: Arc<Budget>) -> Result<()> {
+async fn session(conn: Connection, me: [u8; 32], (source, stages): (Source, Arc<Stages>), control: &Arc<Control>, guard: &Guards, budget: Arc<Budget>) -> Result<()> {
     let (mut tx, mut rx) = timeout(Duration::from_secs(10), conn.accept_bi()).await.context("viewer diam")??;
     let real = matches!(source, Source::Screen(_));
-    let (name, from) = match authenticate(&conn, &mut tx, &mut rx, me, control, guard, real).await {
-        Ok(who) => who,
+    let entered = authenticate(&conn, &mut tx, &mut rx, me, control, guard, real).await.and_then(|(name, from)| {
+        let g = Guest { name, since: Instant::now(), from, conn: conn.clone() };
+        control.enter(g.clone())?;
+        Ok(g)
+    });
+    let guest = match entered {
+        Ok(g) => g,
         Err(why) => {
             let _ = write_msg(&mut tx, &ToViewer::Rejected { reason: format!("{why:#}") }).await;
             let _ = tx.finish();
@@ -109,8 +122,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
     // Juga layarnya: yang padam tidak bisa ditangkap.
     let _awake = Awake::new(true);
     let saved = control.saved(conn.remote_id());
-    let guest = Guest { name: name.clone(), since: Instant::now(), from, conn: conn.clone() };
-    control.enter(guest.clone());
+    let name = guest.name.clone();
 
     let rtt = path(&conn).map_or(Duration::from_millis(50), |p| p.rtt);
     let start_bps = if rtt < Duration::from_millis(10) { 8_000_000 } else { 1_000_000 };
@@ -125,7 +137,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
     let (ready_tx, ready_rx) = oneshot::channel();
     let l = live.clone();
     thread::Builder::new().name("video".into()).spawn(move || {
-        if let Err(e) = video(&l, &source, ready_tx) {
+        if let Err(e) = video(&l, &source, &stages, ready_tx) {
             tracing::error!("video berhenti: {e:#}");
             l.conn.close(2u32.into(), b"video host gagal");
         }
@@ -152,7 +164,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
     // `before`: laju video sebelum mengalah pada file, untuk dipakai lagi sesudahnya.
     let (mut rate, mut before) = (RateController::new(start_bps), None);
     let (mut last, mut last_sent) = (Instant::now(), 0);
-    let mut on = path(&conn).map(|p| { control.moved(&conn, p.route); p.remote });
+    let mut on = path(&conn).map(|p| { control.moved(); p.remote });
     loop {
         let m = read_msg::<ToHost>(&mut rx).await?;
         if live.silent() { live.want_key.store(true, Relaxed); }
@@ -176,7 +188,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
                     tracing::info!("jalur sekarang {}, {:.1} ms", p.route, p.rtt.as_secs_f64() * 1000.0);
                     on = Some(p.remote.clone());
                     rate.path_changed();
-                    control.moved(&conn, p.route);
+                    control.moved();
                 }
                 let (sent, dt) = (live.sent.load(Relaxed), last.elapsed().as_secs_f64().max(0.05));
                 let sample = Sample {
@@ -213,8 +225,10 @@ async fn authenticate(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut r
         bail!(WOKEN);
     }
     ensure!(!real || permit::screen(), "{}", if cfg!(target_os = "linux") { "PC tujuan belum mengizinkan layarnya dibagikan. Buka FalDesk di sana untuk mengizinkannya" } else { "Mac tujuan belum memberi FalDesk izin Perekaman Layar" });
+    // Sebelum orang di PC ini ditanya.
+    control.room(conn.remote_id())?;
     match first {
-        ToHost::PairStart { spake } => timeout(PATIENCE, with_pin(conn, tx, rx, me, control, guard, spake)).await.context(SLOW)?,
+        ToHost::PairStart { spake, password } => timeout(PATIENCE, with_pin(conn, tx, rx, me, control, guard, (spake, password))).await.context(SLOW)?,
         ToHost::Enter { name, ask, from } => Ok((without_pin(conn, control, guard, tidy(name), ask).await?, from)),
         _ => bail!("urutan pairing salah"),
     }
@@ -232,17 +246,18 @@ async fn without_pin(conn: &Connection, control: &Control, guard: &Guards, name:
     Ok(name)
 }
 
-async fn with_pin(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut rf_net::RecvStream, me: [u8; 32], control: &Control, guard: &Guards, spake: Vec<u8>) -> Result<(String, System)> {
-    ensure!(!control.login_only(), NOT_IN_YET);
-    if let Err(left) = guard.pin.lock().unwrap().begin(Instant::now()) { bail!("terlalu banyak PIN salah, coba lagi dalam {} detik", left.as_secs() + 1); }
-    let (s, reply) = pair::start(&control.pin(), *conn.remote_id().as_bytes(), me, true);
+async fn with_pin(conn: &Connection, tx: &mut rf_net::SendStream, rx: &mut rf_net::RecvStream, me: [u8; 32], control: &Control, guard: &Guards, (spake, password): (Vec<u8>, bool)) -> Result<(String, System)> {
+    let secret = if password { control.password().context(NO_PASSWORD)? } else { ensure!(!control.login_only(), NOT_IN_YET); control.pin() };
+    if let Err(left) = guard.pin.lock().unwrap().begin(Instant::now()) { bail!("terlalu banyak PIN atau password salah, coba lagi dalam {} detik", left.as_secs() + 1); }
+    let (s, reply) = pair::start(&secret, *conn.remote_id().as_bytes(), me, true);
     let proof = s.finish(&spake)?;
     write_msg(tx, &ToViewer::PairReply { spake: reply, mac: proof.mac(true) }).await?;
     let ToHost::PairConfirm { mac, name, save, from } = read_msg(rx).await? else { bail!("urutan pairing salah") };
     ensure!(proof.verify(&mac, false), WRONG_PIN);
     guard.pin.lock().unwrap().success();
     let name = tidy(name);
-    if save { control.save(&name, conn.remote_id()); }
+    // Di layar login tidak ada yang bisa disimpan, jadi jangan dijanjikan.
+    if save && !control.login_only() { control.save(&name, conn.remote_id()); }
     Ok((name, from))
 }
 
@@ -429,12 +444,124 @@ impl Open {
     }
 }
 
-fn video(live: &Live, source: &Source, ready: oneshot::Sender<(u32, u32)>) -> Result<()> {
+/// Layar yang sama untuk semua tamu. Windows hanya mengizinkan satu tangkapan per
+/// monitor di satu proses, jadi tangkapannya, beserta GPU-nya, dipakai bersama; encoder
+/// dan lajunya tetap milik tiap tamu. Siapa pun yang lebih dulu butuh gambar yang
+/// menangkapnya, dan yang lain ikut dikabari, jadi tidak ada thread tambahan.
+#[cfg(all(windows, not(soft)))]
+mod stage {
+    use super::*;
+    use std::sync::Weak;
+
+    #[derive(Default)]
+    pub struct Stages(Mutex<Weak<Stage>>);
+
+    struct Stage { gpu: Gpu, open: Mutex<Open>, now: Mutex<Now>, news: Condvar }
+    // SAFETY: device dan context D3D11-nya dilindungi `SetMultithreadProtected`, semua thread yang
+    // memakainya ada di apartemen COM yang sama (MTA), dan `Open` hanya disentuh selagi dikunci.
+    unsafe impl Send for Stage {}
+    unsafe impl Sync for Stage {}
+
+    /// `turn` naik tiap ada gambar baru. `busy`: ada yang sedang menangkap. `dead`: GPU-nya
+    /// gagal, dan semua harus membuka yang baru.
+    struct Now { turn: u64, busy: bool, dead: bool, pic: Texture, size: (u32, u32), area: RECT, away: bool }
+
+    /// Melepas giliran menangkap, juga bila tangkapannya panik.
+    struct Turn<'a>(&'a Stage, bool);
+    impl Drop for Turn<'_> {
+        fn drop(&mut self) {
+            let mut n = self.0.now.lock().unwrap();
+            (n.busy, n.dead) = (false, n.dead || !self.1);
+            self.0.news.notify_all();
+        }
+    }
+
+    impl Stage {
+        fn open(s: &Source) -> Result<Self> {
+            let (gpu, open) = Open::new(s)?;
+            let now = Now { turn: 0, busy: false, dead: false, pic: open.texture().clone(), size: open.size, area: open.area()?, away: false };
+            Ok(Self { gpu, open: Mutex::new(open), now: Mutex::new(now), news: Condvar::new() })
+        }
+
+        fn take(&self, t: Duration) -> Result<()> {
+            let mut turn = Turn(self, false);
+            let mut open = self.open.lock().unwrap();
+            let got = open.grab(&self.gpu, t)?;
+            let area = if got == Grab::Resized { Some(open.area()?) } else { None };
+            let mut n = self.now.lock().unwrap();
+            n.away = open.away();
+            if got != Grab::Same { (n.turn, n.pic, n.size) = (n.turn + 1, open.texture().clone(), open.size); }
+            if let Some(a) = area { n.area = a; }
+            drop(n);
+            turn.1 = true;
+            Ok(())
+        }
+    }
+
+    /// Layar itu dari sisi satu tamu.
+    pub struct View { stage: Arc<Stage>, seen: u64, pic: Texture, size: (u32, u32), area: RECT, away: bool }
+
+    impl View {
+        pub fn new(s: &Source, all: &Stages) -> Result<(Gpu, Self)> {
+            let mut here = all.0.lock().unwrap_or_else(|e| e.into_inner());
+            let stage = match here.upgrade().filter(|s| !s.now.lock().unwrap().dead) {
+                Some(s) => s,
+                None => { let s = Arc::new(Stage::open(s)?); *here = Arc::downgrade(&s); s }
+            };
+            let n = stage.now.lock().unwrap();
+            let me = Self { seen: 0, pic: n.pic.clone(), size: n.size, area: n.area, away: n.away, stage: stage.clone() };
+            drop(n);
+            Ok((stage.gpu.clone(), me))
+        }
+
+        pub fn size(&self) -> (u32, u32) { self.size }
+        pub fn area(&self) -> Result<RECT> { Ok(self.area) }
+        pub fn texture(&self) -> &Texture { &self.pic }
+        pub fn away(&self) -> bool { self.away }
+
+        pub fn grab(&mut self, _: &Gpu, t: Duration) -> Result<Grab> {
+            let stage = self.stage.clone();
+            let mut n = stage.now.lock().unwrap();
+            if n.turn == self.seen && !n.dead {
+                if n.busy { n = stage.news.wait_timeout_while(n, t, |n| n.busy && n.turn == self.seen).unwrap().0; }
+                else { n.busy = true; drop(n); stage.take(t)?; n = stage.now.lock().unwrap(); }
+            }
+            ensure!(!n.dead, "tangkapan layar berhenti");
+            self.away = n.away;
+            if n.turn == self.seen { return Ok(Grab::Same); }
+            (self.seen, self.pic, self.area) = (n.turn, n.pic.clone(), n.area);
+            Ok(if std::mem::replace(&mut self.size, n.size) == n.size { Grab::New } else { Grab::Resized })
+        }
+    }
+}
+
+/// Di sistem lain tiap tamu punya tangkapannya sendiri.
+#[cfg(not(all(windows, not(soft))))]
+mod stage {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct Stages;
+    pub struct View(Open);
+
+    impl View {
+        pub fn new(s: &Source, _: &Stages) -> Result<(Gpu, Self)> { let (g, o) = Open::new(s)?; Ok((g, Self(o))) }
+        pub fn size(&self) -> (u32, u32) { self.0.size }
+        pub fn area(&self) -> Result<RECT> { self.0.area() }
+        pub fn texture(&self) -> &Texture { self.0.texture() }
+        #[cfg(windows)]
+        pub fn away(&self) -> bool { self.0.away() }
+        pub fn grab(&mut self, g: &Gpu, t: Duration) -> Result<Grab> { self.0.grab(g, t) }
+    }
+}
+use stage::{Stages, View};
+
+fn video(live: &Live, source: &Source, stages: &Stages, ready: oneshot::Sender<(u32, u32)>) -> Result<()> {
     rf_media::init_thread()?;
     let (mut ready, mut fails) = (Some(ready), 0);
     loop {
         let began = Instant::now();
-        let Err(e) = stream(live, source, &mut ready) else { return Ok(()) };
+        let Err(e) = stream(live, source, stages, &mut ready) else { return Ok(()) };
         // Driver yang di-reset pulih sendiri; hanya kegagalan beruntun yang fatal.
         fails = if began.elapsed() > Duration::from_secs(10) { 1 } else { fails + 1 };
         if fails >= 10 || live.stopped() { return Err(e); }
@@ -443,9 +570,9 @@ fn video(live: &Live, source: &Source, ready: oneshot::Sender<(u32, u32)>) -> Re
     }
 }
 
-fn stream(live: &Live, source: &Source, ready: &mut Option<oneshot::Sender<(u32, u32)>>) -> Result<()> {
-    let (gpu, mut src) = Open::new(source)?;
-    let mut pipe = Pipeline::new(&gpu, src.size, live.bps())?;
+fn stream(live: &Live, source: &Source, stages: &Stages, ready: &mut Option<oneshot::Sender<(u32, u32)>>) -> Result<()> {
+    let (gpu, mut src) = View::new(source, stages)?;
+    let mut pipe = Pipeline::new(&gpu, src.size(), live.bps())?;
     tracing::info!("encoder {}", pipe.describe());
     let mut announce = |size: (u32, u32), area: RECT| {
         *live.screen.lock().unwrap() = area;
@@ -469,7 +596,7 @@ fn stream(live: &Live, source: &Source, ready: &mut Option<oneshot::Sender<(u32,
             Grab::Same => {}
             Grab::New => dirty = true,
             Grab::Resized => {
-                pipe = Pipeline::new(&gpu, src.size, bps)?;
+                pipe = Pipeline::new(&gpu, src.size(), bps)?;
                 announce(pipe.size(), src.area()?);
                 dirty = true;
             }

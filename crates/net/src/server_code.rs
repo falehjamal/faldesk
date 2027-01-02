@@ -53,26 +53,33 @@ impl ServerCode {
         Ok(ips.iter().fold(a, |a, ip| a.with_ip_addr((*ip, self.id_port()).into())))
     }
 
-    pub fn tls(&self) -> CaTlsConfig {
-        self.tls_trusting(CaTlsConfig::embedded())
-    }
+    pub fn tls(&self) -> CaTlsConfig { self.tls_trusting(CaTlsConfig::embedded()) }
 
-    /// `web`: CA yang dipercaya untuk sertifikat domain. Selain di pengujian,
-    /// selalu daftar CA publik.
+    /// `web`: CA yang dipercaya untuk sertifikat domain, selain CA yang dipercaya sistem.
     pub fn tls_trusting(&self, web: CaTlsConfig) -> CaTlsConfig {
         let spki = [&ED25519_SPKI[..], self.id.as_bytes()].concat();
         CaTlsConfig::custom_server_cert_verifier(Arc::new(move |provider| {
-            Ok(Arc::new(Pinned { spki: spki.clone(), web: web.server_cert_verifier(provider.clone())?, provider }))
+            Ok(Arc::new(Pinned { spki: spki.clone(), web: web.server_cert_verifier(provider.clone())?, system: system(&provider), provider }))
         }))
     }
 }
 
 /// Menerima server yang memegang kunci di kode server, tanpa domain maupun CA.
 /// Di belakang nginx yang terlihat adalah sertifikat domainnya, jadi itu
-/// diperiksa seperti browser. Isi sesi dan pencarian ID tidak bergantung pada
+/// diperiksa seperti browser: juga terhadap CA yang dipasang di sistem, karena VPN
+/// dan firewall kantor sering membuka HTTPS dengan CA-nya sendiri. Isi sesi dan pencarian ID tidak bergantung pada
 /// pemeriksaan ini; keduanya terenkripsi sampai ujung.
 #[derive(Debug)]
-struct Pinned { spki: Vec<u8>, web: Arc<dyn ServerCertVerifier>, provider: Arc<CryptoProvider> }
+struct Pinned { spki: Vec<u8>, web: Arc<dyn ServerCertVerifier>, /** CA yang dipercaya sistem. */ system: Option<Arc<dyn ServerCertVerifier>>, provider: Arc<CryptoProvider> }
+
+/// Android hanya mempercayai CA pasangan pengguna bila aplikasinya memintanya, dan
+/// pemeriksanya perlu kelas Java sendiri; di sana daftar bawaan sudah cukup.
+fn system(provider: &Arc<CryptoProvider>) -> Option<Arc<dyn ServerCertVerifier>> {
+    #[cfg(not(target_os = "android"))]
+    return CaTlsConfig::system().server_cert_verifier(provider.clone()).inspect_err(|e| tracing::warn!("CA sistem tidak bisa dibaca: {e}")).ok();
+    #[cfg(target_os = "android")]
+    { let _ = provider; None }
+}
 
 impl Pinned {
     /// Sertifikat yang memuat kunci ini tapi milik orang lain tetap gagal:
@@ -86,7 +93,7 @@ const ED25519_SPKI: [u8; 12] = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 
 impl ServerCertVerifier for Pinned {
     fn verify_server_cert(&self, cert: &CertificateDer, chain: &[CertificateDer], name: &ServerName, ocsp: &[u8], now: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
         if self.is_ours(cert) { return Ok(ServerCertVerified::assertion()); }
-        self.web.verify_server_cert(cert, chain, name, ocsp, now)
+        self.web.verify_server_cert(cert, chain, name, ocsp, now).or_else(|e| match &self.system { Some(s) => s.verify_server_cert(cert, chain, name, ocsp, now).map_err(|_| e), None => Err(e) })
     }
 
     fn verify_tls12_signature(&self, msg: &[u8], cert: &CertificateDer, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
@@ -109,6 +116,27 @@ impl ServerCertVerifier for Pinned {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// VPN kantor yang membuka HTTPS memakai sertifikat dari CA yang dipasang di sistem.
+    #[test]
+    fn a_certificate_from_a_ca_installed_in_the_system_is_accepted() {
+        let provider = iroh_relay::tls::default_provider();
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca = rcgen::CertificateParams::new(vec![]).unwrap();
+        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca_cert = ca.self_signed(&ca_key).unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let leaf = rcgen::CertificateParams::new(vec!["server.contoh".to_string()]).unwrap().signed_by(&key, &rcgen::Issuer::from_params(&ca, &ca_key)).unwrap();
+        let of = |c: CaTlsConfig| c.server_cert_verifier(provider.clone()).unwrap();
+        let check = |system: Option<Arc<dyn ServerCertVerifier>>, name: &'static str| {
+            Pinned { spki: vec![0; 44], web: of(CaTlsConfig::embedded()), system, provider: provider.clone() }.verify_server_cert(leaf.der(), &[], &name.try_into().unwrap(), &[], UnixTime::now()).is_ok()
+        };
+        let trusted = || Some(of(CaTlsConfig::custom_roots([ca_cert.der().clone()])));
+        assert!(check(trusted(), "server.contoh"));
+        assert!(!check(trusted(), "lain.contoh"), "nama yang salah diterima");
+        assert!(!check(None, "server.contoh"), "CA yang tidak dikenal siapa pun diterima");
+        assert!(!check(system(&provider), "server.contoh"), "CA yang tidak dipasang diterima");
+    }
 
     #[test]
     fn code_survives_copy_paste_and_rejects_damage() {

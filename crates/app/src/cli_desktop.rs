@@ -23,8 +23,9 @@ const HELP: &str = "FalDesk: remote desktop LAN dan internet
       --monitor N                monitor yang dibagikan (0 = pertama; di Wayland dipilih di dialog izinnya)
       --view-only                viewer hanya bisa melihat
   faldesk-cli list                cari host di LAN
-  faldesk-cli view [ID|NAMA]      kendalikan host, misalnya: view 123 456 789
+  faldesk-cli view [ID|NAMA|IP]   kendalikan host, misalnya: view 123 456 789
       --pin 123456
+      --password TEKS            password permanen PC itu, pengganti PIN
       --save                     simpan login di sana, lain kali cukup --ask
       --ask                      tanpa PIN: minta izin orang di sana
   faldesk-cli server KODE         simpan kode server untuk mode internet
@@ -34,7 +35,8 @@ const HELP: &str = "FalDesk: remote desktop LAN dan internet
       --file 100                 sambil mengambil file 100 MB dari host
       --back                     arah sebaliknya: mengirimnya ke host
       --both                     kedua arah sekaligus
-      --rush                     file didahulukan daripada layar";
+      --rush                     file didahulukan daripada layar
+      --guests 2                 dua orang lain ikut menonton";
 
 pub fn main() -> Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,rf_app=info,rf_media=info,zbus=error".into());
@@ -62,7 +64,7 @@ pub fn main() -> Result<()> {
         }
         "bench" => {
             let spec = Spec { loss_pct: args.num("--loss", 0.0)?, delay_ms: args.num("--delay", 0)?, kbps: args.num("--kbps", 0)? };
-            let plan = bench::Plan { spec, secs: args.num("--secs", 15)?, cut_secs: args.num("--cut", 0)?, file_mb: args.num("--file", 0)?, back: args.flag("--back"), both: args.flag("--both"), rush: args.flag("--rush") };
+            let plan = bench::Plan { spec, secs: args.num("--secs", 15)?, cut_secs: args.num("--cut", 0)?, file_mb: args.num("--file", 0)?, back: args.flag("--back"), both: args.flag("--both"), rush: args.flag("--rush"), guests: args.num("--guests", 0)? };
             args.done()?;
             rt.block_on(bench::run(plan))
         }
@@ -94,6 +96,7 @@ async fn run_host(mut args: Args) -> Result<()> {
     #[cfg(debug_assertions)]
     let source = if args.flag("--sample-screen") { Source::Synthetic(Duration::from_secs(5)) } else { source };
     let control = Control::new(pin.clone(), !args.flag("--view-only"), Trust::open()?, || {});
+    control.set_password(rf_app::store::password());
     let server = pick_server(&mut args)?;
     args.done()?;
     #[cfg(target_os = "linux")]
@@ -132,7 +135,7 @@ async fn viewer_node(server: Option<ServerCode>) -> Result<Node> {
 }
 
 fn run_view(rt: &tokio::runtime::Runtime, mut args: Args) -> Result<()> {
-    let (pin, server) = (args.value("--pin")?, pick_server(&mut args)?);
+    let (pin, password, server) = (args.value("--pin")?, args.value("--password")?, pick_server(&mut args)?);
     let (ask_there, save) = (args.flag("--ask"), args.flag("--save"));
     let mut words = vec![];
     while let Some(w) = args.word() { words.push(w); }
@@ -140,14 +143,17 @@ fn run_view(rt: &tokio::runtime::Runtime, mut args: Args) -> Result<()> {
     let mut want = words.join(" ");
     if want.is_empty() && pin.is_none() && !ask_there { want = ask("ID atau nama PC (kosong = cari di LAN): ")?; }
     let node = rt.block_on(viewer_node(server))?;
-    let peer = if let Some(id) = id::parse(&want) {
+    let peer = if let Some(ip) = rf_net::knock::parse(&want) {
+        println!("Mencari {ip}...");
+        rt.block_on(node.find_at(ip))?
+    } else if let Some(id) = id::parse(&want) {
         println!("Mencari {}...", id::show(id));
         rt.block_on(node.find(id))?
     } else {
         println!("Mencari host di LAN...");
         choose(rt.block_on(node.discover(Duration::from_secs(3))), Some(want).filter(|w| !w.is_empty()))?
     };
-    let pass = match pin { _ if ask_there => Pass::Ask, Some(pin) => Pass::Pin { pin, save }, None => Pass::Pin { pin: ask(&format!("PIN untuk {}: ", peer.name))?, save } };
+    let pass = match pin { _ if ask_there => Pass::Ask, _ if password.is_some() => Pass::Password { password: password.unwrap_or_default(), save }, Some(pin) => Pass::Pin { pin, save }, None => Pass::Pin { pin: ask(&format!("PIN untuk {}: ", peer.name))?, save } };
     println!("Menyambungkan ke {}...", peer.name);
     let r = rt.block_on(session::run(&node, Target { addr: peer.addr, pass, me: pc_name() }, peer.name, |_| {}, |_| {}));
     // Tanpa menunggu, pamitnya bisa tidak terkirim. PC tujuan lalu mengira jaringannya putus, dan monitornya tetap hitam.

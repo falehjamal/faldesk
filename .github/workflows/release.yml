@@ -20,6 +20,8 @@ on:
       - .github/workflows/release.yml
 permissions:
   contents: write
+  # Dipakai SignPath untuk memastikan asal berkasnya.
+  actions: read
 env:
   # Kode server yang ditanam: Settings, Secrets and variables, Actions.
   FALDESK_SERVER: ${{ secrets.FALDESK_SERVER }}
@@ -47,7 +49,8 @@ jobs:
   windows:
     needs: periksa
     runs-on: windows-latest
-    timeout-minutes: 60
+    # Termasuk menunggu persetujuan tanda tangan.
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash
@@ -58,14 +61,42 @@ jobs:
       - name: Pastikan tidak butuh berkas lain
         run: if grep -qi 'vcruntime140' target/release/FalDesk.exe; then echo "::error::FalDesk.exe butuh VCRUNTIME140.dll"; exit 1; fi
       - uses: actions/upload-artifact@v7
+        id: mentah
         with:
           name: FalDesk-Windows
           path: target/release/FalDesk.exe
           if-no-files-found: error
+      # Setelah akun SignPath disiapkan; lihat docs/tanda-tangan.md. Hanya yang dirilis, karena tiap
+      # permintaan harus disetujui orang.
+      - name: Tanda tangani
+        if: github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: SignPath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: faldesk
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.mentah.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: bertanda
+      - name: Pastikan tanda tangannya sah
+        if: github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: powershell
+        run: |
+          $s = Get-AuthenticodeSignature bertanda/FalDesk.exe
+          if ($s.Status -ne 'Valid') { Write-Output "::error::Tanda tangan FalDesk.exe: $($s.Status) $($s.StatusMessage)"; exit 1 }
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        with:
+          name: FalDesk-Windows
+          path: bertanda/FalDesk.exe
+          if-no-files-found: error
+          overwrite: true
   win7:
     needs: periksa
     runs-on: windows-latest
-    timeout-minutes: 60
+    # Termasuk menunggu persetujuan tanda tangan.
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash
@@ -81,10 +112,37 @@ jobs:
       # Juga memastikan tidak ada fungsi yang belum dikenal Windows 7.
       - run: bash packaging/win7/build.sh
       - uses: actions/upload-artifact@v7
+        id: mentah
         with:
           name: FalDesk-Windows-7
           path: target/win7/FalDesk-Win7.exe
           if-no-files-found: error
+      # Setelah akun SignPath disiapkan; lihat docs/tanda-tangan.md. Hanya yang dirilis, karena tiap
+      # permintaan harus disetujui orang.
+      - name: Tanda tangani
+        if: github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: SignPath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: faldesk
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.mentah.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: bertanda
+      - name: Pastikan tanda tangannya sah
+        if: github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: powershell
+        run: |
+          $s = Get-AuthenticodeSignature bertanda/FalDesk-Win7.exe
+          if ($s.Status -ne 'Valid') { Write-Output "::error::Tanda tangan FalDesk-Win7.exe: $($s.Status) $($s.StatusMessage)"; exit 1 }
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        with:
+          name: FalDesk-Windows-7
+          path: bertanda/FalDesk-Win7.exe
+          if-no-files-found: error
+          overwrite: true
   linux:
     needs: periksa
     # Yang tertua yang masih ada: glibc-nya menentukan Linux tertua yang bisa memakai hasilnya.
@@ -144,6 +202,33 @@ jobs:
           RUST_LOG=swarm_discovery=debug,rf_net=debug CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER='sudo -E' cargo test -p faldesk --lib core_explains 2>&1 | tee lan.log || ok=0
           tell notice "Encoder Mac" "$(cargo test -p rf-media --lib pipeline -- --show-output 2>&1 | grep -E '^(VideoToolbox|SPS |[0-9]+ gambar)' || echo 'tidak ada hasil')"
           [ $ok = 1 ] || { tell error "Tes gagal" "$(grep -hE '[.]{3} FAILED$|panicked at|^error' -A2 uji.log lan.log | head -c 2000; grep -iE 'multicast|interface|route' lan.log | cut -c 29-200 | sort | uniq -c | head -c 1400)"; exit 1; }
+      # Setelah ada akun Apple Developer; lihat docs/tanda-tangan.md. Tanpa itu hanya ditandatangani ad-hoc.
+      - name: Siapkan tanda tangan Apple
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          CERT: ${{ secrets.MAC_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          API_KEY: ${{ secrets.APPLE_API_KEY }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          [ -n "$CERT" ] || { echo "::warning::Tanpa sertifikat Apple, macOS akan menolak FalDesk sampai diizinkan."; exit 0; }
+          ring=$RUNNER_TEMP/rilis.keychain-db pass=$(uuidgen)
+          security create-keychain -p "$pass" "$ring"
+          security set-keychain-settings -lut 7200 "$ring"
+          security unlock-keychain -p "$pass" "$ring"
+          base64 -D <<<"$CERT" >"$RUNNER_TEMP/rilis.p12"
+          security import "$RUNNER_TEMP/rilis.p12" -k "$ring" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/rilis.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$ring" >/dev/null
+          security list-keychains -d user -s "$ring" login.keychain-db
+          id=$(security find-identity -v -p codesigning "$ring" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+          [ -n "$id" ] || { echo "::error::MAC_CERTIFICATE bukan sertifikat Developer ID Application"; exit 1; }
+          base64 -D <<<"$API_KEY" >"$RUNNER_TEMP/apple.p8"
+          xcrun notarytool store-credentials faldesk --key "$RUNNER_TEMP/apple.p8" --key-id "$API_KEY_ID" --issuer "$API_ISSUER" --keychain "$ring"
+          rm "$RUNNER_TEMP/apple.p8"
+          { echo "SIGN_ID=$id"; echo "NOTARY_PROFILE=faldesk"; echo "NOTARY_KEYCHAIN=$ring"; } >>"$GITHUB_ENV"
       - run: bash packaging/macos/build.sh
       - uses: actions/upload-artifact@v7
         with:

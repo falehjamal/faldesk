@@ -22,7 +22,8 @@ lipo -create -output "$app/Contents/MacOS/FalDesk" target/aarch64-apple-darwin/r
 sed "s/__VERSION__/$version/g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
 cp packaging/macos/FalDesk.icns "$app/Contents/Resources/FalDesk.icns"
 
-codesign --force --options runtime --sign "${SIGN_ID:--}" "$app"
+sign() { codesign --force --options runtime ${SIGN_ID:+--timestamp} --sign "${SIGN_ID:--}" "$1"; }
+sign "$app"
 codesign --verify --strict "$app"
 
 stage=$(mktemp -d)
@@ -32,7 +33,9 @@ hdiutil create -quiet -volname FalDesk -srcfolder "$stage" -format UDZO "$out/Fa
 rm -rf "$stage"
 
 if [ -n "${NOTARY_PROFILE:-}" ]; then
-	xcrun notarytool submit "$out/FalDesk.dmg" --keychain-profile "$NOTARY_PROFILE" --wait
+	sign "$out/FalDesk.dmg"
+	xcrun notarytool submit "$out/FalDesk.dmg" --keychain-profile "$NOTARY_PROFILE" ${NOTARY_KEYCHAIN:+--keychain "$NOTARY_KEYCHAIN"} --wait
 	xcrun stapler staple "$out/FalDesk.dmg"
+	spctl --assess --type open --context context:primary-signature --verbose "$out/FalDesk.dmg"
 fi
 echo "Selesai: $app dan $out/FalDesk.dmg"

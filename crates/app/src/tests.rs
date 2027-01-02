@@ -1,5 +1,5 @@
 use crate::clip::{self, Board, Content};
-use crate::control::{Answer, Control, Source};
+use crate::control::{Answer, Control, MOST_GUESTS, Source};
 use crate::files::{self, News};
 use crate::host;
 use crate::viewer::{self, Pass, Refused, Shared, Show, Status, Target};
@@ -709,19 +709,31 @@ struct Two { host: Arc<Node>, viewer: Arc<Node>, control: Arc<Control> }
 struct Entered { saved: bool, _input: UnboundedSender<Input>, _frames: mpsc::Receiver<Show> }
 
 impl Two {
-    async fn new() -> Self {
-        let node = async |host: bool| Arc::new(Node::start(Options { secret: SecretKey::generate(), host_name: host.then(|| "uji".into()), mdns: false, bind: Some("127.0.0.1:0".parse().unwrap()), server: None, web: None }).await.unwrap());
-        let (host, viewer, control) = (node(true).await, node(false).await, host_with(true));
+    async fn new() -> Self { Self::with(Source::Synthetic(Duration::ZERO)).await }
+
+    async fn with(source: Source) -> Self {
+        let control = host_with(true);
         control.set_askable(true);
+        Self::over(source, control).await
+    }
+
+    async fn over(source: Source, control: Arc<Control>) -> Self {
+        let node = async |host: bool| Arc::new(Node::start(Options { secret: SecretKey::generate(), host_name: host.then(|| "uji".into()), mdns: false, bind: Some("127.0.0.1:0".parse().unwrap()), server: None, web: None }).await.unwrap());
+        let (host, viewer) = (node(true).await, node(false).await);
         let (h, c) = (host.clone(), control.clone());
-        tokio::spawn(async move { let _ = host::serve(&h, Source::Synthetic(Duration::ZERO), c).await; });
+        tokio::spawn(async move { let _ = host::serve(&h, source, c).await; });
         Self { host, viewer, control }
     }
 
-    async fn enter(&self, pass: Pass) -> Result<Entered, String> {
+    async fn enter(&self, pass: Pass) -> Result<Entered, String> { self.enter_as(&self.viewer, pass).await }
+
+    /// Dari PC lain lagi, dengan identitasnya sendiri.
+    async fn other(&self) -> Arc<Node> { Arc::new(Node::start(Options { secret: SecretKey::generate(), host_name: None, mdns: false, bind: Some("127.0.0.1:0".parse().unwrap()), server: None, web: None }).await.unwrap()) }
+
+    async fn enter_as(&self, viewer: &Arc<Node>, pass: Pass) -> Result<Entered, String> {
         let addr = EndpointAddr::new(self.host.endpoint.id()).with_ip_addr(self.host.endpoint.bound_sockets()[0]);
         let ((_input, mut rx), (show, _frames), (tell, mut told)) = (unbounded_channel(), mpsc::sync_channel(100_000), unbounded_channel());
-        let v = self.viewer.clone();
+        let v = viewer.clone();
         let run = tokio::spawn(async move { viewer::run(&v, &Target { addr, pass, me: "PC\u{202E} Penguji\n".into() }, show, Shared::default(), &mut rx, move |s| if let Status::Connected { saved, .. } = s { let _ = tell.send(saved); }).await });
         match tokio::time::timeout(Duration::from_secs(15), told.recv()).await.expect("tidak ada jawaban") {
             Some(saved) => Ok(Entered { saved, _input, _frames }),
@@ -786,6 +798,93 @@ async fn a_login_is_saved_only_with_the_right_pin_and_when_asked() {
     t.gone().await;
     t.control.set_pin("999999".into());
     assert!(t.enter(Pass::Saved).await.unwrap().saved, "PIN baru tidak boleh membatalkan login tersimpan");
+}
+
+impl Entered {
+    /// Gambar yang sampai sejak terakhir dihitung.
+    fn frames(&self) -> usize { self._frames.try_iter().filter(|s| matches!(s, Show::Frame(_))).count() }
+}
+
+/// Beberapa orang sekaligus: semuanya melihat layar, dan perginya satu orang tidak mengganggu yang lain.
+#[tokio::test(flavor = "multi_thread")]
+async fn several_people_can_be_connected_at_once() {
+    let t = Two::new().await;
+    let (mut nodes, mut all) = (vec![], vec![]);
+    for _ in 0..MOST_GUESTS {
+        let n = t.other().await;
+        all.push(t.enter_as(&n, pin("123456")).await.unwrap());
+        nodes.push(n);
+    }
+    assert_eq!(t.control.guests().len(), MOST_GUESTS);
+    // Termasuk yang datang saat layarnya sudah diam.
+    for (n, g) in all.iter().enumerate() { until(&format!("tamu {n} melihat layar"), || g.frames() > 0).await; }
+    assert!(t.enter(pin("123456")).await.err().unwrap().contains("sudah dikendalikan 5 orang"));
+
+    // Yang diputuskan hanya satu.
+    let gone = t.control.guests()[1].clone();
+    t.control.kick_one(gone.no());
+    until("hanya satu yang pergi", || t.control.guests().len() == MOST_GUESTS - 1).await;
+    assert!(!t.control.guests().iter().any(|g| g.key() == gone.key()));
+    assert!(t.enter(pin("123456")).await.is_ok(), "tempatnya tidak kosong lagi");
+    // Viewer yang sama menyambung ulang menggantikan dirinya sendiri, bukan orang lain.
+    let before = t.control.guests().len();
+    let _again = t.enter_as(&nodes[0], pin("123456")).await.unwrap();
+    assert!(t.control.guests().len() <= before);
+    for n in 2..MOST_GUESTS { assert!(t.control.guests().iter().any(|g| g.key() == nodes[n].endpoint.id()), "tamu {n} ikut terputus"); }
+}
+
+/// Layar yang bergulir tetap lancar di semua tamu, dengan satu tangkapan bersama.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_guest_sees_a_moving_screen() {
+    let t = Two::with(Source::Synthetic(Duration::from_secs(600))).await;
+    let (a, b) = (t.other().await, t.other().await);
+    let (a, b) = (t.enter_as(&a, pin("123456")).await.unwrap(), t.enter_as(&b, pin("123456")).await.unwrap());
+    let mut seen = [0, 0];
+    let began = Instant::now();
+    while seen.iter().any(|n| *n < 40) {
+        assert!(began.elapsed() < Duration::from_secs(20), "gambar yang sampai hanya {seen:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        seen = [seen[0] + a.frames(), seen[1] + b.frames()];
+    }
+    // Yang tertinggal tidak menahan yang lain: yang satu pergi, yang lain tetap bergerak.
+    drop(a);
+    b.frames();
+    until("yang tersisa tetap bergerak", || b.frames() > 0).await;
+}
+
+/// Windows menolak tangkapan layar kedua di proses yang sama, jadi dua tamu harus berbagi.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "membaca layar sungguhan"]
+async fn two_guests_share_the_real_screen() {
+    let t = Two::with(Source::Screen(0)).await;
+    t.control.set_input(false);
+    let (a, b) = (t.other().await, t.other().await);
+    let a = t.enter_as(&a, pin("123456")).await.unwrap();
+    until("tamu pertama melihat layar", || a.frames() > 0).await;
+    let b = t.enter_as(&b, pin("123456")).await.unwrap();
+    until("tamu kedua melihat layar", || b.frames() > 0).await;
+    drop(a);
+    let c = t.enter(pin("123456")).await.unwrap();
+    until("yang datang setelah tamu pertama pergi", || c.frames() > 0).await;
+}
+
+/// Password permanen berlaku di samping PIN, dan hanya selama belum dihapus.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permanent_password_works_next_to_the_pin() {
+    let t = Two::new().await;
+    let with = |p: &str, save| t.enter(Pass::Password { password: p.into(), save });
+    assert!(with("rahasia kantor", false).await.err().unwrap().contains("belum punya password"));
+    t.control.set_password(Some(rf_net::pair::stretch("rahasia kantor", t.host.endpoint.id().as_bytes()).unwrap()));
+    assert_eq!(with("rahasia Kantor", false).await.err().unwrap(), crate::words::WRONG_PASSWORD);
+    assert!(with("123456", false).await.is_err(), "PIN diterima sebagai password");
+    assert!(t.enter(pin("rahasia kantor")).await.is_err(), "password diterima sebagai PIN");
+    assert!(!with("rahasia kantor", false).await.unwrap().saved);
+    t.gone().await;
+    t.control.set_pin("999999".into());
+    assert!(with("rahasia kantor", true).await.unwrap().saved, "PIN baru membatalkan password");
+    t.gone().await;
+    t.control.set_password(None);
+    assert!(with("rahasia kantor", false).await.is_err());
 }
 
 /// Permintaan yang dibatalkan harus hilang dari layar, dan yang beruntun ditahan.
@@ -924,15 +1023,20 @@ async fn a_locked_screen_is_seen_and_clicked_through_the_agent() {
     assert_eq!(r.status.try_iter().filter(|s| matches!(s, Status::Connected { .. })).count(), 1, "sesinya sempat putus");
 }
 
-/// Di layar login hanya login yang tersimpan yang bisa masuk, dan tanpa file atau clipboard.
+/// Di layar login hanya login yang tersimpan dan password permanen yang berlaku, dan tanpa file atau clipboard.
 #[tokio::test(flavor = "multi_thread")]
-async fn at_the_sign_in_screen_only_saved_logins_get_in() {
+async fn at_the_sign_in_screen_only_saved_logins_and_the_password_get_in() {
     let control = Control::new(String::new(), true, Default::default(), || {});
     for pass in [pin("123456"), pin(""), Pass::Ask, Pass::Saved] {
         let r = rig(Source::Synthetic(Duration::ZERO), control.clone(), pass, None).await;
         let e = tokio::time::timeout(Duration::from_secs(10), r.client).await.unwrap().unwrap().unwrap_err();
         assert_eq!(e.downcast_ref::<Refused>().map(|r| r.0.as_str()), Some(NOT_IN_YET), "{e:#}");
     }
+    // Password permanen juga berlaku, tapi tidak bisa menyimpan login di sana.
+    let t = Two::over(Source::Synthetic(Duration::ZERO), control.clone()).await;
+    control.set_password(Some(rf_net::pair::stretch("rahasia kantor", t.host.endpoint.id().as_bytes()).unwrap()));
+    assert!(!t.enter(Pass::Password { password: "rahasia kantor".into(), save: true }).await.unwrap().saved);
+    t.gone().await;
     let secret = SecretKey::generate();
     control.save("PC Penguji", secret.public());
     let r = rig_as(secret, Source::Synthetic(Duration::ZERO), control, Pass::Saved).await;

@@ -43,7 +43,8 @@ Keputusan yang tidak terlihat langsung dari kodenya:
 - **Kata dari keyboard HP bisa berubah selama ditulis**, sedangkan PC hanya mengenal ketikan. `Draft` di `Typing.kt`
   menghapus dan mengetik ulang seperlunya, dan klik atau tombol panah mengakhiri kata itu.
 - **Pembaruan dibaca dari `versi.json` di rilis terbaru** (`update.rs`), saat dibuka lalu tiap jam. Unduhan hanya
-  dipasang bila ukuran dan SHA-256-nya cocok. Windows memakai pemasang yang sama dengan pemasangan biasa, Mac menukar
+  dipasang bila ukuran dan SHA-256-nya cocok. Versinya diperiksa lagi tepat sebelum mengunduh (`newest`): sampai 0.7.0 tawaran yang ditunda
+  berhari-hari tetap memasang versi lama itu, walau yang lebih baru sudah terbit. Windows memakai pemasang yang sama dengan pemasangan biasa, Mac menukar
   paket aplikasinya (`mac.rs`), dan Android menyerahkannya ke pemasang sistem. Kepercayaannya sama dengan unduhan
   pertama: HTTPS ke GitHub.
 - **File hanya memakai sisa jaringan** (`Spare` di `rate.rs`). Ia mundur di antrean 15 ms, sebelum video terganggu, dan
@@ -131,12 +132,27 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   viewer hanya sistemnya, dan hanya selama tersambung.
 - **"Tetap siap" menunggu kabar listrik dari sistem**, tidak memeriksanya berkala, dan tidak menahan apa pun saat memakai
   baterai atau saat FalDesk tidak menerima koneksi. Bawaannya mati, karena menambah pemakaian listrik.
+- **Beberapa tamu berbagi satu tangkapan layar, tapi tidak encoder-nya** (`stage` di `host.rs`). Windows hanya mengizinkan satu
+  Desktop Duplication per monitor di satu proses. Encoder bersama berarti tamu dengan jaringan terburuk menentukan gambar semua
+  orang. Tidak ada thread tangkap sendiri: siapa pun yang lebih dulu butuh gambar yang menangkapnya, jadi sesi tunggal tidak berubah.
+  Di Mac, Linux, dan Windows 7 tiap tamu menangkap sendiri.
+- **Jendela QUIC dihitung dari jumlah jatah semua sesi** (`Pool` di `cc.rs`), karena `iroh` tidak memberi tahu sambungan mana yang
+  sedang dihitung. Jendela itu hanya batas atas; laju tiap sesi tetap diatur `RateController` miliknya.
+- **Server hanya diberi tahu tamu pertama**, karena yang dihitungnya PC yang diremote, bukan jumlah orangnya.
+- **Password permanen diolah Argon2 dengan kunci publik host sebagai garam** (`stretch` di `pair.rs`), lalu dipakai SPAKE2 seperti PIN.
+  Yang disimpan di `password.txt` hanya hasilnya. Hasil itu cukup untuk masuk ke PC itu, seperti `viewer.key`, tapi tidak
+  membocorkan password yang mungkin dipakai di tempat lain.
+- **Alamat IP dijawab di port UDP 47470** (`knock.rs`), karena QUIC `iroh` harus tahu kunci tujuannya dulu dan portnya berganti-ganti.
+  Jawabannya tidak dipercaya: PC palsu gagal di PIN, password, atau login tersimpan. Pertanyaannya selalu lebih panjang dari
+  jawabannya, supaya portnya tidak bisa dipakai membanjiri orang lain.
+- **Relay juga menerima CA yang dipasang di sistem** (`server_code.rs`), karena VPN dan firewall kantor sering membuka HTTPS. Yang
+  terbaca di sana hanya lalu lintas yang sudah terenkripsi sampai ujung. Unduhan pembaruan tetap hanya mempercayai CA publik.
 - **PIN tidak pernah dikirim** (SPAKE2). Lima tebakan salah mengunci pairing, makin lama tiap kali.
 - **Login tersimpan bukan kata sandi** (`trust.rs`). Host mencatat kunci publik viewer, yang kepemilikannya sudah
   dibuktikan TLS di setiap sambungan. Viewer mencatat kunci publik host, jadi PC lain dengan nama atau ID yang sama
   tidak bisa menyamar.
 - **Izin sekali pakai bertahan 5 menit setelah jaringan putus**, supaya gangguan sebentar tidak bertanya lagi. Viewer yang
-  pamit, diputuskan, atau digantikan langsung kehilangan izinnya.
+  pamit atau diputuskan langsung kehilangan izinnya.
 - **Permintaan izin dibatasi**: satu dalam satu waktu, hilang setelah 60 detik, dan terkunci makin lama setelah lima yang
   tidak disetujui. Kartunya tidak pernah mengambil fokus, dan klik dalam 0,7 detik pertama diabaikan, supaya tidak
   terjawab tanpa sengaja.
@@ -159,8 +175,8 @@ Keputusan yang tidak terlihat langsung dari kodenya:
 - **Selama pembantu ada, semua input lewat dia**, karena Windows melarang aplikasi biasa mengklik jendela milik administrator.
 - **Pembantu dan FalDesk saling memeriksa.** Pipanya hanya bisa dibuat sistem, dan pembantu hanya melayani exe yang sama di
   Program Files. Folder data pengguna hanya dibaca, tidak pernah ditulisi oleh proses sistem.
-- **Di layar login pembantu yang menerima koneksi**, dengan identitas pengguna yang menyalakannya, tanpa PIN, file, atau
-  clipboard. Begitu FalDesk pengguna berjalan, pembantu pamit dan viewer menyambung ulang sendiri. Bila sudah ada yang
+- **Di layar login pembantu yang menerima koneksi**, dengan identitas pengguna yang menyalakannya, hanya untuk login tersimpan dan
+  password permanen, tanpa file atau clipboard. Begitu FalDesk pengguna berjalan, pembantu pamit dan viewer menyambung ulang sendiri. Bila sudah ada yang
   masuk, juga lewat Remote Desktop, ia tidak pernah menerima koneksi, supaya satu identitas tidak dipakai dua proses.
 - **Paket bangun dikirim dari dalam jaringan PC tujuan** (`wake.rs`), karena tidak bisa melewati router. Host lain diminta
   lewat `ToHost::Wake`, yang tidak membuka sesi dan tidak menggeser tamunya.
@@ -226,7 +242,8 @@ faldesk-cli bench --kbps 8000 --file 5
 ```
 
 `--file` mengambil file dari host selama layar bergulir, dan `--back` mengirimnya ke arah sebaliknya. Folder tujuan bisa
-diganti dengan `FALDESK_DOWNLOADS`. `--both` menjalankan kedua arah sekaligus, dan `--rush` mendahulukan filenya.
+diganti dengan `FALDESK_DOWNLOADS`. `--both` menjalankan kedua arah sekaligus, dan `--rush` mendahulukan filenya. `--guests 2` menambah dua tamu yang
+ikut menonton lewat jaringan serupa.
 
 Potret semua keadaan antarmuka dengan data contoh, hanya di build pengembangan:
 
@@ -240,7 +257,7 @@ Kode Mac bisa diperiksa dari Windows, tanpa hasil yang bisa dijalankan, dengan
 
 ## Hasil ukur
 
-Versi rilis (`FalDesk.exe` 17,5 MB), Intel UHD 620 dengan daya baterai, 1920x1080. Isinya halaman teks yang digulir terus, lalu diam.
+Versi rilis (`FalDesk.exe` 17,7 MB), Intel UHD 620 dengan daya baterai, 1920x1080. Isinya halaman teks yang digulir terus, lalu diam.
 Ketajaman dalam dB terhadap gambar asli; di atas 35 teks sulit dibedakan. Delay dihitung dari capture sampai
 selesai decode.
 
@@ -276,6 +293,17 @@ Mengambil file dari host, biasa dan didahulukan (`--rush`, versi 0.7.1):
 | Satu PC, tanpa batas, 300 MB | 6,7 detik, 59 fps | 6,3 detik, 41 fps |
 
 Yang terakhir dibatasi prosesor, bukan jaringan. Selama didahulukan, delay layar p95 naik sampai 140-255 ms di tiga jaringan pertama.
+
+Beberapa tamu sekaligus, semuanya menonton layar yang bergulir di satu PC tanpa batas jaringan (`--guests`, versi 0.7.1):
+
+| Tamu | Gulir di tamu pertama | Delay (median) | Tambahan RAM |
+|---|---|---|---|
+| 1 | 57 fps | 14 ms | - |
+| 2 | 56 fps | 13 ms | 116 MB |
+| 3 | 59 fps | 12 ms | 228 MB |
+| 5 | 50 fps | 22 ms | 455 MB |
+
+Tambahan RAM-nya termasuk sisi penontonnya, yang berjalan di proses yang sama. CPU naik sekitar setengahnya untuk tiap tamu.
 
 ### Di CPU (Linux dan Windows 7)
 
@@ -363,4 +391,10 @@ tepat saat yang lama pergi melihat layar dalam 0,06-0,15 detik di keduanya.
 - APK ditandatangani dengan kunci sendiri, tapi pengembangnya belum terdaftar di Google.
 - File yang didahulukan baru diukur dengan jaringan tiruan di satu PC, belum di WiFi atau internet sungguhan. Pilihannya di menu Mac,
   Linux, dan Android belum dicoba di perangkatnya.
-- Exe dan dmg belum ditandatangani. Windows memberi peringatan, dan Mac menolak sampai diizinkan di Privacy & Security.
+- Paling banyak lima tamu sekaligus. Di Wayland, Mac, dan Windows 7 lebih dari satu tamu belum pernah dicoba.
+- Dua orang yang mengendalikan bersamaan berebut kursor yang sama; belum ada penunjuk siapa yang sedang memakainya.
+- Di layar kunci, tombol yang ditahan seorang tamu ikut dilepas saat tamu lain pergi, karena pembantunya hanya satu.
+- Menyambung lewat alamat IP hanya untuk IPv4, dan host harus versi 0.7.1 ke atas. Bila dua pengguna Windows membuka FalDesk di satu PC,
+  hanya yang pertama yang menjawab.
+- VPN yang hanya mengizinkan internet lewat proxy HTTP belum didukung, dan pembaruan tidak bisa diunduh di balik VPN yang membuka HTTPS.
+- Exe dan dmg belum ditandatangani; lihat [tanda-tangan.md](tanda-tangan.md). Windows memberi peringatan, dan Mac menolak sampai diizinkan di Privacy & Security.

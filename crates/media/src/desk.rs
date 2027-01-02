@@ -22,18 +22,18 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 /// Yang harus terlihat sekarang.
-pub struct Scene { pub tip: String, pub accepting: bool, pub ask: Option<Ask>, pub guest: Option<Guest> }
+pub struct Scene { pub tip: String, pub accepting: bool, pub ask: Option<Ask>, pub guests: Vec<Guest> }
 
 /// Permintaan izin; `no` ikut dikembalikan bersama jawabannya.
 #[derive(Clone, PartialEq)]
 pub struct Ask { pub no: u64, pub name: String, pub what: String, pub left: Duration }
 
-/// Yang sedang tersambung; `since` membedakannya dari tamu berikutnya.
+/// Yang sedang tersambung; `no` membedakannya dari tamu lain.
 #[derive(Clone, PartialEq)]
-pub struct Guest { pub since: Instant, pub name: String, pub detail: String, pub note: String }
+pub struct Guest { pub no: u64, pub name: String, pub detail: String, pub note: String }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Click { Open, Quit, /** Berhenti tanpa bertanya, walau ada sesi. */ Leave, Accepting(bool), Answer { no: u64, yes: bool, always: bool }, Kick }
+pub enum Click { Open, Quit, /** Berhenti tanpa bertanya, walau ada sesi. */ Leave, Accepting(bool), Answer { no: u64, yes: bool, always: bool }, /** Nomor tamunya. */ Kick(u64) }
 
 const CLASS: PCWSTR = w!("faldesk-tray");
 const REFRESH: u32 = WM_APP + 1;
@@ -96,7 +96,7 @@ impl Desk {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Act { Yes, No, Always, Kick, Fold }
+enum Act { Yes, No, Always, Kick(u64), Fold }
 
 #[derive(Clone, Copy)]
 enum Kind { Solid, Quiet, Danger }
@@ -133,7 +133,7 @@ struct State {
     tip: RefCell<String>,
     accepting: Cell<bool>,
     ask: RefCell<Option<Ask>>,
-    guest: RefCell<Option<Guest>>,
+    guests: RefCell<Vec<Guest>>,
     /// Kapan kartu izin yang sekarang muncul.
     asked: Cell<Instant>,
     always: Cell<bool>,
@@ -171,7 +171,7 @@ unsafe fn create(title: &HSTRING, scene: Box<dyn Fn() -> Scene>, on: Box<dyn Fn(
         let now = Instant::now();
         let s = Box::new(State {
             owner, icon, reborn: RegisterWindowMessageW(w!("TaskbarCreated")), scene, on, words, tip: RefCell::default(), accepting: Cell::new(true),
-            ask: RefCell::default(), guest: RefCell::default(), asked: Cell::new(now), always: Cell::new(false), folded: Cell::new(true), greet: Cell::new(None),
+            ask: RefCell::default(), guests: RefCell::default(), asked: Cell::new(now), always: Cell::new(false), folded: Cell::new(true), greet: Cell::new(None),
             height: Cell::new(0.5), popups: [make(Role::Ask)?, make(Role::Guest)?],
         });
         let hwnds = [owner, s.popups[0].hwnd, s.popups[1].hwnd];
@@ -224,8 +224,9 @@ impl State {
     unsafe fn menu(&self, x: i32, y: i32) {
         const CMD_OPEN: usize = 1;
         const CMD_ACCEPT: usize = 2;
-        const CMD_KICK: usize = 3;
-        const CMD_QUIT: usize = 4;
+        const CMD_QUIT: usize = 3;
+        /// Ditambah urutan tamunya.
+        const CMD_KICK: usize = 100;
         unsafe {
             let Ok(m) = CreatePopupMenu() else { return };
             let add = |id, on: bool, s: &str| { let _ = AppendMenuW(m, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, id, &HSTRING::from(s)); };
@@ -235,8 +236,9 @@ impl State {
             line();
             add(CMD_ACCEPT, self.accepting.get(), "Terima koneksi");
             // `&` di menu berarti garis bawah.
-            let guest = self.guest.borrow().as_ref().map(|g| format!("Putuskan {}", g.name.replace('&', "&&")));
-            if let Some(g) = guest { add(CMD_KICK, false, &g); }
+            // Disalin: daftarnya bisa berubah selagi menunya terbuka.
+            let guests = self.guests.borrow().clone();
+            for (n, g) in guests.iter().enumerate() { add(CMD_KICK + n, false, &format!("Putuskan {}", g.name.replace('&', "&&"))); }
             line();
             add(CMD_QUIT, false, "Keluar");
             // Tanpa ini menunya tidak tertutup saat mengeklik di tempat lain.
@@ -247,9 +249,8 @@ impl State {
             match picked {
                 CMD_OPEN => (self.on)(Click::Open),
                 CMD_ACCEPT => (self.on)(Click::Accepting(!self.accepting.get())),
-                CMD_KICK => (self.on)(Click::Kick),
                 CMD_QUIT => (self.on)(Click::Quit),
-                _ => {}
+                n => if let Some(g) = n.checked_sub(CMD_KICK).and_then(|n| guests.get(n)) { (self.on)(Click::Kick(g.no)); },
             }
         }
     }
@@ -267,11 +268,11 @@ impl State {
             }
             let fresh = s.ask.as_ref().is_some_and(|a| self.ask.borrow().as_ref().is_none_or(|o| o.no != a.no));
             if fresh { self.asked.set(now); self.always.set(false); let _ = MessageBeep(MB_ICONASTERISK); }
-            let arrived = s.guest.as_ref().is_some_and(|g| self.guest.borrow().as_ref().is_none_or(|o| o.since != g.since));
+            let arrived = s.guests.iter().any(|g| self.guests.borrow().iter().all(|o| o.no != g.no));
             if arrived { self.folded.set(false); self.greet.set(Some(now + GREET)); }
-            let (ask, guest) = (s.ask.is_some(), s.guest.is_some());
+            let (ask, guest) = (s.ask.is_some(), !s.guests.is_empty());
             *self.ask.borrow_mut() = s.ask;
-            *self.guest.borrow_mut() = s.guest;
+            *self.guests.borrow_mut() = s.guests;
             if self.greet.get().is_some_and(|t| now >= t) && self.popup(Role::Guest).hover.get().is_none() { self.greet.set(None); self.folded.set(true); }
             for (role, on) in [(Role::Ask, ask), (Role::Guest, guest)] { self.show(role, on); }
             // Hitungan mundur dan lama tersambung berubah tiap detik.
@@ -323,8 +324,24 @@ impl State {
                 (28, 64)
             }
             Role::Guest => {
-                let g = self.guest.borrow();
-                let Some(g) = g.as_ref() else { return ((1, 1), v) };
+                let all = self.guests.borrow();
+                let g = match &all[..] {
+                    [] => return ((1, 1), v),
+                    [g] => g,
+                    all => {
+                        let h = 52 + 48 * all.len() as i32;
+                        v.push(live(rect(0, 0, 28, h), Act::Fold, Draw::Icon("\u{E76C}", 0)));
+                        v.push(still(rect(40, 22, 8, 8), Draw::Dot));
+                        v.push(still(rect(56, 14, 208, 24), Draw::Line(f.text, GOOD, format!("{} orang tersambung", all.len()))));
+                        for (n, g) in all.iter().enumerate() {
+                            let y = 44 + 48 * n as i32;
+                            v.push(still(rect(40, y, 184, 22), Draw::Line(f.bold, TEXT, g.name.clone())));
+                            v.push(still(rect(40, y + 20, 184, 20), Draw::Line(f.text, DIM, g.detail.clone())));
+                            v.push(live(rect(232, y + 4, 34, 34), Act::Kick(g.no), Draw::Icon("\u{E711}", 0)));
+                        }
+                        return ((p(280), p(h)), v);
+                    }
+                };
                 let more = if g.note.is_empty() { 0 } else { 20 };
                 let h = 138 + more;
                 v.push(live(rect(0, 0, 28, h), Act::Fold, Draw::Icon("\u{E76C}", 0)));
@@ -333,7 +350,7 @@ impl State {
                 v.push(still(rect(40, 36, 224, 22), Draw::Line(f.bold, TEXT, g.name.clone())));
                 v.push(still(rect(40, 58, 224, 20), Draw::Line(f.text, DIM, g.detail.clone())));
                 if more > 0 { v.push(still(rect(40, 78, 224, 20), Draw::Line(f.text, DIM, g.note.clone()))); }
-                v.push(live(rect(40, 88 + more, 224, 36), Act::Kick, Draw::Button(Kind::Danger, "Putuskan")));
+                v.push(live(rect(40, 88 + more, 224, 36), Act::Kick(g.no), Draw::Button(Kind::Danger, "Putuskan")));
                 (280, h)
             }
         };
@@ -359,7 +376,7 @@ impl State {
         match act {
             Act::Always => self.always.set(!self.always.get()),
             Act::Fold => { self.folded.set(!self.folded.get()); self.greet.set(None); }
-            Act::Kick => (self.on)(Click::Kick),
+            Act::Kick(no) => (self.on)(Click::Kick(no)),
             Act::Yes | Act::No if self.asked.get().elapsed() < TOO_SOON => {}
             Act::Yes | Act::No => if let Some(no) = ask { (self.on)(Click::Answer { no, yes: act == Act::Yes, always: self.always.get() }); }
         }

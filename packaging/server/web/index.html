@@ -87,14 +87,14 @@ footer { padding-top: 20px; border-top: 1px solid var(--line); color: var(--dim)
 	<small hidden data-berkas="FalDesk.deb">Linux: Ubuntu 22.04 ke atas, Debian 12 ke atas, atau Linux Mint 21 ke atas, 64-bit. Di sesi Wayland perlu izin sekali supaya bisa dikendalikan. <a href="#linux">Selengkapnya</a></small>
 	<picture>
 		<source srcset="app-dark.png" media="(prefers-color-scheme: dark)">
-		<img class="shot" src="app-light.png" width="1320" height="870" alt="Jendela FalDesk: ID dan PIN PC ini di kiri, daftar PC lain di kanan">
+		<img class="shot" src="app-light.png" width="1320" height="960" alt="Jendela FalDesk: ID dan PIN PC ini di kiri, daftar PC lain di kanan">
 	</picture>
 	<section>
 		<h2>Cara memakai</h2>
 		<ol>
 			<li>Buka FalDesk di kedua perangkat.</li>
-			<li>Pilih PC tujuan dari daftar, atau ketik ID-nya.</li>
-			<li>Masukkan PIN yang tampil di PC tujuan, atau minta izin orang di sana.</li>
+			<li>Pilih PC tujuan dari daftar, atau ketik ID atau alamat IP-nya.</li>
+			<li>Masukkan PIN yang tampil di PC tujuan atau password permanennya, atau minta izin orang di sana.</li>
 		</ol>
 	</section>
 	<section>
@@ -104,6 +104,7 @@ footer { padding-top: 20px; border-top: 1px solid var(--line); color: var(--dim)
 			<div><dt>Tanpa internet</dt><dd>Di jaringan yang sama tersambung langsung, selebihnya lewat internet.</dd></div>
 			<div><dt>Kirim file</dt><dd>File dan folder, dua arah. Yang terputus dilanjutkan sendiri.</dd></div>
 			<div><dt>Salin-tempel</dt><dd>Salin teks atau gambar di satu komputer, tempel di komputer lain.</dd></div>
+			<div><dt>Beberapa orang</dt><dd>Sampai lima orang bisa tersambung ke satu PC sekaligus.</dd></div>
 			<div><dt>Layar hitam</dt><dd>Monitor PC tujuan gelap, jadi orang di dekatnya tidak melihat.</dd></div>
 			<div><dt>Saat PC terkunci</dt><dd>Layar kunci dan layar login tetap bisa dikendalikan.</dd></div>
 			<div><dt>Bangunkan PC</dt><dd>PC yang tidur bangun saat Anda menyambung, bila ada perangkat dengan FalDesk yang menyala di jaringannya. Tidak bisa setelah Shut down.</dd></div>
@@ -127,6 +128,10 @@ footer { padding-top: 20px; border-top: 1px solid var(--line); color: var(--dim)
 	</section>
 	<section>
 		<h2>Bantuan</h2>
+		<details>
+			<summary>Memakai lewat VPN</summary>
+			<p>Pakai ID seperti biasa. Bila kedua PC hanya terhubung lewat VPN, ketik alamat IP PC tujuan di VPN itu, misalnya 10.8.0.5. VPN dan firewall-nya harus mengizinkan UDP. Perlu FalDesk 0.7.1 ke atas di kedua PC.</p>
+		</details>
 		<details>
 			<summary>Memakai dari HP Android</summary>
 			<p>Layar komputer tampil di HP, dan layar HP menjadi touchpad-nya.</p>

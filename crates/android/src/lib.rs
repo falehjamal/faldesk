@@ -21,7 +21,7 @@ use rf_app::words::{FORGOTTEN, explain, pasted};
 use rf_media::android::Player;
 use rf_media::bar::{Act, Lane, Moves, Wish, summary};
 use rf_media::keys::typed;
-use rf_net::{AbortOnDrop, Missing, Node, Options, Peer, ServerCode};
+use rf_net::{AbortOnDrop, Missing, Node, Options, Peer, ServerCode, knock};
 use rf_proto::files::Kind;
 use rf_proto::id;
 use rf_proto::msg::{Button, Input};
@@ -195,9 +195,10 @@ extern "system" fn Java_id_faleh_faldesk_Core_connect(mut env: JNIEnv, _: JObjec
         let (to, pin): (String, String) = (env.get_string(&to)?.into(), env.get_string(&pin)?.into());
         // Kiriman "Salin ID dan PIN" dari PC boleh ditempel utuh.
         let (to, with) = pasted(&to);
-        let pin = with.unwrap_or_else(|| pin.chars().filter(char::is_ascii_digit).collect());
+        let pasted_pin = with.is_some();
+        let digits = || with.unwrap_or_else(|| pin.chars().filter(char::is_ascii_digit).collect());
         // Urutannya sama dengan `Way` di `Core.kt`.
-        let pass = match way { 2 => Pass::Ask, 3 => Pass::Saved, w => Pass::Pin { pin, save: w == 1 } };
+        let pass = match way { 2 => Pass::Ask, 3 => Pass::Saved, w @ (4 | 5) if !pasted_pin => Pass::Password { password: pin.trim().into(), save: w == 5 }, w => Pass::Pin { save: w == 1 || w == 5, pin: digits() } };
         let mut slot = app.session.lock().unwrap();
         if let Some(old) = slot.take() { old.task.abort(); }
         let ((input, keys), (wish, wishes), knobs) = (unbounded_channel(), unbounded_channel(), Arc::<Knobs>::default());
@@ -284,6 +285,8 @@ extern "system" fn Java_id_faleh_faldesk_Core_download(_: JNIEnv, _: JObject) {
         let app = app()?;
         let o = app.offer.lock().unwrap().clone().context("tidak ada versi baru")?;
         app.rt.spawn(async move {
+            let o = update::newest(o).await;
+            *app.offer.lock().unwrap() = Some(o.clone());
             match update::download(&o, |p| app.tell(Event::Update, &format!("unduh\t{p}"))).await {
                 Ok(f) => app.tell(Event::Update, &format!("siap\t{}", f.display())),
                 Err(e) => { tracing::warn!("mengunduh pembaruan: {e:#}"); app.tell(Event::Update, "gagal\tUnduhan gagal. Periksa koneksi internet, lalu coba lagi."); }
@@ -466,11 +469,13 @@ async fn network(app: &'static App) {
     }
 }
 
-/// Tujuan: kunci dari daftar LAN, ID 9 angka, atau nama PC.
+/// Tujuan: kunci dari daftar LAN, alamat IP, ID 9 angka, atau nama PC.
 async fn find(app: &App, node: &Node, to: &str) -> Result<Peer> {
     let to = to.trim();
     let near = app.lan.lock().unwrap().iter().find(|p| p.addr.id.to_string() == to || p.name.eq_ignore_ascii_case(to)).cloned();
     if let Some(p) = near { return Ok(p); }
+    // Alamat IP lebih dulu, karena 192.168.1.10 juga berisi sembilan angka.
+    if let Some(ip) = knock::parse(to) { return node.find_at(ip).await; }
     if let Some(n) = id::parse(to) { return node.find(n).await; }
     // Emulator tidak bisa melihat mDNS, jadi di build pengembangan boleh `kunci@ip:port`.
     #[cfg(debug_assertions)]
@@ -496,10 +501,12 @@ async fn session_awake(app: &'static App, to: &str, pass: Pass, shared: Shared, 
 async fn session(app: &'static App, to: &str, pass: Pass, shared: Shared, live: Arc<AtomicBool>, knows_text: Arc<AtomicBool>, keys: Keys) -> Result<()> {
     let node = app.node.lock().unwrap().clone().ok_or_else(|| Refused("Jaringan belum siap. Coba lagi sebentar.".into()))?;
     if matches!(&pass, Pass::Pin { pin, .. } if pin.is_empty()) { return Err(Refused("Masukkan PIN yang tampil di PC tujuan.".into()).into()); }
+    if matches!(&pass, Pass::Password { password, .. } if password.is_empty()) { return Err(Refused("Masukkan password permanen PC tujuan.".into()).into()); }
     let peer = find(app, &node, to).await?;
-    let (key, keep_login, by_login) = (peer.addr.id, !matches!(pass, Pass::Pin { save: false, .. }), matches!(pass, Pass::Saved));
+    let (key, keep_login, by_login) = (peer.addr.id, pass.keeps(), matches!(pass, Pass::Saved));
     if by_login && !app.prefs.lock().unwrap().has_login(key) { return Err(Refused(FORGOTTEN.into()).into()); }
-    let recent = Recent { target: peer.id.map_or_else(|| peer.name.clone(), id::show), label: peer.name, key: Some(key), macs: vec![] };
+    let at = knock::parse(to).map(|ip| ip.to_string());
+    let recent = Recent { target: at.or(peer.id.map(id::show)).unwrap_or_else(|| peer.name.clone()), label: peer.name, key: Some(key), macs: vec![] };
     let target = Target { addr: peer.addr, pass, me: app.me.clone() };
     let (show, frames) = mpsc::sync_channel(SHOW_QUEUE);
     let (s, rushing) = (shared.clone(), shared.rush.clone());

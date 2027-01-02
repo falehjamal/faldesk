@@ -711,7 +711,7 @@ mod host {
     use crate::control::Control;
     use crate::store;
     use rf_net::EndpointId;
-    use std::collections::VecDeque;
+    use std::collections::{HashMap, VecDeque};
     use std::sync::OnceLock;
     use tokio::sync::Mutex as Slot;
 
@@ -729,22 +729,17 @@ mod host {
         pub fn brief(&self) -> String { self.part.map_or_else(|| self.title.clone(), |p| format!("{}, {}%", self.title, (p * 100.0) as u32)) }
     }
 
-    /// Milik tamu yang mana, kabar kedua jalurnya, dan kiriman terakhir yang tiba.
-    struct Seen { who: EndpointId, moves: [Option<Move>; 2], last: Option<PathBuf> }
+    /// Kabar kedua jalur, dan kiriman terakhir yang tiba.
+    #[derive(Default)]
+    struct Seen { moves: [Option<Move>; 2], last: Option<PathBuf> }
 
     /// Yang ingin dikirim orang di PC ini, sampai diterima, ditolak, atau dibatalkannya.
-    struct Given { id: u64, to: EndpointId, load: Load, gone: Notify, /** Hanya satu aliran yang mengantarnya dalam satu waktu. */ busy: Slot<()> }
+    struct Given { id: u64, load: Load, gone: Notify, /** Hanya satu aliran yang mengantarnya dalam satu waktu. */ busy: Slot<()> }
 
-    /// Kiriman yang belum selesai bertahan di sini selama sesinya terputus.
+    /// Transfer tiap tamu, terpisah satu sama lain.
     #[derive(Default)]
     pub struct Office {
-        inbox: Slot<Option<(EndpointId, u64, Inbox)>>,
-        outbox: Slot<Option<(EndpointId, u64, Arc<Load>)>>,
-        seen: Mutex<Option<Seen>>,
-        gifts: Mutex<VecDeque<Arc<Given>>>,
-        added: Notify,
-        /// Tamu yang bisa ditawari file; versi lama tidak bisa.
-        taker: Mutex<Option<EndpointId>>,
+        desks: Mutex<HashMap<EndpointId, Arc<Counter>>>,
         /// Untuk pengujian: folder tujuan, pengganti pemilih file, dan pengganti clipboard.
         pub dir: OnceLock<PathBuf>,
         pub preset: OnceLock<Vec<PathBuf>>,
@@ -752,81 +747,84 @@ mod host {
     }
 
     impl Office {
+        fn at(&self, who: EndpointId) -> Arc<Counter> { self.desks.lock().unwrap().entry(who).or_default().clone() }
+        fn known(&self, who: EndpointId) -> Option<Arc<Counter>> { self.desks.lock().unwrap().get(&who).cloned() }
+
         /// Yang sedang atau terakhir dipindahkan tamu itu, untuk orang di PC ini.
-        pub fn moves(&self, who: EndpointId) -> Vec<Move> { self.seen.lock().unwrap().as_ref().filter(|s| s.who == who).map(|s| s.moves.iter().flatten().cloned().collect()).unwrap_or_default() }
+        pub fn moves(&self, who: EndpointId) -> Vec<Move> { self.known(who).map(|c| c.seen.lock().unwrap().moves.iter().flatten().cloned().collect()).unwrap_or_default() }
 
-        fn say(&self, who: EndpointId, l: Lane, m: Option<Move>) { self.edit(who, |s| s.moves[l as usize] = m); }
-        fn edit(&self, who: EndpointId, f: impl FnOnce(&mut Seen)) {
-            let mut s = self.seen.lock().unwrap();
-            if s.as_ref().is_none_or(|s| s.who != who) { *s = None; }
-            f(s.get_or_insert(Seen { who, moves: [None, None], last: None }));
-        }
-
-        pub fn can_give(&self, to: EndpointId) -> bool { *self.taker.lock().unwrap() == Some(to) }
+        /// Tamu itu bisa ditawari file; versi lama tidak bisa.
+        pub fn can_give(&self, to: EndpointId) -> bool { self.known(to).is_some_and(|c| c.taker.load(Relaxed)) }
 
         /// Menawarkan file ke tamu. Menyusun daftarnya bisa lama bila foldernya besar.
-        pub fn give(&self, to: EndpointId, chosen: &[PathBuf]) {
-            let load = match Load::of(chosen) { Ok(l) => l, Err(e) => return self.say(to, Lane::Get, Some(Move::over(capital(&format!("{e:#}"))))) };
+        pub fn give(&self, to: EndpointId, chosen: &[PathBuf]) { self.at(to).give(chosen); }
+
+        /// Orang di PC ini membatalkan yang sedang ditawarkan atau dikirimnya.
+        pub fn withdraw(&self, to: EndpointId) { if let Some(c) = self.known(to) { c.withdraw(); } }
+
+        /// Tamunya pergi dan tidak akan melanjutkan.
+        pub fn clear(&self, who: EndpointId) { self.desks.lock().unwrap().remove(&who); }
+    }
+
+    /// Milik satu tamu. Kiriman yang belum selesai bertahan di sini selama sesinya terputus.
+    #[derive(Default)]
+    struct Counter { inbox: Slot<Option<(u64, Inbox)>>, outbox: Slot<Option<(u64, Arc<Load>)>>, seen: Mutex<Seen>, gifts: Mutex<VecDeque<Arc<Given>>>, added: Notify, /** Sudah menunggu tawaran. */ taker: AtomicBool }
+
+    impl Counter {
+        fn say(&self, l: Lane, m: Option<Move>) { self.seen.lock().unwrap().moves[l as usize] = m; }
+
+        fn give(&self, chosen: &[PathBuf]) {
+            let load = match Load::of(chosen) { Ok(l) => l, Err(e) => return self.say(Lane::Get, Some(Move::over(capital(&format!("{e:#}"))))) };
             let Ok(id) = fresh_id() else { return };
-            self.gifts.lock().unwrap().push_back(Arc::new(Given { id, to, load, gone: Notify::new(), busy: Slot::default() }));
-            self.waiting(to);
+            self.gifts.lock().unwrap().push_back(Arc::new(Given { id, load, gone: Notify::new(), busy: Slot::default() }));
+            self.waiting();
             self.added.notify_waiters();
         }
 
-        fn first(&self, to: EndpointId) -> Option<Arc<Given>> { self.gifts.lock().unwrap().iter().find(|g| g.to == to).cloned() }
-        fn find(&self, to: EndpointId, id: u64) -> Option<Arc<Given>> { self.gifts.lock().unwrap().iter().find(|g| g.to == to && g.id == id).cloned() }
+        fn first(&self) -> Option<Arc<Given>> { self.gifts.lock().unwrap().front().cloned() }
+        fn find(&self, id: u64) -> Option<Arc<Given>> { self.gifts.lock().unwrap().iter().find(|g| g.id == id).cloned() }
         fn forget(&self, id: u64) { self.gifts.lock().unwrap().retain(|g| g.id != id); }
 
         /// Kabar tawaran terdepan, bila belum ada yang berjalan di jalur itu.
-        fn waiting(&self, to: EndpointId) {
-            let Some(g) = self.first(to) else { return };
-            self.edit(to, |s| {
-                let m = &mut s.moves[Lane::Get as usize];
-                if m.as_ref().is_none_or(|m| m.part.is_none()) { *m = Some(Move { title: format!("Ditawarkan: {}", short(&g.load.label())), detail: format!("{}, menunggu diterima", amount(g.load.bytes as f64)), part: None, stop: true }); }
-            });
+        fn waiting(&self) {
+            let Some(g) = self.first() else { return };
+            let m = &mut self.seen.lock().unwrap().moves[Lane::Get as usize];
+            if m.as_ref().is_none_or(|m| m.part.is_none()) { *m = Some(Move { title: format!("Ditawarkan: {}", short(&g.load.label())), detail: format!("{}, menunggu diterima", amount(g.load.bytes as f64)), part: None, stop: true }); }
         }
 
-        /// Orang di PC ini membatalkan yang sedang ditawarkan atau dikirimnya.
-        pub fn withdraw(&self, to: EndpointId) {
-            let Some(g) = self.first(to) else { return };
+        fn withdraw(&self) {
+            let Some(g) = self.first() else { return };
             self.forget(g.id);
-            self.say(to, Lane::Get, None);
+            self.say(Lane::Get, None);
             g.gone.notify_waiters();
-            self.waiting(to);
-        }
-
-        /// Tamunya pergi dan tidak akan melanjutkan.
-        pub async fn clear(&self) {
-            self.inbox.lock().await.take();
-            self.outbox.lock().await.take();
-            self.gifts.lock().unwrap().clear();
-            (*self.seen.lock().unwrap(), *self.taker.lock().unwrap()) = (None, None);
+            self.waiting();
         }
     }
 
     /// Melayani transfer selama sesi berjalan.
     pub async fn serve(line: Line, control: Arc<Control>, who: String) {
         let mut jobs = tokio::task::JoinSet::new();
+        let desk = control.files.at(line.conn.remote_id());
         let side = Arc::new(Side::new(control.files.board.get().cloned().unwrap_or_else(|| Arc::new(clip::System))));
         while let Ok((tx, rx)) = line.conn.accept_bi().await {
             while jobs.try_join_next().is_some() {}
-            let (line, control, who, side) = (line.clone(), control.clone(), who.clone(), side.clone());
-            jobs.spawn(async move { if let Err(e) = job(&line, &control, &who, &side, Out::new(tx), rx).await { tracing::info!("transfer: {e:#}"); } });
+            let (line, control, desk, who, side) = (line.clone(), control.clone(), desk.clone(), who.clone(), side.clone());
+            jobs.spawn(async move { if let Err(e) = job(&line, &control, &desk, &who, &side, Out::new(tx), rx).await { tracing::info!("transfer: {e:#}"); } });
         }
     }
 
-    async fn job(line: &Line, control: &Control, who: &str, side: &Side, mut out: Out, mut rx: RecvStream) -> Result<()> {
+    async fn job(line: &Line, control: &Control, desk: &Counter, who: &str, side: &Side, mut out: Out, mut rx: RecvStream) -> Result<()> {
         const DENIED: &str = "PC tujuan hanya mengizinkan melihat";
         let errand = timeout(Duration::from_secs(10), read_msg(&mut rx)).await.context("viewer diam")??;
-        let (office, key) = (&control.files, line.conn.remote_id());
+        let office = &control.files;
         let shares = || control.input() && clip::on();
         match errand {
             Errand::Copied(c) => return clip::take(&mut out, &mut rx, c, side, shares).await,
             Errand::Watch { fresh } => return clip::answer(line, &mut out, rx, fresh, side, shares).await,
             // Dimulai orang di PC ini, jadi tidak bergantung pada izin mengendalikan.
-            Errand::Wait => return offer(line, &mut out, rx, office).await,
-            Errand::Take { id } => return match office.find(key, id) {
-                Some(g) => { let _busy = g.busy.lock().await; deliver(line, &mut out, rx, office, &g).await }
+            Errand::Wait => return offer(line, &mut out, rx, desk).await,
+            Errand::Take { id } => return match desk.find(id) {
+                Some(g) => { let _busy = g.busy.lock().await; deliver(line, &mut out, rx, desk, &g).await }
                 None => { write_msg(&mut out.tx, &Parcel::Nothing { reason: "kiriman itu sudah dibatalkan di sana".into() }).await?; out.finish(); Ok(()) }
             },
             _ => {}
@@ -841,30 +839,30 @@ mod host {
         let meter = Meter::new();
         match errand {
             Errand::Send { id } => {
-                let mut slot = office.inbox.lock().await;
-                if !slot.as_ref().is_some_and(|(k, i, _)| *k == key && *i == id) {
+                let mut slot = desk.inbox.lock().await;
+                if !slot.as_ref().is_some_and(|(i, _)| *i == id) {
                     let dir = match office.dir.get() { Some(d) => d.clone(), None => store::downloads()? };
-                    *slot = Some((key, id, Inbox::new(dir, false)));
+                    *slot = Some((id, Inbox::new(dir, false)));
                 }
-                let Some((_, _, inbox)) = slot.as_mut() else { return Ok(()) };
-                let tell = |name: &str, done: u64, total: u64| office.say(key, Lane::Send, Some(Move::running("Menerima", name, done, total, meter.read(done, total), false)));
+                let Some((_, inbox)) = slot.as_mut() else { return Ok(()) };
+                let tell = |name: &str, done: u64, total: u64| desk.say(Lane::Send, Some(Move::running("Menerima", name, done, total, meter.read(done, total), false)));
                 let r = tokio::select! { r = pull(&mut out, &mut rx, inbox, &tell) => r, _ = revoked => {
                     let _ = write_msg(&mut out.tx, &Receipt::Failed { reason: DENIED.into() }).await;
                     out.finish();
                     Err(anyhow::anyhow!(DENIED))
                 } };
                 match &r {
-                    Ok(_) => office.edit(key, |s| (s.moves[Lane::Send as usize], s.last) = (Some(Move::over(format!("Diterima: {}", inbox.label()))), inbox.first.clone())),
+                    Ok(_) => { let mut s = desk.seen.lock().unwrap(); (s.moves[Lane::Send as usize], s.last) = (Some(Move::over(format!("Diterima: {}", inbox.label()))), inbox.first.clone()); }
                     // Disimpan untuk dilanjutkan.
                     Err(_) if line.conn.close_reason().is_some() => return r.map(drop),
-                    Err(_) => office.say(key, Lane::Send, None),
+                    Err(_) => desk.say(Lane::Send, None),
                 }
                 *slot = None;
                 r.map(drop)
             }
             Errand::Fetch { id, folder } => {
-                let mut slot = office.outbox.lock().await;
-                let known = slot.as_ref().filter(|(k, i, _)| *k == key && *i == id).map(|(_, _, l)| l.clone());
+                let mut slot = desk.outbox.lock().await;
+                let known = slot.as_ref().filter(|(i, _)| *i == id).map(|(_, l)| l.clone());
                 let load = match known {
                     Some(l) => l,
                     None => {
@@ -879,22 +877,22 @@ mod host {
                             Ok(l) => Arc::new(l),
                             Err(reason) => { write_msg(&mut out.tx, &Parcel::Nothing { reason }).await?; out.finish(); return Ok(()); }
                         };
-                        *slot = Some((key, id, l.clone()));
+                        *slot = Some((id, l.clone()));
                         l
                     }
                 };
-                let tell = |name: &str, done: u64, total: u64| office.say(key, Lane::Get, Some(Move::running("Mengirim", name, done, total, meter.read(done, total), false)));
+                let tell = |name: &str, done: u64, total: u64| desk.say(Lane::Get, Some(Move::running("Mengirim", name, done, total, meter.read(done, total), false)));
                 let r = tokio::select! { r = push(line, &mut out, rx, &load, &tell) => r, _ = revoked => Err(anyhow::anyhow!(DENIED)) };
                 match &r {
-                    Ok(()) => office.say(key, Lane::Get, Some(Move::over(format!("Diambil: {}", load.label())))),
+                    Ok(()) => desk.say(Lane::Get, Some(Move::over(format!("Diambil: {}", load.label())))),
                     Err(_) if line.conn.close_reason().is_some() => return r,
-                    Err(_) => office.say(key, Lane::Get, None),
+                    Err(_) => desk.say(Lane::Get, None),
                 }
                 *slot = None;
                 r
             }
             Errand::Reveal => {
-                let last = office.seen.lock().unwrap().as_ref().filter(|s| s.who == key).and_then(|s| s.last.clone());
+                let last = desk.seen.lock().unwrap().last.clone();
                 if let Some(p) = last { reveal(&p); }
                 out.finish();
                 Ok(())
@@ -904,25 +902,24 @@ mod host {
     }
 
     /// Viewer siap menerima tawaran berikutnya.
-    async fn offer(line: &Line, out: &mut Out, rx: RecvStream, office: &Office) -> Result<()> {
-        let key = line.conn.remote_id();
-        *office.taker.lock().unwrap() = Some(key);
+    async fn offer(line: &Line, out: &mut Out, rx: RecvStream, desk: &Counter) -> Result<()> {
+        desk.taker.store(true, Relaxed);
         loop {
             // Didaftarkan sebelum melihat, supaya yang datang di antaranya tidak terlewat.
-            let added = office.added.notified();
-            let Some(g) = office.first(key) else { tokio::select! { _ = added => continue, _ = out.tx.stopped() => return Ok(()) } };
+            let added = desk.added.notified();
+            let Some(g) = desk.first() else { tokio::select! { _ = added => continue, _ = out.tx.stopped() => return Ok(()) } };
             // Permintaan ini bisa mendahului penolakan di aliran sebelumnya, yang masih memegangnya.
             let _busy = g.busy.lock().await;
-            if office.find(key, g.id).is_none() { continue; }
-            office.waiting(key);
+            if desk.find(g.id).is_none() { continue; }
+            desk.waiting();
             write_msg(&mut out.tx, &Parcel::Offer { id: g.id, what: g.load.label(), bytes: g.load.bytes }).await?;
-            return deliver(line, out, rx, office, &g).await;
+            return deliver(line, out, rx, desk, &g).await;
         }
     }
 
-    async fn deliver(line: &Line, out: &mut Out, rx: RecvStream, office: &Office, g: &Given) -> Result<()> {
+    async fn deliver(line: &Line, out: &mut Out, rx: RecvStream, desk: &Counter, g: &Given) -> Result<()> {
         let (taken, meter) = (AtomicBool::new(false), Meter::new());
-        let tell = |name: &str, done: u64, total: u64| { taken.store(true, Relaxed); office.say(g.to, Lane::Get, Some(Move::running("Mengirim", name, done, total, meter.read(done, total), true))); };
+        let tell = |name: &str, done: u64, total: u64| { taken.store(true, Relaxed); desk.say(Lane::Get, Some(Move::running("Mengirim", name, done, total, meter.read(done, total), true))); };
         let r = tokio::select! {
             r = push(line, out, rx, &g.load, &tell) => r,
             // Sudah dicatat di `withdraw`; melepas alirannya mengabari viewer.
@@ -941,9 +938,9 @@ mod host {
                 (None, false) => return r,
             },
         };
-        office.forget(g.id);
-        office.say(g.to, Lane::Get, Some(Move::over(end)));
-        office.waiting(g.to);
+        desk.forget(g.id);
+        desk.say(Lane::Get, Some(Move::over(end)));
+        desk.waiting();
         Ok(())
     }
 }

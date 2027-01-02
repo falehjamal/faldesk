@@ -12,7 +12,7 @@ use tokio::time::{sleep, timeout};
 
 /// Kenapa sebuah PC tidak ditemukan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Missing { Unknown, Offline, Busy, NoServer, NoNet, NotHere }
+pub enum Missing { Unknown, Offline, Busy, NoServer, NoNet, NotHere, /** Tidak ada yang menjawab di alamat IP itu. */ Silent }
 
 impl std::fmt::Display for Missing {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -23,6 +23,7 @@ impl std::fmt::Display for Missing {
             Self::NoServer => "server internet belum diatur",
             Self::NoNet => "server internet tidak terjangkau",
             Self::NotHere => "tidak ada PC dengan nama itu",
+            Self::Silent => "tidak ada FalDesk yang menjawab di alamat itu",
         })
     }
 }

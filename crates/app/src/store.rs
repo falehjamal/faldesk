@@ -1,7 +1,7 @@
 //! Yang diingat antar pemakaian, di `%LOCALAPPDATA%\FalDesk`, atau
 //! `~/Library/Application Support/FalDesk` di macOS, dan `~/.local/share/FalDesk` di Linux.
 use anyhow::{Context, Result, ensure};
-use rf_net::{EndpointId, SecretKey, ServerCode};
+use rf_net::{EndpointId, SecretKey, ServerCode, knock};
 use rf_proto::id;
 use rf_proto::msg::Mac;
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,17 @@ pub fn identity(role: &str) -> Result<SecretKey> {
     let key = SecretKey::generate();
     std::fs::write(&file, key.to_bytes())?;
     Ok(key)
+}
+
+const PASSWORD: &str = "password.txt";
+
+/// Password permanen PC ini, sudah diolah. Yang asli tidak pernah ditulis.
+pub fn password() -> Option<String> { std::fs::read_to_string(data_dir().ok()?.join(PASSWORD)).ok().map(|p| p.trim().to_string()).filter(|p| p.len() == 64) }
+
+pub fn save_password(p: Option<&str>) -> Result<()> {
+    let file = data_dir()?.join(PASSWORD);
+    match p { Some(p) => std::fs::write(file, p)?, None => if file.exists() { std::fs::remove_file(file)? } }
+    Ok(())
 }
 
 /// Yang ditanam saat build (`FALDESK_SERVER`), supaya pelanggan tidak perlu
@@ -139,7 +150,7 @@ pub struct Prefs { pub name: String, pub look: Look, pub view_only: bool, /** Di
 impl Default for Prefs { fn default() -> Self { Self { name: pc_name(), look: Look::System, view_only: false, portable: false, pin_only: false, told_tray: false, ready: false, clip: true, dark: false, quiet_updates: false, recent: vec![] } } }
 
 /// ID atau nama yang sama, apa pun cara menulisnya.
-fn is_same(a: &str, typed: &str) -> bool { match (id::parse(a), id::parse(typed)) { (Some(a), Some(b)) => a == b, (None, None) => a.eq_ignore_ascii_case(typed.trim()), _ => false } }
+fn is_same(a: &str, typed: &str) -> bool { let id = |s: &str| id::parse(s).filter(|_| knock::parse(s).is_none()); match (id(a), id(typed)) { (Some(a), Some(b)) => a == b, (None, None) => a.eq_ignore_ascii_case(typed.trim()), _ => false } }
 
 impl Prefs {
     /// Berkas yang hilang atau rusak kembali ke bawaan; isinya hanya selera.

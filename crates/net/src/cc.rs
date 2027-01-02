@@ -3,7 +3,7 @@
 //! `RateController` berdasarkan delay; di sini hanya batas atas dan pacing.
 use iroh::endpoint::{Controller, ControllerFactory, RttEstimator};
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -21,17 +21,43 @@ pub struct Budget {
     pub files: AtomicU32,
 }
 
+/// Jatah semua sesi yang sedang berjalan. QUIC tidak memberi tahu sambungan mana yang
+/// sedang dihitung, jadi jendelanya memakai jumlahnya; yang membatasi laju tiap sesi
+/// adalah pengirimnya sendiri.
+#[derive(Debug, Default)]
+pub struct Pool(Mutex<Vec<Weak<Budget>>>);
+
+impl Pool {
+    /// Jatah untuk satu sesi, sampai semua pegangannya dilepas.
+    pub fn open(&self) -> Arc<Budget> {
+        let (b, mut all) = (Arc::new(Budget { video: IDLE.into(), ..Default::default() }), self.0.lock().unwrap());
+        all.retain(|b| b.strong_count() > 0);
+        all.push(Arc::downgrade(&b));
+        b
+    }
+
+    /// Bitrate video dan byte file, dijumlahkan.
+    fn total(&self) -> (u64, u64) {
+        let (mut video, mut files) = (0, 0);
+        for b in self.0.lock().unwrap().iter().filter_map(Weak::upgrade) { video += b.video.load(Relaxed) as u64; files += b.files.load(Relaxed) as u64; }
+        (video.max(IDLE as u64), files)
+    }
+}
+
+/// Sebelum ada sesi.
+const IDLE: u32 = 2_000_000;
+
 #[derive(Debug)]
-pub struct MediaCcFactory(pub Arc<Budget>);
+pub struct MediaCcFactory(pub Arc<Pool>);
 
 impl ControllerFactory for MediaCcFactory {
     fn build(self: Arc<Self>, _now: Instant, _mtu: u16) -> Box<dyn Controller> {
-        Box::new(MediaCc { budget: self.0.clone(), rtt: Duration::from_millis(50) })
+        Box::new(MediaCc { pool: self.0.clone(), rtt: Duration::from_millis(50) })
     }
 }
 
 #[derive(Debug, Clone)]
-struct MediaCc { budget: Arc<Budget>, rtt: Duration }
+struct MediaCc { pool: Arc<Pool>, rtt: Duration }
 
 impl Controller for MediaCc {
     fn on_ack(&mut self, _now: Instant, _sent: Instant, _bytes: u64, _pn: u64, _app_limited: bool, rtt: &RttEstimator) {
@@ -44,8 +70,8 @@ impl Controller for MediaCc {
     fn window(&self) -> u64 {
         // Harus cukup untuk semua yang terkirim sebelum host sadar viewer hilang.
         // Bila penuh, QUIC bungkam sampai beberapa detik setelah jaringan pulih.
-        let bytes_per_sec = self.budget.video.load(Relaxed) as f64 / 8.0;
-        FLOOR + (2.0 * bytes_per_sec * (self.rtt.as_secs_f64() + 1.0)) as u64 + self.budget.files.load(Relaxed) as u64
+        let (video, files) = self.pool.total();
+        FLOOR + (2.0 * video as f64 / 8.0 * (self.rtt.as_secs_f64() + 1.0)) as u64 + files
     }
 
     fn clone_box(&self) -> Box<dyn Controller> { Box::new(self.clone()) }

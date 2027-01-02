@@ -12,7 +12,7 @@ use crate::wake;
 use crate::words::{FORGOTTEN, TOO_OLD, explain};
 use anyhow::{Context, Result, bail};
 use rf_media::awake;
-use rf_net::{EndpointId, Missing, Node, Options, Peer, ServerCode, pair};
+use rf_net::{EndpointId, Missing, Node, Options, Peer, ServerCode, knock, pair};
 use rf_proto::id;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -41,7 +41,7 @@ pub enum To { Peer(Peer), Typed(String) }
 
 impl To {
     pub fn label(&self) -> String {
-        match self { Self::Peer(p) => p.name.clone(), Self::Typed(t) => id::parse(t).map_or_else(|| t.trim().to_string(), id::show) }
+        match self { Self::Peer(p) => p.name.clone(), Self::Typed(t) => id::parse(t).filter(|_| knock::parse(t).is_none()).map_or_else(|| t.trim().to_string(), id::show) }
     }
 }
 
@@ -63,6 +63,9 @@ pub enum Step {
     /// Versi baru sudah dibuka dan menunggu yang ini ditutup.
     Done,
 }
+
+/// Password permanen bisa ditebak kapan saja, tidak seperti PIN yang selalu berganti.
+pub const MIN_PASSWORD: usize = 8;
 
 #[derive(Clone)]
 pub struct View {
@@ -137,6 +140,7 @@ impl Core {
         let (prefs, server) = (Prefs::load(), store::server_code().unwrap_or_else(|e| { tracing::warn!("kode server tersimpan rusak, memakai bawaan: {e:#}"); store::built_in() }));
         let w = wake.clone();
         let control = Control::new(pair::random_pin()?, !prefs.view_only, Trust::open()?, move || w());
+        control.set_password(store::password());
         let view = View { prefs, server, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, waking: false, note: None, broken: None, sessions: 0, update: None, check: Check::Idle, helper: Helper::Idle };
         let inner = Arc::new(Inner { view: Mutex::new(view), control, wake, viewer: Mutex::new(None), joining: Mutex::new(None), endpoints: Mutex::default(), offer: Mutex::new(None), shows: AtomicBool::new(false), picking: AtomicBool::new(false), stopping: AtomicBool::new(false) });
         inner.stay_ready();
@@ -153,6 +157,22 @@ impl Core {
     pub fn view(&self) -> View { self.inner.view.lock().unwrap().clone() }
     pub fn pin(&self) -> String { self.inner.control.pin() }
     pub fn new_pin(&self) { if let Ok(p) = pair::random_pin() { self.inner.control.set_pin(p); } }
+    pub fn has_password(&self) -> bool { self.inner.control.password().is_some() }
+
+    /// Membuat, mengganti, atau dengan `None` menghapus password permanen. Berlaku seketika;
+    /// yang sedang tersambung tidak terputus.
+    pub fn set_password(&self, p: Option<&str>) -> Result<()> {
+        let kept = match p.map(str::trim) {
+            Some(p) if p.chars().count() < MIN_PASSWORD => bail!("Password minimal {MIN_PASSWORD} huruf atau angka."),
+            Some(p) => Some(pair::stretch(p, store::identity("host")?.public().as_bytes())?),
+            None => None,
+        };
+        store::save_password(kept.as_deref())?;
+        self.inner.control.set_password(kept);
+        (self.inner.wake)();
+        Ok(())
+    }
+
     pub fn accepting(&self) -> bool { self.inner.control.open() }
     pub fn set_accepting(&self, on: bool) { self.inner.control.set_open(on); self.inner.stay_ready(); }
     /// Tidak tidur sendiri selagi tercolok listrik, supaya selalu bisa dihubungi.
@@ -184,21 +204,24 @@ impl Core {
     }
 
     pub fn input_allowed(&self) -> bool { self.inner.control.input() }
-    pub fn guest(&self) -> Option<Guest> { self.inner.control.guest() }
+    pub fn guests(&self) -> Vec<Guest> { self.inner.control.guests() }
     /// File yang sedang atau terakhir berpindah ke dan dari tamu; kosong bila belum ada.
     pub fn moves(&self, g: &Guest) -> Vec<Move> { self.inner.control.files.moves(g.conn.remote_id()) }
     /// Tamu ini bisa ditawari file; versi lama tidak bisa.
     pub fn can_give(&self, g: &Guest) -> bool { self.inner.control.files.can_give(g.conn.remote_id()) }
 
-    /// Menawarkan file atau folder ke tamu yang sedang tersambung.
-    pub fn give(&self, chosen: Vec<PathBuf>) {
-        let (Some(g), i) = (self.guest().filter(|g| self.can_give(g)), self.inner.clone()) else { return };
+    /// Tamu itu, selama ia masih tersambung. `no`: lihat [`Guest::no`].
+    fn guest(&self, no: u64) -> Option<Guest> { self.guests().into_iter().find(|g| g.no() == no) }
+
+    /// Menawarkan file atau folder ke satu tamu.
+    pub fn give(&self, no: u64, chosen: Vec<PathBuf>) {
+        let (Some(g), i) = (self.guest(no).filter(|g| self.can_give(g)), self.inner.clone()) else { return };
         self.rt.spawn_blocking(move || { i.control.files.give(g.conn.remote_id(), &chosen); (i.wake)(); });
     }
 
     /// Seperti `give`, dengan pemilih file.
-    pub fn pick_to_give(&self) {
-        let (Some(g), i) = (self.guest(), self.inner.clone()) else { return };
+    pub fn pick_to_give(&self, no: u64) {
+        let (Some(g), i) = (self.guest(no), self.inner.clone()) else { return };
         if i.picking.swap(true, Relaxed) { return; }
         self.rt.spawn(async move {
             let chosen = rf_media::pick::choose(false, &format!("Kirim ke {}", g.name)).await;
@@ -209,8 +232,8 @@ impl Core {
     }
 
     /// Membatalkan yang sedang ditawarkan atau dikirim dari sini.
-    pub fn withdraw(&self) { if let Some(g) = self.guest() { self.inner.control.files.withdraw(g.conn.remote_id()); } }
-    pub fn kick(&self) { self.inner.control.kick(); }
+    pub fn withdraw(&self, no: u64) { if let Some(g) = self.guest(no) { self.inner.control.files.withdraw(g.conn.remote_id()); } }
+    pub fn kick(&self, no: u64) { self.inner.control.kick_one(no); }
     pub fn request(&self) -> Option<Request> { self.inner.control.request() }
     pub fn answer(&self, no: u64, a: Answer) { self.inner.control.answer(no, a); }
 
@@ -245,7 +268,7 @@ impl Core {
 
     /// Versi baru yang dialognya perlu dimunculkan sendiri, juga bila jendelanya sedang tersembunyi.
     pub fn update_due(&self) -> Option<String> {
-        if self.guest().is_some() { return None; }
+        if !self.guests().is_empty() { return None; }
         let v = self.inner.view.lock().unwrap();
         v.update.as_ref().filter(|u| !u.later && u.step == Step::Offered && v.sessions == 0).map(|u| u.version.clone())
     }
@@ -270,6 +293,9 @@ impl Core {
         self.rt.spawn(async move {
             let step = |s: Step| i.edit(|v| if let Some(u) = &mut v.update { u.step = s; });
             step(Step::Getting(0));
+            let o = update::newest(o).await;
+            *i.offer.lock().unwrap() = Some(o.clone());
+            i.edit(|v| if let Some(u) = &mut v.update { u.version = o.version.clone(); });
             let file = match update::download(&o, |p| step(Step::Getting(p))).await {
                 Ok(f) => f,
                 Err(e) => { tracing::warn!("mengunduh pembaruan: {e:#}"); return step(Step::Failed("Unduhan gagal. Periksa koneksi internet, lalu coba lagi.".into())); }
@@ -359,12 +385,14 @@ async fn join_awake(i: &Arc<Inner>, to: To, pass: Pass) -> Result<()> {
 
 async fn join(i: &Arc<Inner>, to: To, pass: Pass) -> Result<()> {
     let node = i.viewer.lock().unwrap().clone().context("jaringan belum siap")?;
-    let label = to.label();
+    let (label, mut at) = (to.label(), None);
     let peer = match to {
         To::Peer(p) => p,
-        To::Typed(t) => match id::parse(&t) {
-            Some(n) => node.find(n).await?,
-            None => i.view.lock().unwrap().lan.iter().find(|p| p.name.eq_ignore_ascii_case(t.trim())).cloned().ok_or(Missing::NotHere)?,
+        // Alamat IP lebih dulu, karena 192.168.1.10 juga berisi sembilan angka.
+        To::Typed(t) => match (knock::parse(&t), id::parse(&t)) {
+            (Some(ip), _) => { at = Some(ip.to_string()); node.find_at(ip).await? }
+            (_, Some(n)) => node.find(n).await?,
+            _ => i.view.lock().unwrap().lan.iter().find(|p| p.name.eq_ignore_ascii_case(t.trim())).cloned().ok_or(Missing::NotHere)?,
         },
     };
     // Nama dari LAN lebih enak dibaca daripada ID yang diketik.
@@ -372,8 +400,8 @@ async fn join(i: &Arc<Inner>, to: To, pass: Pass) -> Result<()> {
     let key = peer.addr.id;
     // PC lain yang memakai nama atau ID yang sama tidak boleh menerima ketikan.
     if matches!(pass, Pass::Saved) && !i.view.lock().unwrap().prefs.has_login(key) { return Err(Refused(FORGOTTEN.into()).into()); }
-    let mut recent = Recent { label: title.clone(), target: peer.id.map_or_else(|| peer.name.clone(), id::show), key: None, macs: vec![] };
-    let (keep_login, by_login) = (!matches!(pass, Pass::Pin { save: false, .. }), matches!(pass, Pass::Saved));
+    let mut recent = Recent { label: title.clone(), target: at.or(peer.id.map(id::show)).unwrap_or_else(|| peer.name.clone()), key: None, macs: vec![] };
+    let (keep_login, by_login) = (pass.keeps(), matches!(pass, Pass::Saved));
     let me = i.view.lock().unwrap().prefs.name.clone();
     let (o, open) = (i.clone(), Arc::new(OnceLock::new()));
     let (k, target) = (i.clone(), recent.target.clone());
