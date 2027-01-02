@@ -242,11 +242,11 @@ async fn files_can_be_put_before_the_picture() {
         let to = at(&m.until(|n| matches!(n, News::Moving { .. })).await[0]);
         ((to - from) as f64 / t.elapsed().as_secs_f64(), m.rig.frames.try_iter().count())
     };
-    let (calm, _) = speed(&mut m).await;
+    let (calm, smooth) = speed(&mut m).await;
     m.rig.shared.rush.store(true, Relaxed);
     let (fast, frames) = speed(&mut m).await;
     assert!(fast > 600_000.0 && fast > calm, "biasa {calm:.0}, didahulukan {fast:.0} byte per detik");
-    assert!(frames > 8, "layar berhenti: {frames} gambar");
+    assert!(frames > 8, "layar berhenti: {frames} gambar, biasanya {smooth}; file {calm:.0} lalu {fast:.0} byte per detik");
 
     m.rig.link.down.store(true, Relaxed);
     m.until(|n| *n == News::Paused).await;

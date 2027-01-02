@@ -90,7 +90,7 @@ pub struct Spare {
 
 /// Batas bitrate video selama file didahulukan: layar tetap bisa dipakai, tidak lebih.
 pub const RUSH_VIDEO: u32 = 1_500_000;
-/// Yang tetap disisihkan untuk video saat itu, paling banyak seperdelapan laju sebelumnya.
+/// Yang tetap disisihkan untuk video saat itu; kurang dari ini bila laju sebelumnya sudah rendah.
 pub const RUSH_LEAST: u32 = 500_000;
 const SPARE_MIN: f64 = 8_000.0;
 const SPARE_MAX: f64 = 120_000_000.0;

@@ -23,6 +23,16 @@ advapi32.dll StartServiceCtrlDispatcherW
 advapi32.dll StartServiceW
 advapi32.dll SystemFunction036
 bcrypt.dll BCryptGenRandom
+crypt32.dll CertAddEncodedCertificateToStore
+crypt32.dll CertCloseStore
+crypt32.dll CertCreateCertificateChainEngine
+crypt32.dll CertFreeCertificateChain
+crypt32.dll CertFreeCertificateChainEngine
+crypt32.dll CertFreeCertificateContext
+crypt32.dll CertGetCertificateChain
+crypt32.dll CertOpenStore
+crypt32.dll CertSetCertificateContextProperty
+crypt32.dll CertVerifyCertificateChainPolicy
 dwmapi.dll DwmEnableBlurBehindWindow
 dwmapi.dll DwmGetWindowAttribute
 dwmapi.dll DwmIsCompositionEnabled
