@@ -23,7 +23,7 @@ Kendalikan PC Windows, Mac, atau Linux dari komputer lain atau HP Android. Ditul
 - **Tanpa server di jaringan lokal.** PC lain di jaringan yang sama ditemukan otomatis.
 - **Lewat internet** dengan P2P, atau relay di [server milik sendiri](docs/server.md) bila P2P tidak bisa.
 - **Transfer file dan folder** dari kedua sisi, dua arah sekaligus, lengkap dengan sisa waktunya. Layar tetap lancar selama
-  file berjalan.
+  file berjalan, atau file yang didahulukan bila Anda memilihnya.
 - **Salin-tempel antar komputer.** Teks dan gambar yang disalin di satu komputer bisa langsung ditempel di yang lain.
 - **Teks tetap tajam** di jaringan lambat; yang dikurangi fps, bukan ketajaman.
 - **Tetap siap di latar belakang.** Jendela yang ditutup menyisakan ikon di dekat jam, dan PC tetap bisa dikendalikan.
@@ -52,7 +52,8 @@ Aplikasinya belum ditandatangani, jadi sistem akan memberi peringatan saat perta
 - **Android:** FalDesk belum ada di Play Store. Di Android terbaru, aplikasi dari pengembang yang belum terdaftar di
   Google mungkin perlu diizinkan dulu lewat Opsi pengembang.
 
-FalDesk menawarkan versi baru sendiri saat dibuka (mulai versi 0.2.0).
+FalDesk menawarkan versi baru sendiri (mulai versi 0.2.0). Sejak 0.7.1 tawarannya muncul walau FalDesk tidak pernah ditutup,
+bisa dimatikan dengan **Jangan tampilkan lagi**, dan versi baru bisa dicari sendiri lewat **Cek pembaruan** di Pengaturan.
 
 Untuk menghapus di Windows, buka Setelan Windows, **Aplikasi**, cari FalDesk, lalu pilih **Hapus instalan**. FalDesk yang masih
 terbuka ditutup sendiri, dan yang dipasangnya di Windows ikut dihapus. Bila dulu memilih **Pakai tanpa memasang**, FalDesk tidak ada di daftar itu; pilih **Keluar** dari
@@ -81,6 +82,10 @@ dan Android sejak 0.5.0), dan komputer tujuan harus mengizinkan **Mengendalikan*
 Orang di komputer yang dikendalikan juga bisa mengirim: pilih **Kirim file** di jendela utama FalDesk, atau seret file atau
 folder ke sana. Yang mengendalikan melihat nama dan ukurannya dulu, lalu memilih **Terima** atau menolaknya; di Mac lewat
 tombol **File**, dan di HP dengan mengetuk kabarnya. Ini perlu FalDesk 0.6.0 atau lebih baru di kedua sisi.
+
+Biasanya file hanya memakai sisa jaringan, supaya layar tetap lancar. Bila file lebih penting, pilih **File**, lalu
+**Prioritaskan transfer file**. Selama file dari komputer tujuan berjalan, gerakan di layarnya jadi lebih patah-patah. Pilihan ini
+bisa diubah di tengah kiriman, berlaku sampai sesinya ditutup, dan perlu FalDesk 0.7.1 atau lebih baru di kedua sisi.
 
 **Salin-tempel.** Salin teks atau gambar di satu komputer, lalu tempel di yang lain seperti biasa. Isinya hanya berpindah
 selama jendela sesinya sedang dipakai, dan hanya bila boleh **Mengendalikan**. Dari HP, pilih **Tempel** untuk menempelkan

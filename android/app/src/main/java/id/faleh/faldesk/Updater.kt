@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.widget.Toast
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -22,7 +23,18 @@ class Updater(private val activity: Activity) {
         set(value) { field = value; if (!value) offer() }
 
     private var version: String? = null
-    private var asked = false
+    /** Versi yang sudah ditawarkan sejak FalDesk dibuka. */
+    private var asked: String? = null
+
+    /** Pengguna sendiri yang memeriksa, jadi jawabannya selalu ditampilkan. */
+    private var checking = false
+
+    /** Versi baru tidak ditawarkan sendiri; masih bisa dicek dari Pengaturan. */
+    var quiet: Boolean
+        get() = store.getBoolean(QUIET, false)
+        set(value) = store.edit().putBoolean(QUIET, value).apply()
+    private val store get() = activity.getSharedPreferences("pembaruan", Activity.MODE_PRIVATE)
+
     private var dialog: AlertDialog? = null
 
     /** Sudah terunduh, tinggal menunggu izin memasang. */
@@ -32,26 +44,36 @@ class Updater(private val activity: Activity) {
         val value = text.substringAfter('\t')
         when (text.substringBefore('\t')) {
             "ada" -> { version = value; offer() }
+            "terbaru" -> answer("FalDesk sudah versi terbaru.")
+            "gagalcek" -> answer("Tidak bisa memeriksa. Periksa koneksi internet.")
             "unduh" -> dialog?.setMessage("Mengunduh, $value%")
             "siap" -> { dialog?.dismiss(); ready = true; if (allowed()) install() else askPermission() }
-            "gagal" -> { dialog?.dismiss(); show(value, "Coba lagi", ::download) }
+            "gagal" -> { dialog?.dismiss(); show(value, "Coba lagi", action = ::download) }
         }
     }
 
     /** Sepulang dari halaman izin, pemasangan langsung dilanjutkan. */
     fun resume() { if (ready && allowed()) install() }
 
+    fun check() { checking = true; say("Memeriksa versi baru..."); Core.checkUpdate() }
+
+    private fun answer(text: String) { if (checking) say(text); checking = false }
+    private fun say(text: String) = Toast.makeText(activity, text, Toast.LENGTH_SHORT).show()
+
     private fun offer() {
-        if (busy || asked || version == null) return
-        asked = true
+        if (busy || version == null || !checking && (quiet || asked == version)) return
+        asked = version
+        checking = false
         val now = activity.packageManager.getPackageInfo(activity.packageName, 0).versionName
-        show("Yang terpasang versi $now.", "Perbarui", ::download)
+        show("Yang terpasang versi $now.", "Perbarui", mute = !quiet, ::download)
     }
 
-    private fun show(message: String, yes: String, action: () -> Unit) {
+    /** [mute]: dengan tombol untuk tidak ditawari lagi. */
+    private fun show(message: String, yes: String, mute: Boolean = false, action: () -> Unit) {
         if (activity.isFinishing || activity.isDestroyed) return
         dialog = AlertDialog.Builder(activity).setTitle("FalDesk $version tersedia").setMessage(message)
-            .setPositiveButton(yes) { _, _ -> action() }.setNegativeButton("Nanti", null).show()
+            .setPositiveButton(yes) { _, _ -> action() }.setNegativeButton("Nanti", null)
+            .apply { if (mute) setNeutralButton("Jangan tampilkan lagi") { _, _ -> quiet = true } }.show()
     }
 
     private fun download() {
@@ -68,9 +90,11 @@ class Updater(private val activity: Activity) {
     private fun install() {
         ready = false
         val open = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://${activity.packageName}.apk/${ApkProvider.NAME}"), "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        try { activity.startActivity(open) } catch (_: ActivityNotFoundException) { show("HP ini tidak punya pemasang aplikasi. Unduh dari faldesk.faleh.id.", "Coba lagi", ::install) }
+        try { activity.startActivity(open) } catch (_: ActivityNotFoundException) { show("HP ini tidak punya pemasang aplikasi. Unduh dari faldesk.faleh.id.", "Coba lagi", action = ::install) }
     }
 }
+
+private const val QUIET = "diam"
 
 /** Meminjamkan APK yang sudah diperiksa ke pemasang Android, gambar yang disalin di PC ke aplikasi tempat menempelnya, dan hanya itu. */
 class ApkProvider : ContentProvider() {

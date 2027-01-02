@@ -41,22 +41,21 @@ fn source() -> Option<(String, Box<dyn Fn(&str) -> String + Send>)> {
     Some((format!("{RELEASES}/latest/download/versi.json"), Box::new(|v| format!("{RELEASES}/download/v{v}"))))
 }
 
-/// Mencari versi baru saat aplikasi dibuka, lalu beberapa jam sekali. Selesai
-/// begitu ada yang ditemukan.
-pub async fn wait_for_new() -> Offer {
+/// Mencari versi baru saat aplikasi dibuka, lalu tiap jam, supaya yang tidak pernah
+/// ditutup pun tahu. `on` bisa dipanggil lagi untuk versi yang sama.
+pub async fn watch(on: impl Fn(Offer)) {
     // Sisa unduhan sebelumnya, termasuk yang baru saja dipasang.
     if let Ok(d) = folder() { let _ = std::fs::remove_dir_all(d); }
     loop {
         let again = match check().await {
-            Ok(Some(o)) => return o,
-            Ok(None) => Duration::from_secs(6 * 3600),
+            Ok(o) => { if let Some(o) = o { on(o); } Duration::from_secs(3600) }
             Err(e) => { tracing::debug!("memeriksa versi baru: {e:#}"); Duration::from_secs(1800) }
         };
         sleep(again).await;
     }
 }
 
-async fn check() -> Result<Option<Offer>> {
+pub async fn check() -> Result<Option<Offer>> {
     let Some((manifest, files)) = source() else { return Ok(None) };
     let body = timeout(SILENCE, async {
         let mut r = https()?.get(manifest).send().await?.error_for_status()?;

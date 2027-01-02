@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow};
 use rf_media::window::{Act, Bar, Click, Lane, Tone, VideoSize, Window, Wish};
 use rf_net::Node;
 use rf_proto::msg::{Input, Mac};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, atomic::Ordering::Relaxed, mpsc};
 use std::thread;
 use tokio::sync::oneshot;
 
@@ -39,7 +39,7 @@ pub async fn run(node: &Node, to: Target, title: String, opened: impl FnOnce(boo
                 }
                 b.set("Terhubung", Tone::Good);
             }
-            Status::Access { input, files, dark, macs, .. } => { b.set_access(input, files, dark); known(macs); }
+            Status::Access { input, files, dark, macs, rush, .. } => { b.set_access(input, files, dark); b.set_rush(rush.then(|| s.rush.load(Relaxed))); known(macs); }
             Status::Live { rtt, route } => b.set(&format!("{route}  {} ms", rtt.as_millis().max(1)), Tone::Good),
             Status::Lost(e) => {
                 tracing::warn!("koneksi terputus: {e}");
@@ -69,6 +69,7 @@ fn transfers(shared: &Shared, bar: &Bar, window: &Arc<OnceLock<Window>>, keys: t
     let (wish, wishes) = tokio::sync::mpsc::unbounded_channel();
     let (knobs, place) = (Arc::<files::Knobs>::default(), Arc::new(Mutex::new(None)));
     let (b, w, p) = (bar.clone(), window.clone(), place.clone());
+    let (rush, bar) = (shared.rush.clone(), bar.clone());
     let news = move |l, n: News| {
         if let News::Done { place: Some(at), .. } = &n { *p.lock().unwrap() = Some(at.clone()); }
         b.set_moving(l, n.shown());
@@ -81,6 +82,7 @@ fn transfers(shared: &Shared, bar: &Bar, window: &Arc<OnceLock<Window>>, keys: t
         Click::Front(on) => { front.send_replace(on); }
         Click::Wish(w) => { let _ = wish.send(w); }
         Click::Dark(on) => if let Some(k) = keys.upgrade() { let _ = k.send(Input::Dark(on)); },
+        Click::Rush(on) => { rush.store(on, Relaxed); bar.set_rush(Some(on)); }
         // Yang diambil ada di PC ini; yang dikirim ada di sana.
         Click::Act(Lane::Get, Act::Show) => if let Some(p) = &*place.lock().unwrap() { files::reveal(p); },
         Click::Act(Lane::Send, Act::Show) => { let _ = wish.send(Wish::Reveal); }
@@ -152,7 +154,7 @@ fn open(title: &str, size: (u32, u32), bar: Bar, slot: Arc<OnceLock<Window>>, (k
             Show::Frame(f) if need_key && !f.key => {}
             Show::Frame(f) => {
                 need_key = w.show(&f.data, f.ts_us).inspect_err(|e| tracing::warn!("minta keyframe: {e:#}")).is_err();
-                if need_key { shared.need_key.store(true, std::sync::atomic::Ordering::Relaxed); }
+                if need_key { shared.need_key.store(true, Relaxed); }
             }
         }
     }

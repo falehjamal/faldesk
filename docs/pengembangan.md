@@ -42,13 +42,19 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   pesan baru hanya dikirim ke pihak yang sudah mengumumkan bahwa ia mengenalnya, seperti `Input::Text`.
 - **Kata dari keyboard HP bisa berubah selama ditulis**, sedangkan PC hanya mengenal ketikan. `Draft` di `Typing.kt`
   menghapus dan mengetik ulang seperlunya, dan klik atau tombol panah mengakhiri kata itu.
-- **Pembaruan dibaca dari `versi.json` di rilis terbaru** (`update.rs`), saat dibuka lalu tiap 6 jam. Unduhan hanya
+- **Pembaruan dibaca dari `versi.json` di rilis terbaru** (`update.rs`), saat dibuka lalu tiap jam. Unduhan hanya
   dipasang bila ukuran dan SHA-256-nya cocok. Windows memakai pemasang yang sama dengan pemasangan biasa, Mac menukar
   paket aplikasinya (`mac.rs`), dan Android menyerahkannya ke pemasang sistem. Kepercayaannya sama dengan unduhan
   pertama: HTTPS ke GitHub.
 - **File hanya memakai sisa jaringan** (`Spare` di `rate.rs`). Ia mundur di antrean 15 ms, sebelum video terganggu, dan
   menunggu selama masih ada video yang antre di host. Di jaringan yang penuh oleh video, file tetap maju sekitar 20 KB
   per detik.
+- **File bisa didahulukan** (`ToHost::Rush`, `rush` di `Spare`). File lalu baru mundur di antrean 40 ms, tidak menunggu video, dan
+  host membatasi videonya 0,5 sampai 1,5 Mbps selama ada file yang keluar. Ambang 40 ms sama dengan ambang `RateController`, jadi video yang
+  mengalah lebih dulu. Laju video sebelumnya diingat, supaya layar langsung tajam lagi sesudahnya. Pilihannya milik viewer, hidup
+  selama sesi, dan dikirim ulang setelah menyambung ulang.
+- **Dialog versi baru memunculkan jendelanya sendiri**, sekali untuk tiap versi dan tidak di tengah sesi, karena FalDesk bisa
+  berhari-hari hanya di baki. Yang memilih tidak ditawari lagi tetap melihat tombolnya di jendela utama.
 - **Tiap kiriman file punya aliran QUIC sendiri di sambungan sesi** (`files.rs`), jadi ikut jalur P2P, enkripsi, dan
   izinnya. Yang boleh mengendalikan boleh memindahkan file; yang hanya melihat tidak.
 - **Kiriman dilanjutkan dari byte terakhir** setelah sesinya tersambung lagi. Penerima mengingat bagian yang sudah tiba,
@@ -220,7 +226,7 @@ faldesk-cli bench --kbps 8000 --file 5
 ```
 
 `--file` mengambil file dari host selama layar bergulir, dan `--back` mengirimnya ke arah sebaliknya. Folder tujuan bisa
-diganti dengan `FALDESK_DOWNLOADS`. `--both` menjalankan kedua arah sekaligus.
+diganti dengan `FALDESK_DOWNLOADS`. `--both` menjalankan kedua arah sekaligus, dan `--rush` mendahulukan filenya.
 
 Potret semua keadaan antarmuka dengan data contoh, hanya di build pengembangan:
 
@@ -259,6 +265,17 @@ Menggulir sambil mengambil file dari host:
 | 8 Mbps, 1% paket hilang | 58 fps | 54 fps | 0,5 MB per detik |
 | 8 Mbps, 1% paket hilang, dua arah | 58 fps | 55 fps | ambil 0,4 dan kirim 0,7 MB per detik |
 | 1,5 Mbps, RTT 40 ms | 27 fps | 23 fps | di bawah 0,1 MB per detik |
+
+Mengambil file dari host, biasa dan didahulukan (`--rush`, versi 0.7.1):
+
+| Jaringan | Biasa | Didahulukan |
+|---|---|---|
+| 8 Mbps, 1% paket hilang, 5 MB | 10-14 detik, 54 fps | 6,6 detik, 30 fps |
+| 50 Mbps, RTT 80 ms, 20 MB | 7,0 detik, 50 fps | 6,1 detik, 28 fps |
+| 1,5 Mbps, RTT 40 ms, 1 MB | lebih dari 20 detik, 25 fps | 10 detik, 13 fps |
+| Satu PC, tanpa batas, 300 MB | 6,7 detik, 59 fps | 6,3 detik, 41 fps |
+
+Yang terakhir dibatasi prosesor, bukan jaringan. Selama didahulukan, delay layar p95 naik sampai 140-255 ms di tiga jaringan pertama.
 
 ### Di CPU (Linux dan Windows 7)
 
@@ -344,4 +361,6 @@ tepat saat yang lama pergi melihat layar dalam 0,06-0,15 detik di keduanya.
 - PIN acak tiap kali aplikasi dibuka. Kunci identitas disimpan di `%LOCALAPPDATA%\FalDesk` tanpa enkripsi tambahan, jadi
   siapa pun yang bisa menyalin `viewer.key` dari akun Windows itu bisa memakai login yang tersimpan.
 - APK ditandatangani dengan kunci sendiri, tapi pengembangnya belum terdaftar di Google.
+- File yang didahulukan baru diukur dengan jaringan tiruan di satu PC, belum di WiFi atau internet sungguhan. Pilihannya di menu Mac,
+  Linux, dan Android belum dicoba di perangkatnya.
 - Exe dan dmg belum ditandatangani. Windows memberi peringatan, dan Mac menolak sampai diizinkan di Privacy & Security.

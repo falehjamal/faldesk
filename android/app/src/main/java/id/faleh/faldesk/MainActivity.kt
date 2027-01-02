@@ -114,7 +114,7 @@ class MainActivity : Activity() {
             Event.Size -> { size = text.split('x').let { (w, h) -> w.toInt() to h.toInt() }; session?.resize(size) }
             Event.Connected -> { busy(false, ""); if (session == null) open(); session?.say("Terhubung") }
             Event.Live -> session?.say(text)
-            Event.Access -> text.split(' ').let { dark = if ("gelap" in it) true else if ("terang" in it) false else null; files.canMove = "file" in it; session?.access("kendali" in it, "file" in it, "clip" in it) }
+            Event.Access -> text.split(' ').let { dark = if ("gelap" in it) true else if ("terang" in it) false else null; files.canMove = "file" in it; files.rush = if ("utama" in it) true else if ("biasa" in it) false else null; session?.access("kendali" in it, "file" in it, "clip" in it) }
             Event.Files -> files.on(text)
             Event.Clip -> clip.on(text)
             Event.Lost -> session?.say("Terputus, menyambung ulang...")
@@ -207,12 +207,14 @@ class MainActivity : Activity() {
 
     private fun settings() {
         val code = EditText(this).apply { hint = "Kode server"; setText(Core.serverCode()); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_FLAG_MULTI_LINE }
+        val tell = CheckBox(this).apply { text = "Beri tahu bila ada versi baru"; isChecked = !updater.quiet; setOnCheckedChangeListener { _, on -> updater.quiet = !on } }
         val dialog = AlertDialog.Builder(this)
             .setTitle("Pengaturan")
             .setMessage("Hanya perlu diisi bila memakai server FalDesk sendiri. Kosongkan untuk memakai server bawaan.\n\nFalDesk ${packageManager.getPackageInfo(packageName, 0).versionName}")
-            .setView(FrameLayout(this).apply { setPadding(dp(20), 0, dp(20), 0); addView(code) })
+            .setView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), 0, dp(20), 0); addView(code); addView(tell) })
             .setPositiveButton("Simpan", null)
             .setNegativeButton("Batal", null)
+            .setNeutralButton("Cek pembaruan") { _, _ -> updater.check() }
             .show()
         // Kode yang salah tidak menutup dialognya.
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {

@@ -34,6 +34,9 @@ class Files(private val on: Activity, private val show: (String, Int) -> Unit, p
     /** Boleh mengendalikan, jadi boleh juga mengirim dan mengambil. Tawaran dari sana bisa dijawab tanpa itu. */
     var canMove = false
 
+    /** Transfer didahulukan daripada layar atau tidak; `null` bila PC tujuan belum mengenalnya. */
+    var rush: Boolean? = null
+
     /** Aplikasi sedang terlihat; bila tidak, hasilnya dikabarkan lewat notifikasi. */
     var visible = true
     /** Dilanjutkan setelah izin penyimpanan diberikan. */
@@ -52,6 +55,7 @@ class Files(private val on: Activity, private val show: (String, Int) -> Unit, p
             add("Kirim file ke PC", ::pick)
             add("Ambil file dari PC") { store { Core.fetchFiles(false) } }
             add("Ambil folder dari PC") { store { Core.fetchFiles(true) } }
+            rush?.let { now -> menu.add("Prioritaskan transfer file").setCheckable(true).setChecked(now).setOnMenuItemClickListener { Core.rush(!now); rush = !now; true } }
         }.show()
     }
 

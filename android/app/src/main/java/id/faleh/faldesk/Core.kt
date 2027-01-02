@@ -34,6 +34,9 @@ object Core {
     /** `false` bila kodenya tidak lengkap. */
     external fun setServerCode(code: String): Boolean
 
+    /** Memeriksa versi baru sekarang juga; jawabannya lewat [Event.Update]. */
+    external fun checkUpdate()
+
     /** Mengunduh versi baru; kabarnya lewat [Event.Update]. */
     external fun download()
 
@@ -64,6 +67,9 @@ object Core {
 
     /** Menerima yang ditawarkan orang di PC tujuan. */
     external fun acceptFiles()
+
+    /** Mendahulukan transfer file daripada layar selama sesi ini, atau tidak lagi. */
+    external fun rush(on: Boolean)
 
     /** Menghitamkan monitor PC tujuan, atau menampilkannya lagi. */
     external fun darken(on: Boolean)

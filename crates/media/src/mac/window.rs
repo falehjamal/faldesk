@@ -3,7 +3,7 @@
 //!
 //! AppKit hanya boleh disentuh dari thread utama, jadi jendela disimpan di sana
 //! dan pihak lain memegang nomornya saja.
-use crate::bar::to_host;
+use crate::bar::{RUSH, to_host};
 pub use crate::bar::{Act, Bar, Click, LANES, Lane, Moving, Tone, VideoSize, Wish, offers, summary};
 use crate::h264;
 use crate::keys::{COMMAND, CONTROL, Keyboard, Wheel};
@@ -367,6 +367,9 @@ const ACT: isize = 10;
 /// Menghitamkan monitor di sana, atau menampilkannya lagi.
 const DARK: isize = 8;
 const LIGHT: isize = 9;
+/// Mendahulukan transfer file, atau tidak lagi.
+const FAST: isize = 6;
+const CALM: isize = 7;
 const ACTS: [(Lane, Act, &str); 6] = [
     (Lane::Get, Act::Accept, "Terima file itu"), (Lane::Get, Act::Refuse, "Tolak"), (Lane::Send, Act::Stop, "Batalkan pengiriman"),
     (Lane::Get, Act::Stop, "Batalkan pengambilan"), (Lane::Send, Act::Show, "Tunjukkan di komputer itu"), (Lane::Get, Act::Show, "Tunjukkan file"),
@@ -395,9 +398,10 @@ define_class!(
                 item.setTag(tag);
                 menu.addItem(&item);
             };
-            let (files, dark, now) = { let i = self.ivars().bar.0.lock().unwrap(); (i.files, i.dark, ACTS.map(|(l, a, _)| i.moving[l as usize].as_ref().is_some_and(|m| m.acts.contains(&a)))) };
+            let (files, dark, rush, now) = { let i = self.ivars().bar.0.lock().unwrap(); (i.files, i.dark, i.rush, ACTS.map(|(l, a, _)| i.moving[l as usize].as_ref().is_some_and(|m| m.acts.contains(&a)))) };
             for (n, on) in now.into_iter().enumerate() { if on { add(ACTS[n].2, ACT + n as isize); } }
             if files { for (n, t) in MENU.iter().enumerate() { add(t, n as isize); } }
+            if let Some(on) = rush.filter(|_| files) { if on { add(&format!("\u{2713} {RUSH}"), CALM) } else { add(RUSH, FAST) } }
             if let Some(on) = dark { if on { add("Tampilkan lagi layar di sana", LIGHT) } else { add("Hitamkan layar di sana", DARK) } }
             let below = if button.isFlipped() { button.bounds().size.height + 4.0 } else { -4.0 };
             menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, below), Some(button));
@@ -408,6 +412,7 @@ define_class!(
             let click = self.ivars().view.ivars().click.clone();
             match item.tag() {
                 n if n >= ACT => { let (l, a, _) = ACTS[(n - ACT) as usize]; click(Click::Act(l, a)); }
+                n @ (FAST | CALM) => click(Click::Rush(n == FAST)),
                 n @ (DARK | LIGHT) => click(Click::Dark(n == DARK)),
                 n @ (0 | 1) => crate::pick::choose_then(n == 1, "Kirim ke komputer tujuan", move |p| click(Click::Wish(Wish::Send(p)))),
                 n => click(Click::Wish(Wish::Fetch { folder: n == 3 })),

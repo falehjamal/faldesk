@@ -12,7 +12,7 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::sync::{Notify, mpsc::{UnboundedReceiver, unbounded_channel}, watch};
@@ -34,9 +34,10 @@ const CANCELLED: u32 = 1;
 const SUFFIX: &str = ".faldesk";
 
 /// Sambungan yang sedang hidup, dan jatah jaringannya. `clip`: host sedang berbagi
-/// clipboard; `gifts`: orang di host bisa menawarkan file.
+/// clipboard; `gifts`: orang di host bisa menawarkan file; `rush`: file didahulukan
+/// daripada layar, dan boleh berubah di tengah kiriman.
 #[derive(Clone)]
-pub struct Line { pub conn: Connection, pub budget: Arc<Budget>, pub clip: bool, pub gifts: bool }
+pub struct Line { pub conn: Connection, pub budget: Arc<Budget>, pub clip: bool, pub gifts: bool, pub rush: Arc<AtomicBool> }
 
 /// Nama yang sedang berjalan, byte yang sudah tersimpan di penerima, dan jumlah seluruhnya.
 pub(crate) type Tell<'a> = &'a (dyn Fn(&str, u64, u64) + Send + Sync);
@@ -157,11 +158,13 @@ impl<'a> Pace<'a> {
     fn rtt(&self) -> Duration { self.at.as_ref().map_or(Duration::from_millis(50), |p| p.rtt) }
 
     fn measure(&mut self, now: Instant, name: &str) {
+        self.spare.rush = self.line.rush.load(Relaxed);
         if now - self.measured.0 >= Duration::from_millis(100) {
             let (old, got) = (std::mem::replace(&mut self.at, path(&self.line.conn)), self.got());
             if old.map(|p| p.remote) != self.at.as_ref().map(|p| p.remote.clone()) { self.spare.path_changed(); }
             let speed = (got - self.measured.1) as f64 / (now - self.measured.0).as_secs_f64();
             self.spare.update(self.rtt(), speed, now);
+            tracing::debug!("file {:.0} KB/dtk, tiba {:.0} KB/dtk, rtt {:?}{}", self.spare.rate() / 1e3, speed / 1e3, self.rtt(), if self.spare.rush { ", didahulukan" } else { "" });
             self.line.budget.files.store(self.spare.room(self.rtt()) as u32, Relaxed);
             self.measured = (now, got);
         }
@@ -182,7 +185,7 @@ impl<'a> Pace<'a> {
             self.credit = (self.credit + rate * (now - self.last).as_secs_f64()).min(rate * 0.02);
             self.last = now;
             let full = self.sent - self.got() >= self.spare.room(self.rtt()) as u64;
-            let video = self.line.budget.backlog.load(Relaxed) > 0 && now - self.moved < TRICKLE;
+            let video = !self.spare.rush && self.line.budget.backlog.load(Relaxed) > 0 && now - self.moved < TRICKLE;
             if self.credit >= 0.0 && !full && !video { self.moved = now; break; }
             let nap = Duration::from_secs_f64((-self.credit / rate).clamp(0.001, 0.05));
             tokio::select! { _ = sleep(nap) => {}, r = self.heard.changed(), if full => r.context("terputus")? }
@@ -709,7 +712,7 @@ mod host {
     use crate::store;
     use rf_net::EndpointId;
     use std::collections::VecDeque;
-    use std::sync::{OnceLock, atomic::AtomicBool};
+    use std::sync::OnceLock;
     use tokio::sync::Mutex as Slot;
 
     /// Satu kiriman, untuk dibaca orang di PC ini. `stop`: ia yang memulainya, jadi ia juga bisa membatalkannya.

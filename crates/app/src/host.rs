@@ -19,7 +19,7 @@ use rf_net::{AbortOnDrop, Budget, Connection, Node, pair, path, read_msg, wake, 
 use rf_proto::files::hidden;
 use rf_proto::msg::{Input, System, ToHost, ToViewer};
 use rf_proto::pacer::Pacer;
-use rf_proto::rate::{RateController, Sample};
+use rf_proto::rate::{RUSH_LEAST, RUSH_VIDEO, RateController, Sample};
 use rf_proto::video::Packetizer;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
@@ -143,11 +143,14 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
     let _input = AbortOnDrop(tokio::spawn(async move { let _ = inputs(&l, &c, guest, real).await; }));
     // Di layar login FalDesk berjalan sebagai sistem: file dan clipboard siapa pun tidak boleh disentuh.
     let staffed = !control.login_only();
-    let _files = staffed.then(|| AbortOnDrop(tokio::spawn(files::serve(Line { conn: conn.clone(), budget, clip: true, gifts: true }, control.clone(), name))));
+    // Diminta viewer, dan hanya berlaku selama ada file yang dikirim dari sini.
+    let rush = Arc::new(AtomicBool::new(false));
+    let _files = staffed.then(|| AbortOnDrop(tokio::spawn(files::serve(Line { conn: conn.clone(), budget, clip: true, gifts: true, rush: rush.clone() }, control.clone(), name))));
     let mut told_access = None;
     let macs = wake::macs();
 
-    let mut rate = RateController::new(start_bps);
+    // `before`: laju video sebelum mengalah pada file, untuk dipakai lagi sesudahnya.
+    let (mut rate, mut before) = (RateController::new(start_bps), None);
     let (mut last, mut last_sent) = (Instant::now(), 0);
     let mut on = path(&conn).map(|p| { control.moved(&conn, p.route); p.remote });
     loop {
@@ -157,7 +160,7 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
         // Di Mac dan Wayland, mouse dan keyboard juga perlu izin sistemnya.
         let input = control.input() && permit::input();
         let access = (input, staffed && control.input() && clip::on(), control.dark(real));
-        if told_access != Some(access) { told_access = Some(access); let _ = live.to_viewer.send(ToViewer::Access { input, text: true, files: staffed, clip: access.1, gifts: staffed, dark: access.2, macs: macs.clone() }); }
+        if told_access != Some(access) { told_access = Some(access); let _ = live.to_viewer.send(ToViewer::Access { input, text: true, files: staffed, clip: access.1, gifts: staffed, dark: access.2, macs: macs.clone(), rush: staffed }); }
         match m {
             ToHost::Nack { frame, missing } => {
                 let mut o = live.out.lock().unwrap();
@@ -183,10 +186,17 @@ async fn session(conn: Connection, me: [u8; 32], source: Source, control: &Arc<C
                     received_bps,
                 };
                 (last, last_sent) = (Instant::now(), sent);
-                let new = rate.update(sample, last);
+                match (rush.load(Relaxed) && live.budget.files.load(Relaxed) > 0, before) {
+                    (true, None) => before = Some(rate.bps()),
+                    (false, Some(bps)) => (rate, before) = (RateController::new(bps), None),
+                    _ => {}
+                }
+                let mut new = rate.update(sample, last);
+                if let Some(bps) = before { new = rate.cap(RUSH_VIDEO).max(RUSH_LEAST.min(bps / 8)); }
                 live.budget.video.store(new, Relaxed);
                 tracing::debug!("laju {} kbps, terkirim {} kbps, tiba {} kbps, rtt {:?}, loss {:.1}%", new / 1000, sample.sent_bps / 1000, received_bps / 1000, sample.rtt, sample.loss * 100.0);
             }
+            ToHost::Rush(on) => rush.store(on, Relaxed),
             ToHost::PairStart { .. } | ToHost::PairConfirm { .. } | ToHost::Enter { .. } | ToHost::Wake { .. } => bail!("pesan pairing di tengah sesi"),
         }
     }

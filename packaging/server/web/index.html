@@ -179,6 +179,13 @@ footer { padding-top: 20px; border-top: 1px solid var(--line); color: var(--dim)
 	<footer>Gratis dan open source. <a href="https://github.com/falehjamal/faldesk">Kode sumber di GitHub</a></footer>
 </main>
 <script>
+// Tombol untuk sistem pengunjung ditaruh paling depan, yang juga berarti diwarnai. Yang tidak dikenal,
+// misalnya iPhone, tetap melihat urutan biasa.
+const pakai = navigator.userAgent, lama = /Windows NT 6\.[1-3]/.test(pakai);
+const sentuh = /iPhone|iPad|iPod/.test(pakai) || /Macintosh/.test(pakai) && navigator.maxTouchPoints > 1;
+const cocok = sentuh ? "" : /Android/.test(pakai) ? "apk" : /Windows NT/.test(pakai) ? "exe" : /Macintosh/.test(pakai) ? "dmg" : /Linux/.test(pakai) ? "deb" : "";
+const tombol = cocok && document.querySelector(`.get a[href$="FalDesk.${cocok}"]`);
+if (tombol) { tombol.hidden = false; tombol.parentNode.prepend(tombol); }
 // Tombolnya selalu menuju rilis terbaru, jadi nomornya juga ditanyakan saat dibuka.
 // Bila GitHub tidak menjawab, tulisannya tetap "Versi terbaru".
 fetch("https://api.github.com/repos/falehjamal/faldesk/releases/latest")
@@ -189,6 +196,10 @@ fetch("https://api.github.com/repos/falehjamal/faldesk/releases/latest")
 		// Yang belum ada di rilis terbaru tidak ditawarkan.
 		const ada = new Set((r.assets || []).map(a => a.name));
 		for (const e of document.querySelectorAll("[data-berkas]")) e.hidden = !ada.has(e.dataset.berkas);
+		if (lama && ada.has("FalDesk-Win7.exe")) {
+			tombol.href = tombol.href.replace("FalDesk.exe", "FalDesk-Win7.exe");
+			tombol.querySelector("span").firstChild.data = "Unduh untuk Windows 7 dan 8";
+		}
 	})
 	.catch(() => {});
 </script>

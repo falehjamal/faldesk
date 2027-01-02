@@ -39,7 +39,7 @@ pub enum Act { Stop, Show, Accept, Refuse }
 
 /// Klik yang bukan input untuk PC tujuan.
 #[derive(Debug, Clone)]
-pub enum Click { Wish(Wish), Act(Lane, Act), /** Jendelanya mulai atau berhenti dipakai. */ Front(bool), /** Menghitamkan monitor PC tujuan, atau menampilkannya lagi. */ Dark(bool) }
+pub enum Click { Wish(Wish), Act(Lane, Act), /** Jendelanya mulai atau berhenti dipakai. */ Front(bool), /** Menghitamkan monitor PC tujuan, atau menampilkannya lagi. */ Dark(bool), /** Mendahulukan transfer file daripada layar, atau tidak lagi. */ Rush(bool) }
 
 /// Kabar satu jalur transfer. `brief`: versi pendeknya, bila tempatnya sempit atau
 /// kedua jalurnya sibuk. `part`: 0 sampai 1 selama berjalan.
@@ -47,6 +47,9 @@ pub enum Click { Wish(Wish), Act(Lane, Act), /** Jendelanya mulai atau berhenti 
 pub struct Moving { pub text: String, pub brief: String, pub tone: Tone, pub part: Option<f32>, pub acts: &'static [Act] }
 
 pub type Moves = [Option<Moving>; 2];
+
+/// Pilihan di menu File yang mendahulukan transfer daripada layar.
+pub const RUSH: &str = "Prioritaskan transfer file";
 
 /// Kabar kedua jalur dalam satu baris, untuk tampilan yang hanya punya satu.
 pub fn summary(m: &Moves) -> String {
@@ -57,7 +60,7 @@ pub fn offers(m: &Moves, a: Act) -> bool { m.iter().flatten().any(|m| m.acts.con
 
 // Di macOS nama sudah ada di judul jendela, dan Android punya tampilan sendiri.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) struct Info { pub name: String, pub status: String, pub tone: Tone, pub view_only: bool, pub files: bool, pub dark: Option<bool>, pub moving: Moves }
+pub(crate) struct Info { pub name: String, pub status: String, pub tone: Tone, pub view_only: bool, pub files: bool, pub dark: Option<bool>, pub rush: Option<bool>, pub moving: Moves }
 
 /// Yang ditampilkan jendela sesi. Boleh diubah dari thread mana pun, lalu
 /// `Window::refresh`.
@@ -65,10 +68,12 @@ pub(crate) struct Info { pub name: String, pub status: String, pub tone: Tone, p
 pub struct Bar(pub(crate) Arc<Mutex<Info>>);
 
 impl Bar {
-    pub fn new(name: &str) -> Self { Self(Arc::new(Mutex::new(Info { name: name.into(), status: String::new(), tone: Tone::Good, view_only: false, files: false, dark: None, moving: [None, None] }))) }
+    pub fn new(name: &str) -> Self { Self(Arc::new(Mutex::new(Info { name: name.into(), status: String::new(), tone: Tone::Good, view_only: false, files: false, dark: None, rush: None, moving: [None, None] }))) }
     pub fn set(&self, status: &str, tone: Tone) { let mut i = self.0.lock().unwrap(); (i.status, i.tone) = (status.into(), tone); }
     /// `files`: PC tujuan mengenal transfer file; `dark`: monitornya sedang hitam atau tidak, `None` bila tidak bisa.
     pub fn set_access(&self, input: bool, files: bool, dark: Option<bool>) { let mut i = self.0.lock().unwrap(); (i.view_only, i.files, i.dark) = (!input, input && files, dark); }
+    /// File didahulukan atau tidak; `None` bila PC tujuan belum mengenalnya.
+    pub fn set_rush(&self, on: Option<bool>) { self.0.lock().unwrap().rush = on; }
     pub fn set_moving(&self, l: Lane, m: Option<Moving>) { self.0.lock().unwrap().moving[l as usize] = m; }
 }
 

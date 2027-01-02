@@ -16,7 +16,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
-pub struct Plan { pub spec: Spec, pub secs: u64, pub cut_secs: u64, /** Transfer sebesar ini selama layar bergulir. */ pub file_mb: u64, /** Dari viewer ke host. */ pub back: bool, /** Dua arah sekaligus. */ pub both: bool }
+pub struct Plan { pub spec: Spec, pub secs: u64, pub cut_secs: u64, /** Transfer sebesar ini selama layar bergulir. */ pub file_mb: u64, /** Dari viewer ke host. */ pub back: bool, /** Dua arah sekaligus. */ pub both: bool, /** File didahulukan daripada layar. */ pub rush: bool }
 
 struct Seen { shots: Vec<(u64, u64)>, sharpness: f64 }
 
@@ -44,6 +44,7 @@ pub async fn run(plan: Plan) -> Result<()> {
 
     let (show, frames) = mpsc::sync_channel::<Show>(SHOW_QUEUE);
     let shared = Shared::default();
+    shared.rush.store(plan.rush, Relaxed);
     let s = shared.clone();
     let painter = std::thread::spawn(move || paint(frames, &s, active));
     let (input, mut input_rx) = tokio::sync::mpsc::unbounded_channel();

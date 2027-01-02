@@ -10,7 +10,7 @@ mod theme;
 mod tray;
 
 use crate::control::{Answer, Request, Source};
-use crate::core::{Core, Join, Net, Step, To, View};
+use crate::core::{Check, Core, Join, Net, Step, To, View};
 use crate::files::Move;
 use crate::words::{pasted, to_share};
 use crate::store::{self, Look, Prefs};
@@ -99,7 +99,7 @@ impl Face {
 
     /// Saat pengendali gagal dimulai: hanya pesan kesalahannya.
     fn broken(e: &str) -> Self {
-        let view = View { prefs: Prefs::load(), server: None, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, waking: false, note: None, broken: Some(e.into()), sessions: 0, update: None, helper: Default::default() };
+        let view = View { prefs: Prefs::load(), server: None, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, waking: false, note: None, broken: Some(e.into()), sessions: 0, update: None, check: Check::Idle, helper: Default::default() };
         Self { view, pin: "------".into(), open: false, input: false, guest: None, known: vec![], blind: false, mute: false, request: None }
     }
 }
@@ -127,6 +127,8 @@ struct App {
     logo: egui::TextureHandle,
     /// Dialog "masih ada sesi" saat FalDesk mau berhenti.
     leaving: bool,
+    /// Versi baru yang jendelanya sudah dimunculkan.
+    announced: Option<String>,
     /// Sudah pasti berhenti: penutupan jendela tidak dicegah lagi.
     quitting: bool,
     /// Permintaan izin yang jendelanya sudah dimunculkan dan sejak kapan, serta pilihan "selalu izinkan"-nya.
@@ -175,7 +177,7 @@ impl App {
         #[cfg(not(windows))]
         if let Ok(core) = &core { core.can_show_requests(); }
         if let Ok(core) = &core { theme::set_look(ctx, core.view().prefs.look); }
-        Self { core, typed: String::new(), ask: None, edit: None, copied: None, logo: logo(ctx), leaving: false, quitting: false, asked: (0, Instant::now()), always: false, #[cfg(windows)] desk, #[cfg(windows)] wish, #[cfg(debug_assertions)] shots }
+        Self { core, typed: String::new(), ask: None, edit: None, copied: None, logo: logo(ctx), leaving: false, announced: None, quitting: false, asked: (0, Instant::now()), always: false, #[cfg(windows)] desk, #[cfg(windows)] wish, #[cfg(debug_assertions)] shots }
     }
 
     fn tell(&self, f: impl FnOnce(&Core)) { if let Ok(c) = &self.core { f(c); } }
@@ -287,7 +289,7 @@ impl App {
             ui.horizontal(|ui| { dot(ui, color); dim(ui, text); });
             if let Some(u) = f.view.update.as_ref().filter(|u| u.later) {
                 ui.add_space(12.0);
-                if button(ui, &format!("Perbarui ke {}", u.version), None, Kind::Quiet, vec2(ui.available_width(), 40.0), true).clicked() { self.tell(|c| c.postpone_update(false)); }
+                if button(ui, &format!("Perbarui ke {}", u.version), None, Kind::Quiet, vec2(ui.available_width(), 40.0), true).clicked() { self.tell(Core::show_update); }
             }
         });
     }
@@ -498,6 +500,8 @@ impl App {
             ui.add_space(6.0);
             field(ui, &mut e.name, "Nama yang dilihat PC lain", ui.available_width());
             ui.add_space(18.0);
+            self.updates(ui, f);
+            ui.add_space(18.0);
             say(ui, "Tetap siap", semi(13.5), i.text);
             ui.add_space(4.0);
             let ready = f.view.prefs.ready;
@@ -560,6 +564,28 @@ impl App {
             match self.core.as_ref().map(|c| c.apply(&e.name, &e.code)) { Ok(Err(x)) => e.error = Some(format!("{x:#}")), _ => close = true }
         }
         if !(close || m) { self.edit = Some(e); }
+    }
+
+    /// Memeriksa versi baru, dan apakah yang ditemukan ditawarkan lewat dialog.
+    fn updates(&self, ui: &mut Ui, f: &Face) {
+        let i = ink(ui);
+        say(ui, "Pembaruan", semi(13.5), i.text);
+        ui.add_space(6.0);
+        let size = vec2(ui.available_width(), 42.0);
+        if let Some(u) = &f.view.update {
+            if button(ui, &format!("Perbarui ke {}", u.version), None, Kind::Solid, size, true).clicked() { self.tell(Core::show_update); }
+        } else {
+            let busy = f.view.check == Check::Busy;
+            if button(ui, if busy { "Memeriksa..." } else { "Cek pembaruan" }, None, Kind::Quiet, size, !busy).clicked() { self.tell(Core::check_update); }
+            match f.view.check {
+                Check::Latest => { ui.add_space(4.0); say(ui, "FalDesk sudah versi terbaru.", regular(13.0), i.good); }
+                Check::Failed => { ui.add_space(4.0); say(ui, "Tidak bisa memeriksa. Periksa koneksi internet.", regular(13.0), i.bad); }
+                Check::Idle | Check::Busy => {}
+            }
+        }
+        ui.add_space(8.0);
+        let quiet = f.view.prefs.quiet_updates;
+        if toggle(ui, "Beri tahu bila ada versi baru", !quiet) { self.tell(|c| c.set_quiet_updates(!quiet)); }
     }
 
     /// Tetap bisa dihubungi setelah PC ini dinyalakan ulang atau terkunci.
@@ -649,12 +675,13 @@ impl App {
         if let Some(a) = answer.filter(|_| self.asked.1.elapsed() > Duration::from_millis(700)) { self.tell(|c| c.answer(r.no, a)); }
     }
 
-    /// Tidak muncul di tengah sesi atau selagi mengisi sesuatu.
+    /// Tidak muncul di tengah sesi atau selagi mengisi sesuatu, kecuali diminta.
     fn update_dialog(&mut self, ui: &Ui, f: &Face) {
         let Some(u) = f.view.update.as_ref().filter(|u| !u.later) else { return };
         if u.step == Step::Done { return self.quit(ui.ctx()); }
         let waiting = matches!(u.step, Step::Offered | Step::Failed(_));
-        if waiting && (f.guest.is_some() || f.view.sessions > 0 || self.ask.is_some() || self.edit.is_some()) { return; }
+        let active = f.guest.is_some() || f.view.sessions > 0;
+        if waiting && !u.asked && (active || self.ask.is_some() || self.edit.is_some()) { return; }
         let (mut later, mut go) = (false, false);
         let m = dialog("pembaruan", ui, |ui| {
             let i = ink(ui);
@@ -666,6 +693,7 @@ impl App {
                 Step::Installing | Step::Done if cfg!(windows) => ("Memasang. Jawab Ya bila Windows meminta izin.".into(), i.dim),
                 Step::Installing | Step::Done => (if cfg!(target_os = "linux") { "Memasang. Isi kata sandi bila diminta." } else { "Memasang..." }.into(), i.dim),
                 Step::Failed(m) => (m.clone(), i.bad),
+                Step::Offered if active => (format!("Yang terpasang versi {}. Memperbarui akan memutus sesi yang sedang berjalan.", crate::update::VERSION), i.warn),
                 Step::Offered => (format!("Yang terpasang versi {}. FalDesk akan tertutup sebentar, lalu terbuka lagi.", crate::update::VERSION), i.dim),
             };
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::top_down(Align::Min), |ui| {
@@ -676,13 +704,16 @@ impl App {
                     ui.add(egui::ProgressBar::new(p as f32 / 100.0).desired_height(6.0).fill(i.good));
                 }
             });
-            ui.add_space(20.0);
+            ui.add_space(12.0);
+            let quiet = f.view.prefs.quiet_updates;
+            if toggle(ui, "Jangan tampilkan lagi", quiet) { self.tell(|c| c.set_quiet_updates(!quiet)); }
+            ui.add_space(16.0);
             ui.horizontal(|ui| {
                 later |= button(ui, "Nanti", None, Kind::Quiet, vec2(167.0, 42.0), waiting).clicked();
                 go |= button(ui, if matches!(u.step, Step::Failed(_)) { "Coba lagi" } else { "Perbarui" }, None, Kind::Solid, vec2(167.0, 42.0), waiting).clicked();
             });
         });
-        if go { self.tell(Core::install_update); } else if waiting && (later || m) { self.tell(|c| c.postpone_update(true)); }
+        if go { self.tell(Core::install_update); } else if waiting && (later || m) { self.tell(Core::postpone_update); }
     }
 
     fn draw(&mut self, ui: &mut Ui, f: &Face) {
@@ -720,6 +751,14 @@ impl eframe::App for App {
             (self.asked, self.always) = ((r.no, Instant::now()), false);
             show();
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+        }
+        // FalDesk bisa berhari-hari hanya di baki, jadi jendelanya dimunculkan sendiri, sekali untuk tiap versi.
+        if let Some(v) = self.core.as_ref().ok().and_then(|c| c.update_due()).filter(|v| self.announced.as_ref() != Some(v)) {
+            self.announced = Some(v);
+            // Tanpa `Focus`, supaya ketikan di aplikasi lain tidak terputus. Dijadikan teratas sebentar
+            // menaikkannya ke depan; tanpa itu Windows menaruhnya di belakang yang sedang dipakai.
+            let level = egui::ViewportCommand::WindowLevel;
+            for c in [Visible(true), Minimized(false), level(egui::WindowLevel::AlwaysOnTop), level(egui::WindowLevel::Normal), egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)] { ctx.send_viewport_cmd(c); }
         }
         #[cfg(windows)]
         let asked = { if self.wish.show.swap(false, Relaxed) { show(); } self.wish.quit.swap(false, Relaxed) };

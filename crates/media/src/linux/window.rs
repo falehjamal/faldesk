@@ -1,6 +1,6 @@
 //! Jendela sesi dengan X11 langsung, juga di Wayland lewat XWayland: ringan, dan memberi
 //! kode tombol fisik. Bingkai berisi bilah kontrol di atas, dan jendela anak untuk video.
-use crate::bar::to_host;
+use crate::bar::{RUSH, to_host};
 pub use crate::bar::{Act, Bar, Click, LANES, Lane, Moving, Tone, VideoSize, Wish, offers};
 use crate::draw::{Canvas, Rect, Rgb, Type};
 use crate::keys::from_linux;
@@ -351,11 +351,19 @@ impl Session {
 
     // ------------------------------------------------------------ menu File
 
-    fn menu_size(&self) -> (i32, i32) { (MENU.iter().map(|t| self.plain.width(t)).max().unwrap_or(0) + self.p(32), self.p(ROW) * MENU.len() as i32 + self.p(8)) }
+    /// Yang dicentang memakai tanda di depannya; `None` bila PC tujuan tidak mengenalnya.
+    fn rush(&self) -> Option<bool> { self.bar.0.lock().unwrap().rush }
+    fn menu_items(&self) -> Vec<&'static str> { MENU.into_iter().chain(self.rush().map(|_| RUSH)).collect() }
+
+    fn menu_size(&self) -> (i32, i32) {
+        let all = self.menu_items();
+        // Di kanan ada tempat untuk tanda centangnya.
+        (all.iter().map(|t| self.plain.width(t)).max().unwrap_or(0) + self.p(if all.len() > MENU.len() { 60 } else { 32 }), self.p(ROW) * all.len() as i32 + self.p(8))
+    }
 
     fn menu_row(&self, x: i32, y: i32) -> Option<usize> {
         let (w, n) = (self.menu_size().0, (y - self.p(4)).div_euclid(self.p(ROW)));
-        ((0..w).contains(&x) && (0..MENU.len() as i32).contains(&n)).then_some(n as usize)
+        ((0..w).contains(&x) && (0..self.menu_items().len() as i32).contains(&n)).then_some(n as usize)
     }
 
     fn open_menu(&mut self) -> Result<()> {
@@ -384,11 +392,15 @@ impl Session {
         let (w, h) = self.menu_size();
         let mut c = Canvas::new(w, h, DOWN);
         c.fill(Rect { left: 1, top: 1, right: w - 1, bottom: h - 1 }, BACK);
-        for (n, t) in MENU.iter().enumerate() {
+        for (n, t) in self.menu_items().into_iter().enumerate() {
             let top = self.p(4) + n as i32 * self.p(ROW);
             let r = Rect { left: self.p(4), top, right: w - self.p(4), bottom: top + self.p(ROW) };
             if hot == Some(n) { c.round(r, self.p(6) as f32, HOVER); }
             self.plain.write(&mut c, t, self.p(16), r, TEXT);
+            if n == MENU.len() && self.rush() == Some(true) {
+                let (x, y, k) = ((w - self.p(22)) as f32, ((r.top + r.bottom) / 2) as f32, self.dpi as f32 / 96.0);
+                for (a, b) in [((-5.0, 0.0), (-1.5, 3.5)), ((-1.5, 3.5), (5.0, -4.0))] { c.line((x + a.0 * k, y + a.1 * k), (x + b.0 * k, y + b.1 * k), 1.6 * k, GOOD); }
+            }
         }
         self.put(id, &c)
     }
@@ -397,7 +409,8 @@ impl Session {
         let click = self.click.clone();
         match n {
             0 | 1 => crate::pick::choose_then(n == 1, "Kirim ke PC tujuan", move |p| click(Click::Wish(Wish::Send(p)))),
-            n => click(Click::Wish(Wish::Fetch { folder: n == 3 })),
+            2 | 3 => click(Click::Wish(Wish::Fetch { folder: n == 3 })),
+            _ => if let Some(on) = self.rush() { click(Click::Rush(!on)) },
         }
     }
 }

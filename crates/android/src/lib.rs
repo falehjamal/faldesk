@@ -78,6 +78,8 @@ impl App {
         if let Some(v) = version { self.tell(Event::Update, &format!("ada\t{v}")); }
     }
 
+    fn offered(&self, o: Offer) { *self.offer.lock().unwrap() = Some(o); self.tell_offer(); }
+
     /// Kabar transfer file, dipisah tab: keadaan jalur kirim, keadaan jalur ambil,
     /// persennya (atau -1), lalu kalimatnya. Keadaan: `tawaran` menunggu jawaban,
     /// `jalan` bisa dibatalkan, `selesai`, `gagal`, atau kosong.
@@ -157,9 +159,7 @@ extern "system" fn Java_id_faleh_faldesk_Core_start(mut env: JNIEnv, core: JObje
         let app = self::app()?;
         app.rt.spawn(network(app));
         app.rt.spawn(async move {
-            let o = update::wait_for_new().await;
-            *app.offer.lock().unwrap() = Some(o);
-            app.tell_offer();
+            update::watch(|o| if app.offer.lock().unwrap().as_ref() != Some(&o) { app.offered(o); }).await;
         });
         Ok(())
     });
@@ -261,6 +261,22 @@ extern "system" fn Java_id_faleh_faldesk_Core_setServerCode(mut env: JNIEnv, _: 
     ok as jboolean
 }
 
+/// Memeriksa versi baru sekarang juga. Jawabannya selalu datang: `ada`, `terbaru`, atau `gagalcek`.
+#[unsafe(no_mangle)]
+extern "system" fn Java_id_faleh_faldesk_Core_checkUpdate(_: JNIEnv, _: JObject) {
+    guard("memeriksa versi baru", || {
+        let app = app()?;
+        app.rt.spawn(async move {
+            match update::check().await {
+                Ok(Some(o)) => app.offered(o),
+                Ok(None) => app.tell(Event::Update, "terbaru\t"),
+                Err(e) => { tracing::warn!("memeriksa versi baru: {e:#}"); app.tell(Event::Update, "gagalcek\t"); }
+            }
+        });
+        Ok(())
+    });
+}
+
 /// Mengunduh versi yang ditawarkan; memasangnya urusan Kotlin.
 #[unsafe(no_mangle)]
 extern "system" fn Java_id_faleh_faldesk_Core_download(_: JNIEnv, _: JObject) {
@@ -339,6 +355,10 @@ extern "system" fn Java_id_faleh_faldesk_Core_stopFiles(_: JNIEnv, _: JObject, s
 /// Menerima yang ditawarkan orang di PC tujuan.
 #[unsafe(no_mangle)]
 extern "system" fn Java_id_faleh_faldesk_Core_acceptFiles(_: JNIEnv, _: JObject) { with_session("menerima file", |s| s.knobs.turn(Lane::Get, Act::Accept)); }
+
+/// Mendahulukan transfer file daripada layar, atau tidak lagi.
+#[unsafe(no_mangle)]
+extern "system" fn Java_id_faleh_faldesk_Core_rush(_: JNIEnv, _: JObject, on: jboolean) { with_session("mendahulukan file", |s| s.shared.rush.store(on != 0, Relaxed)); }
 
 /// Menghitamkan monitor PC tujuan, atau menampilkannya lagi.
 #[unsafe(no_mangle)]
@@ -482,7 +502,7 @@ async fn session(app: &'static App, to: &str, pass: Pass, shared: Shared, live: 
     let recent = Recent { target: peer.id.map_or_else(|| peer.name.clone(), id::show), label: peer.name, key: Some(key), macs: vec![] };
     let target = Target { addr: peer.addr, pass, me: app.me.clone() };
     let (show, frames) = mpsc::sync_channel(SHOW_QUEUE);
-    let s = shared.clone();
+    let (s, rushing) = (shared.clone(), shared.rush.clone());
     std::thread::Builder::new().name("tampil".into()).spawn(move || paint(app, frames, &s))?;
 
     // Gagal sebelum pernah tersambung langsung dikabarkan, tidak diulang.
@@ -495,10 +515,11 @@ async fn session(app: &'static App, to: &str, pass: Pass, shared: Shared, live: 
             live.store(true, Relaxed);
             app.tell(Event::Connected, "");
         }
-        Status::Access { input, text, files, clip, dark, macs } => {
+        Status::Access { input, text, files, clip, dark, macs, rush } => {
             app.edit_prefs(|p| { p.keep_macs(&recent.target, &macs); });
             knows_text.store(text, Relaxed);
-            let can: Vec<&str> = [("kendali", true), ("file", files), ("clip", clip), ("terang", dark == Some(false)), ("gelap", dark == Some(true))].into_iter().filter(|c| input && c.1).map(|c| c.0).collect();
+            let rushing = rushing.load(Relaxed);
+            let can: Vec<&str> = [("kendali", true), ("file", files), ("clip", clip), ("terang", dark == Some(false)), ("gelap", dark == Some(true)), ("biasa", rush && !rushing), ("utama", rush && rushing)].into_iter().filter(|c| input && c.1).map(|c| c.0).collect();
             app.tell(Event::Access, &can.join(" "));
         }
         Status::Live { rtt, route } => app.tell(Event::Live, &format!("{route}  {} ms", rtt.as_millis().max(1))),

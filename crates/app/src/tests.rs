@@ -68,11 +68,14 @@ async fn rig_with(viewer: SecretKey, spec: Spec, source: Source, control: Arc<Co
 struct Mover { rig: Rig, here: PathBuf, there: PathBuf, wish: UnboundedSender<Wish>, knobs: Arc<files::Knobs>, news: UnboundedReceiver<(Lane, News)> }
 
 impl Mover {
-    async fn new(spec: Spec, preset: Vec<PathBuf>) -> Self {
+    async fn new(spec: Spec, preset: Vec<PathBuf>) -> Self { Self::over(spec, preset, Duration::ZERO).await }
+
+    /// Dengan layar yang bergulir selama `scroll`.
+    async fn over(spec: Spec, preset: Vec<PathBuf>, scroll: Duration) -> Self {
         let (here, there) = (files::tests::folder(), files::tests::folder());
         let control = host_with(true);
         let _ = (control.files.dir.set(there.clone()), control.files.preset.set(preset));
-        let rig = rig_on(spec, Source::Synthetic(Duration::ZERO), control, pin("123456"), None).await;
+        let rig = rig_on(spec, Source::Synthetic(scroll), control, pin("123456"), None).await;
         let ((wish, wishes), (tell, news), knobs) = (unbounded_channel(), unbounded_channel(), Arc::<files::Knobs>::default());
         tokio::spawn(files::run(rig.shared.link.subscribe(), wishes, knobs.clone(), here.clone(), move |l, n| { let _ = tell.send((l, n)); }));
         Self { rig, here, there, wish, knobs, news }
@@ -213,6 +216,48 @@ async fn sending_and_fetching_run_at_the_same_time() {
     let seen = m.until(|n| matches!(n, News::Done { .. } | News::Failed(_))).await;
     assert_eq!(seen.last(), Some(&News::Done { what: "pergi.bin".into(), skipped: 0, place: None }));
     assert_eq!((names(&m.here), names(&m.there)), (vec!["datang.bin".to_string()], vec!["pergi (2).bin".to_string(), "pergi.bin".into()]));
+    std::fs::remove_dir_all(src).unwrap();
+}
+
+/// Mendahulukan file mempercepatnya di tengah kiriman, bertahan setelah menyambung ulang, dan layarnya tetap jalan.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_can_be_put_before_the_picture() {
+    let src = files::tests::folder();
+    std::fs::write(src.join("a.bin"), noise(60_000_000)).unwrap();
+    let mut m = Mover::over(Spec { kbps: 8_000, ..Default::default() }, vec![src.join("a.bin")], Duration::from_secs(600)).await;
+    until("host mengaku mengenalnya", || m.rig.status.try_iter().any(|s| matches!(s, Status::Access { rush: true, .. }))).await;
+    let line = m.rig.shared.link.borrow().clone().unwrap();
+    assert!(Arc::ptr_eq(&line.rush, &m.rig.shared.rush), "pilihan di jendela sesi tidak sampai ke pengiriman dari sini");
+    m.wish.send(Wish::Fetch { folder: false }).unwrap();
+    m.until(|n| matches!(n, News::Moving { done, .. } if *done > 200_000)).await;
+    // Laju video yang tiba di sini; layar contohnya bergulir terus, jadi biasanya memenuhi jaringan.
+    let speed = async |m: &mut Mover| {
+        let at = |n: &News| match n { News::Moving { done, .. } => *done, _ => panic!("{n:?}") };
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        while m.news.try_recv().is_ok() {}
+        let _ = m.rig.frames.try_iter().count();
+        let (t, from) = (Instant::now(), at(&m.until(|n| matches!(n, News::Moving { .. })).await[0]));
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        while m.news.len() > 1 { let _ = m.news.try_recv(); }
+        let to = at(&m.until(|n| matches!(n, News::Moving { .. })).await[0]);
+        ((to - from) as f64 / t.elapsed().as_secs_f64(), m.rig.frames.try_iter().count())
+    };
+    let (calm, _) = speed(&mut m).await;
+    m.rig.shared.rush.store(true, Relaxed);
+    let (fast, frames) = speed(&mut m).await;
+    assert!(fast > 600_000.0 && fast > calm, "biasa {calm:.0}, didahulukan {fast:.0} byte per detik");
+    assert!(frames > 8, "layar berhenti: {frames} gambar");
+
+    m.rig.link.down.store(true, Relaxed);
+    m.until(|n| *n == News::Paused).await;
+    m.rig.link.down.store(false, Relaxed);
+    m.until(|n| matches!(n, News::Moving { .. })).await;
+    // Sambungan baru mencari lajunya dari awal, jadi diberi beberapa kesempatan.
+    let mut again = vec![];
+    while again.last().is_none_or(|s| *s < 600_000.0) {
+        assert!(again.len() < 4, "pilihannya hilang setelah menyambung ulang: {again:.0?} byte per detik");
+        again.push(speed(&mut m).await.0);
+    }
     std::fs::remove_dir_all(src).unwrap();
 }
 

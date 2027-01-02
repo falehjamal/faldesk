@@ -47,7 +47,11 @@ impl To {
 
 /// Versi baru yang ditawarkan, dan sejauh mana pemasangannya.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Update { pub version: String, pub step: Step, /** Pengguna memilih nanti. */ pub later: bool }
+pub struct Update { pub version: String, pub step: Step, /** Pengguna memilih nanti, atau tidak mau ditawari. */ pub later: bool, /** Pengguna sendiri yang membukanya, jadi tampil juga di tengah sesi. */ pub asked: bool }
+
+/// Hasil tombol "Cek pembaruan"; yang ditemukan ada di [`View::update`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Check { #[default] Idle, Busy, Latest, Failed }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
@@ -77,6 +81,7 @@ pub struct View {
     /// Jendela sesi yang sedang terbuka.
     pub sessions: usize,
     pub update: Option<Update>,
+    pub check: Check,
     /// Menyalakan atau mematikan pengendalian saat terkunci.
     pub helper: Helper,
 }
@@ -106,6 +111,16 @@ impl Inner {
         r
     }
 
+    /// Versi yang sama tidak ditawarkan dua kali, dan yang sedang dipasang tidak diganti.
+    fn found(&self, o: Offer) {
+        self.edit(|v| {
+            if v.update.as_ref().is_some_and(|u| u.version == o.version || !matches!(u.step, Step::Offered | Step::Failed(_))) { return; }
+            tracing::info!("versi {} tersedia", o.version);
+            v.update = Some(Update { version: o.version.clone(), step: Step::Offered, later: v.prefs.quiet_updates, asked: false });
+            *self.offer.lock().unwrap() = Some(o);
+        });
+    }
+
     /// PC yang sedang tidak menerima koneksi tidak perlu ditahan bangun.
     fn stay_ready(&self) { awake::stay_ready(self.view.lock().unwrap().prefs.ready && self.control.open()); }
 }
@@ -122,7 +137,7 @@ impl Core {
         let (prefs, server) = (Prefs::load(), store::server_code().unwrap_or_else(|e| { tracing::warn!("kode server tersimpan rusak, memakai bawaan: {e:#}"); store::built_in() }));
         let w = wake.clone();
         let control = Control::new(pair::random_pin()?, !prefs.view_only, Trust::open()?, move || w());
-        let view = View { prefs, server, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, waking: false, note: None, broken: None, sessions: 0, update: None, helper: Helper::Idle };
+        let view = View { prefs, server, id: None, net: Net::LanOnly, lan: vec![], join: Join::Idle, waking: false, note: None, broken: None, sessions: 0, update: None, check: Check::Idle, helper: Helper::Idle };
         let inner = Arc::new(Inner { view: Mutex::new(view), control, wake, viewer: Mutex::new(None), joining: Mutex::new(None), endpoints: Mutex::default(), offer: Mutex::new(None), shows: AtomicBool::new(false), picking: AtomicBool::new(false), stopping: AtomicBool::new(false) });
         inner.stay_ready();
         if !inner.view.lock().unwrap().prefs.clip { clip::set_on(false); }
@@ -131,13 +146,7 @@ impl Core {
         let (restart, restarts) = mpsc::unbounded_channel();
         rt.spawn(engine(inner.clone(), source, restarts));
         let i = inner.clone();
-        rt.spawn(async move {
-            let o = update::wait_for_new().await;
-            tracing::info!("versi {} tersedia", o.version);
-            let version = o.version.clone();
-            *i.offer.lock().unwrap() = Some(o);
-            i.edit(|v| v.update = Some(Update { version, step: Step::Offered, later: false }));
-        });
+        rt.spawn(async move { update::watch(|o| i.found(o)).await });
         Ok(Self { rt, inner, restart })
     }
 
@@ -229,7 +238,30 @@ impl Core {
     pub fn set_look(&self, look: Look) { self.save(|p| p.look = look); }
     pub fn dismiss_note(&self) { self.inner.edit(|v| v.note = None); }
 
-    pub fn postpone_update(&self, later: bool) { self.inner.edit(|v| if let Some(u) = &mut v.update { u.later = later; }); }
+    pub fn postpone_update(&self) { self.inner.edit(|v| if let Some(u) = &mut v.update { (u.later, u.asked) = (true, false); }); }
+    /// Membuka lagi dialog versi baru atas permintaan pengguna.
+    pub fn show_update(&self) { self.inner.edit(|v| if let Some(u) = &mut v.update { (u.later, u.asked) = (false, true); }); }
+    pub fn set_quiet_updates(&self, on: bool) { self.save(|p| p.quiet_updates = on); }
+
+    /// Versi baru yang dialognya perlu dimunculkan sendiri, juga bila jendelanya sedang tersembunyi.
+    pub fn update_due(&self) -> Option<String> {
+        if self.guest().is_some() { return None; }
+        let v = self.inner.view.lock().unwrap();
+        v.update.as_ref().filter(|u| !u.later && u.step == Step::Offered && v.sessions == 0).map(|u| u.version.clone())
+    }
+
+    pub fn check_update(&self) {
+        let i = self.inner.clone();
+        if i.edit(|v| std::mem::replace(&mut v.check, Check::Busy)) == Check::Busy { return; }
+        self.rt.spawn(async move {
+            let now = match update::check().await {
+                Ok(Some(o)) => { i.found(o); Check::Idle }
+                Ok(None) => Check::Latest,
+                Err(e) => { tracing::warn!("memeriksa versi baru: {e:#}"); Check::Failed }
+            };
+            i.edit(|v| v.check = now);
+        });
+    }
 
     /// Mengunduh dan memasang versi yang ditawarkan.
     pub fn install_update(&self) {

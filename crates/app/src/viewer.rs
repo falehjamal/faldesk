@@ -18,7 +18,7 @@ pub enum Show { Size(u32, u32), Frame(Frame) }
 pub const SHOW_QUEUE: usize = 120;
 
 #[derive(Debug, Clone)]
-pub enum Status { Connecting, Connected { size: (u32, u32), /** Login tersimpan di host. */ saved: bool }, Access { input: bool, text: bool, files: bool, clip: bool, /** Monitor host sedang hitam atau tidak; `None` bila tidak bisa. */ dark: Option<bool>, /** Untuk membangunkan host nanti. */ macs: Vec<Mac> }, Live { rtt: Duration, route: Route }, Lost(String) }
+pub enum Status { Connecting, Connected { size: (u32, u32), /** Login tersimpan di host. */ saved: bool }, Access { input: bool, text: bool, files: bool, clip: bool, /** Monitor host sedang hitam atau tidak; `None` bila tidak bisa. */ dark: Option<bool>, /** Untuk membangunkan host nanti. */ macs: Vec<Mac>, /** Host bisa mendahulukan file. */ rush: bool }, Live { rtt: Duration, route: Route }, Lost(String) }
 
 /// Penolakan yang tidak akan berubah dengan mencoba lagi, misalnya PIN salah.
 #[derive(Debug)]
@@ -33,6 +33,8 @@ pub struct Shared {
     pub key_requests: Arc<AtomicU32>,
     /// Sambungan yang sedang hidup, bila host mengenal transfer file.
     pub link: tokio::sync::watch::Sender<Option<crate::files::Line>>,
+    /// Transfer file didahulukan daripada layar, selama sesi ini.
+    pub rush: Arc<AtomicBool>,
 }
 
 /// Cara masuk ke PC tujuan.
@@ -132,6 +134,8 @@ async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &SyncSend
     let (mut last_need, mut reported, mut bytes) = (Instant::now(), Instant::now(), 0usize);
     // Ada frame yang dibuang, jadi berikutnya harus mulai dari keyframe.
     let mut skipping = false;
+    // Yang terakhir diketahui host; `None` bila ia tidak mengenalnya.
+    let mut rushed = None;
     loop {
         tokio::select! {
             d = conn.read_datagram() => {
@@ -169,14 +173,18 @@ async fn stream(node: &Node, conn: &Connection, to: &mut Target, show: &SyncSend
                 let bps = (std::mem::take(&mut bytes) as f64 * 8.0 / reported.elapsed().as_secs_f64().max(0.05)) as u32;
                 reported = Instant::now();
                 write_msg(&mut tx, &ToHost::Report { received, lost, bps }).await?;
+                // Ikut laporan, jadi pilihannya juga sampai lagi setelah menyambung ulang.
+                let rush = shared.rush.load(Relaxed);
+                if rushed.is_some_and(|r| r != rush) { rushed = Some(rush); write_msg(&mut tx, &ToHost::Rush(rush)).await?; }
                 if let Some(p) = path(conn) { status(Status::Live { rtt: p.rtt, route: p.route }); }
             }
             m = ctl.recv() => match m {
                 Some(ToViewer::Head { frame }) => asm.note_head(frame, Instant::now()),
                 Some(ToViewer::Resized { width, height }) => show.try_send(Show::Size(width, height)).map_err(|_| gone())?,
-                Some(ToViewer::Access { input, text, files, clip, gifts, dark, macs }) => {
-                    if files && !shared.link.borrow().as_ref().is_some_and(|l| l.clip == clip) { shared.link.send_replace(Some(crate::files::Line { conn: conn.clone(), budget: node.budget.clone(), clip, gifts })); }
-                    status(Status::Access { input, text, files, clip, dark, macs });
+                Some(ToViewer::Access { input, text, files, clip, gifts, dark, macs, rush }) => {
+                    if rush && rushed.is_none() { rushed = Some(false); }
+                    if files && !shared.link.borrow().as_ref().is_some_and(|l| l.clip == clip) { shared.link.send_replace(Some(crate::files::Line { conn: conn.clone(), budget: node.budget.clone(), clip, gifts, rush: shared.rush.clone() })); }
+                    status(Status::Access { input, text, files, clip, dark, macs, rush });
                 }
                 Some(m) => tracing::debug!("pesan diabaikan: {m:?}"),
                 None => return Err(conn.close_reason().map_or_else(|| anyhow!("host berhenti mengirim"), Into::into)),

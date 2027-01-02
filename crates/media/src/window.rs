@@ -3,7 +3,7 @@
 //!
 //! Prosedur jendela bisa dipanggil ulang di tengah panggilannya sendiri
 //! (misalnya `SetWindowPos` memicu `WM_SIZE`), jadi semua status memakai `Cell`.
-use crate::bar::to_host;
+use crate::bar::{RUSH, to_host};
 pub use crate::bar::{Act, Bar, Click, LANES, Lane, Moving, Tone, VideoSize, Wish, offers};
 use crate::dpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use anyhow::Result;
@@ -294,6 +294,11 @@ impl Frame {
             let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
             add(3, w!("Ambil file dari PC itu..."));
             add(4, w!("Ambil folder dari PC itu..."));
+            let rush = self.bar.0.lock().unwrap().rush;
+            if let Some(on) = rush {
+                let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+                let _ = AppendMenuW(m, if on { MF_CHECKED } else { MF_STRING }, 5, &HSTRING::from(RUSH));
+            }
             let mut p = POINT { x: r.left, y: r.bottom };
             let _ = ClientToScreen(hwnd, &mut p);
             let picked = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, None, hwnd, None).0;
@@ -302,6 +307,7 @@ impl Frame {
             match picked {
                 1 | 2 => crate::pick::choose_then(hwnd.0 as isize, picked == 2, "Kirim ke PC tujuan", move |p| click(Click::Wish(Wish::Send(p)))),
                 3 | 4 => click(Click::Wish(Wish::Fetch { folder: picked == 4 })),
+                5 => click(Click::Rush(rush == Some(false))),
                 _ => {}
             }
             let _ = SetFocus(Some(self.video));
