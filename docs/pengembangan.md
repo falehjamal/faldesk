@@ -85,6 +85,8 @@ Keputusan yang tidak terlihat langsung dari kodenya:
   ke `ole32.dll` (`win7/older.rs`).
 - **Encoder CPU memakai QP per frame yang sama dengan GPU** (`soft/pipeline.rs`), tanpa penajaman per pita, karena decoder
   bayangannya akan memakai CPU juga. fps-nya dibatasi supaya encoder memakai paling banyak 60% waktu satu alur.
+- **Layar diam diubah setitik sebelum ditajamkan di CPU** (`nudge`). OpenH264 melewati blok yang sama persis dengan frame
+  sebelumnya walau masih buram, jadi tanpa itu halaman yang pertama kali dikirim buram tidak pernah menajam.
 - **Windows 7 tidak mengabarkan perubahan layar**, jadi layarnya diambil 30 kali per detik dan dibandingkan, lalu 15 kali
   setelah diam dua detik. Di Linux server X yang mengabarkannya (DAMAGE), jadi layar diam tidak memakai CPU.
 - **Jendela di Linux selalu X11**, di Wayland lewat XWayland. Satu jalan untuk semua desktop, dan jendela sesi mendapat kode

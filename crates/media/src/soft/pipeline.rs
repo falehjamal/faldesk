@@ -82,7 +82,7 @@ impl Drop for Encoder {
 }
 
 /// Dari gambar layar menjadi frame H.264 yang ukurannya sesuai jaringan.
-pub struct Pipeline { enc: Encoder, pic: Yuv, quality: Quality, /** Lama mengerjakan satu frame, dalam detik. */ cost: f64 }
+pub struct Pipeline { enc: Encoder, pic: Yuv, quality: Quality, /** Berapa kali layar yang sama sudah ditajamkan. */ still: usize, /** Lama mengerjakan satu frame, dalam detik. */ cost: f64 }
 
 impl Pipeline {
     pub fn new(_: &Gpu, (w, h): (u32, u32), _: u32) -> Result<Self> {
@@ -90,7 +90,7 @@ impl Pipeline {
         let size = (w & !1, h & !1);
         let mut pic = Yuv::default();
         pic.fit(size);
-        Ok(Self { enc: Encoder::new(size)?, pic, quality: Quality::default(), cost: 0.0 })
+        Ok(Self { enc: Encoder::new(size)?, pic, quality: Quality::default(), still: 0, cost: 0.0 })
     }
 
     pub fn size(&self) -> (u32, u32) { self.pic.size }
@@ -102,7 +102,7 @@ impl Pipeline {
     pub fn encode(&mut self, src: &Texture, ts_us: u64, key: bool, bps: u32, fps: u32, moving: bool) -> Result<Vec<Encoded>> {
         let (began, moving) = (Instant::now(), moving || key);
         // Layar yang diam tidak berubah, jadi warnanya tidak perlu dihitung lagi.
-        if moving { to_yuv(src.px.get(), src.size.0 as usize * 4, &mut self.pic); }
+        if moving { self.still = 0; to_yuv(src.px.get(), src.size.0 as usize * 4, &mut self.pic); } else { self.still += 1; nudge(&mut self.pic, self.still); }
         let mut qp = self.quality.next(moving);
         let mut out = self.enc.encode(&self.pic, ts_us, qp, key)?;
         for _ in 0..3 {
@@ -118,6 +118,18 @@ impl Pipeline {
         self.cost = if self.cost == 0.0 { took } else { self.cost * 0.9 + took * 0.1 };
         Ok(out)
     }
+}
+
+/// Mengubah satu titik warna di tiap blok sebesar satu tingkat, yang tidak terlihat.
+///
+/// OpenH264 melewati blok yang isinya sama persis dengan frame sebelumnya, walau blok itu
+/// masih buram dan QP-nya sudah diturunkan. Tanpa ini layar yang diam tidak pernah menajam.
+/// Kecerahannya tidak disentuh, karena dari situ guliran dikenali. `turn` memilih titik yang
+/// lain tiap kali, supaya gambarnya tidak pernah kembali sama dengan acuan yang lebih lama.
+fn nudge(pic: &mut Yuv, turn: usize) {
+    let w = pic.size.0 as usize / 2;
+    let (x, y) = (turn % 8, turn / 8 % 8);
+    for line in pic.u.chunks_exact_mut(w).skip(y).step_by(8) { for p in line.iter_mut().skip(x).step_by(8) { *p ^= 1; } }
 }
 
 fn size_of_all(frames: &[Encoded]) -> usize { frames.iter().map(|e| e.data.len()).sum() }

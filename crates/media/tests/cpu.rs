@@ -51,6 +51,34 @@ fn text_stays_readable_on_a_slow_network() { run(1_500_000, 12, 33.0); }
 #[test]
 fn text_is_sharp_on_lan() { run(20_000_000, 3, 38.0); }
 
+/// Halaman yang pertama kali terpaksa dikirim buram harus menajam selama layarnya diam,
+/// dan guliran sesudahnya tetap murah. Tiap langkahnya dilihat, karena encoder bisa saja
+/// mengaku menajamkan tanpa mengirim apa pun.
+#[test]
+fn a_blurry_page_gets_sharp_while_nothing_moves() {
+    let (bps, tall) = (300_000, page(SIZE.1 * 3));
+    let (mut pipe, mut v) = (Pipeline::new(&Gpu, SIZE, bps).unwrap(), Viewer::new());
+    let src = Texture::from_bgra(SIZE, view(&tall, 0)).unwrap();
+    let mut seen = vec![];
+    for n in 0..60u64 {
+        if n > 0 && pipe.sharp() { break; }
+        let out = pipe.encode(&src, n * 200_000, n == 0, bps, 5, n == 0).unwrap();
+        seen.push((out[0].data.len() / 1000, psnr(view(&tall, 0), v.see(&out[0].data, SIZE))));
+    }
+    println!("KB dan dB selama diam: {seen:.1?}");
+    let (first, last) = (seen[0].1, seen[seen.len() - 1].1);
+    assert!(pipe.sharp() && last >= 38.0 && last > first + 2.0, "{first:.1} menjadi {last:.1} dB");
+    let mut cost = vec![];
+    for n in 1..=5u32 {
+        let src = Texture::from_bgra(SIZE, view(&tall, n * 12)).unwrap();
+        let out = pipe.encode(&src, 20_000_000 + n as u64 * 33_333, false, 20_000_000, 30, true).unwrap();
+        let db = psnr(view(&tall, n * 12), v.see(&out[0].data, SIZE));
+        cost.push((out[0].data.len() / 1000, db));
+    }
+    println!("KB dan dB selama digulir lagi: {cost:.1?}");
+    assert!(cost.iter().all(|c| c.0 <= 60 && c.1 >= 36.0), "{cost:?}");
+}
+
 #[test]
 fn scrolling_is_cheap_at_any_distance() {
     let (tall, mut cost) = (page(SIZE.1 * 3), vec![]);

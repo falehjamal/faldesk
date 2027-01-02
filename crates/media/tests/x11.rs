@@ -17,6 +17,21 @@ use x11rb::rust_connection::RustConnection;
 
 const COLORS: [u32; 3] = [0x3050c0, 0xc03020, 0x20a040];
 
+/// Menunggu sampai jendela `id` tampil dan dipakai. Pengelola jendela yang mengurusnya, dan di
+/// komputer yang sibuk itu bisa makan waktu beberapa detik. `false` bila tidak pernah.
+fn ready(c: &RustConnection, root: u32, id: u32) -> Result<bool> {
+    let (began, mut last) = (Instant::now(), None);
+    while began.elapsed() < Duration::from_secs(20) {
+        let (p, focus) = (c.translate_coordinates(id, root, 0, 0)?.reply()?, c.get_input_focus()?.reply()?.focus);
+        let now = (c.get_window_attributes(id)?.reply()?.map_state == MapState::VIEWABLE && (focus == id || focus == u32::from(InputFocus::POINTER_ROOT))).then_some((p.dst_x, p.dst_y));
+        // Dua kali di tempat yang sama: bingkainya sudah terpasang.
+        if now.is_some() && now == last { return Ok(true); }
+        last = now;
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok(false)
+}
+
 /// Jendela biasa milik aplikasi lain.
 struct Other { c: RustConnection, id: u32, root: u32 }
 
@@ -28,7 +43,7 @@ impl Other {
         c.create_window(x11rb::COPY_DEPTH_FROM_PARENT, id, root, 100, 100, 600, 400, 0, WindowClass::INPUT_OUTPUT, x11rb::COPY_FROM_PARENT, &look)?;
         c.map_window(id)?;
         c.flush()?;
-        std::thread::sleep(Duration::from_millis(500));
+        anyhow::ensure!(ready(&c, root, id)?, "jendela uji tidak pernah tampil");
         Ok(Self { c, id, root })
     }
     fn paint(&self, color: u32) -> Result<()> {
@@ -142,15 +157,16 @@ fn the_session_window_shows_video_and_sends_input() {
         s.run().unwrap();
     });
     let w = got.recv().unwrap();
-    std::thread::sleep(Duration::from_millis(700));
+    let (c, n) = x11rb::connect(None).unwrap();
+    let (root, id) = (c.setup().roots[n].root, w.video as u32);
+    // Yang dipakai bingkainya, bukan jendela video di dalamnya.
+    assert!(ready(&c, root, c.query_tree(id).unwrap().reply().unwrap().parent).unwrap(), "jendela sesi tidak pernah tampil");
     let px: Vec<u8> = [0xc0, 0x50, 0x30, 0xff].repeat((size.0 * size.1) as usize);
     let out = Pipeline::new(&Gpu, size, 20_000_000).unwrap().encode(&Texture::from_bgra(size, &px).unwrap(), 0, true, 20_000_000, 60, true).unwrap();
     let pic = Decoder::new(&Gpu).unwrap().decode(&out[0].data, 0).unwrap().remove(0);
     let mut show = Presenter::new(&Gpu, w.video).unwrap();
     show.present(&Gpu, &pic, size).unwrap();
 
-    let (c, n) = x11rb::connect(None).unwrap();
-    let (root, id) = (c.setup().roots[n].root, w.video as u32);
     let g = c.get_geometry(id).unwrap().reply().unwrap();
     let to = |x: i16, y: i16| { let p = c.translate_coordinates(id, root, x, y).unwrap().reply().unwrap(); (p.dst_x as i32, p.dst_y as i32) };
     let (mid, r) = (to(g.width as i16 / 2, g.height as i16 / 2), screen());
